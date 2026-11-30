@@ -16,15 +16,26 @@ Requirements:
 - `actionlint` (optional for faster local runs; `make actionlint` auto-runs a pinned version)
 - `govulncheck` (optional for faster local runs; `make vuln-check` auto-runs a pinned version)
 
-Install dependencies and run checks:
+Set up each checkout once:
 
 ```bash
 make setup
+make hooks-install
+git config --local --get core.hooksPath
+```
+
+The final command must print a path ending in `lopper-hooks`. `make hooks-install` is a separate setup step.
+
+Run these checks before committing. If you change the proposed revision after validation, rerun them before pushing:
+
+```bash
 make ci
 make demos-check
 ```
 
-`make ci` includes automation integrity validation, goroutine leak detection, and the curated memory benchmark delta gate against `origin/main`.
+`make ci` requires at least 98% total Go coverage and at least 98% coverage for every Go package. It also includes automation integrity validation, goroutine leak detection, and the curated memory benchmark delta gate against `origin/main`. `make demos-check` verifies the demo assets. Run `make demos` and include regenerated assets when that check identifies an update.
+
+The installed hook checks staged whitespace and Go formatting and runs `make ci` on the staged snapshot. A failed check stops the commit. Run `make demos-check` separately and record the local results in the pull request.
 
 The scripts package runs isolated subprocess fixtures with 16 parallel test slots,
 independently of `GOMAXPROCS`. An explicit `go test -parallel` setting takes
@@ -90,8 +101,18 @@ make mem-profiles
 
 1. Create a branch for your change.
 2. Add or update tests, docs, and demo assets when behavior, flags, or workflows change.
-3. Keep commits focused and descriptive.
-4. Open a pull request with clear context, scope, and validation steps.
+3. Run `make ci` and `make demos-check` before committing. Rerun them before pushing if you changed the revision after testing it.
+4. Keep commits focused and descriptive.
+5. If you work from a fork, bring your branch up to date with the current upstream base branch before requesting review. Add the project remote once, then fetch and merge the current base branch:
+
+   ```bash
+   git remote add upstream https://github.com/ben-ranford/lopper.git
+   git fetch upstream main
+   git merge upstream/main
+   ```
+
+   Resolve conflicts, rerun the local checks, and push the updated branch.
+6. Open a pull request with clear context and scope. List each local command you ran and its result in the validation section. Update the evidence after later commits. Wait for the required hosted checks on the pushed revision and address review comments before merge. A maintainer may need to approve the first hosted run from a fork.
 
 ## Feature flagging
 
@@ -167,7 +188,7 @@ If you add a new language adapter, update the contributor-facing docs and user-f
 
 - Problem statement and intended behavior
 - What changed and why
-- Test evidence (`make ci`, `make demos-check`, `act pull_request -W .github/workflows/ci.yml --job verify`, manual commands, fixtures)
+- Test evidence: list each local command and its result (`make ci`, `make demos-check`, `act pull_request -W .github/workflows/ci.yml --job verify`, manual commands, and fixtures)
 - Documentation updates for user-facing behavior, flags, workflow changes, and examples
 - Feature flag lifecycle, release-lock, and graduation notes when the PR adds or changes flagged behavior
 - Performance notes when memory benchmark deltas are intentional, including whether `memory-approved` is needed
