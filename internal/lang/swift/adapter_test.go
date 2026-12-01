@@ -333,6 +333,8 @@ func TestSwiftAdapterScansStatementsAfterImport(t *testing.T) {
 	}{
 		{"same line", "internal import Foundation; let session = Session.default", true},
 		{"real use after bare regex", `internal import Foundation; let pattern = /x; import NIO; y/; let session = Session.default`, true},
+		{"real use after return regex", "func pattern() -> Regex<Substring> { return /x; import NIO; y/ }\nlet session = Session.default", true},
+		{"real use after unfinished regex escape", "let pattern = /unfinished\\\ninternal import Foundation; let session = Session.default", true},
 		{"separate lines", "internal import Foundation\nlet session = Session.default", true},
 		{"scoped import only", "internal import struct Foundation.URL", false},
 		{"masked semicolons", `internal import Foundation; let note = "; Session.default" // ; Session.default`, false},
