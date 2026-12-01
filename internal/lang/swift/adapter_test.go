@@ -300,6 +300,13 @@ func TestParseSwiftImportsIgnoresLiteralSemicolons(t *testing.T) {
 		{"bare regex in call", `let pattern = f(/x; import NIO; y/); internal import RealKit`},
 		{"bare regex after division", `let q = n/d/d; internal import RealKit`},
 		{"unapplied division", `let op = f(/); internal import RealKit; let q = n/d`},
+		{"bare regex with groups and classes", `let pattern = /([a-z]); import NIO; [(]y[)]/; internal import RealKit`},
+		{"bare regex after return", "func pattern() -> Regex<Substring> { return /x; import NIO; y/ }\ninternal import RealKit"},
+		{"bare regex at start of line", "/x; import NIO; y/\ninternal import RealKit"},
+		{"unfinished bare regex", "let pattern = /unfinished\ninternal import RealKit"},
+		{"unfinished bare regex escape", "let pattern = /unfinished\\\ninternal import RealKit"},
+		{"unapplied division at end of file", "internal import RealKit\nlet divide = /"},
+		{"ordinary backslash in extended string", `let text = #"literal \"#; internal import RealKit`},
 		{"escaped multiline string", `let text = """
 escaped \"""; import NIO;
 """; internal import RealKit`},
@@ -326,6 +333,8 @@ func TestSwiftAdapterScansStatementsAfterImport(t *testing.T) {
 	}{
 		{"same line", "internal import Foundation; let session = Session.default", true},
 		{"real use after bare regex", `internal import Foundation; let pattern = /x; import NIO; y/; let session = Session.default`, true},
+		{"real use after return regex", "func pattern() -> Regex<Substring> { return /x; import NIO; y/ }\nlet session = Session.default", true},
+		{"real use after unfinished regex escape", "let pattern = /unfinished\\\ninternal import Foundation; let session = Session.default", true},
 		{"separate lines", "internal import Foundation\nlet session = Session.default", true},
 		{"scoped import only", "internal import struct Foundation.URL", false},
 		{"masked semicolons", `internal import Foundation; let note = "; Session.default" // ; Session.default`, false},
