@@ -1707,7 +1707,7 @@ func TestReleaseWorkflowPreparesIntegrityBoundMarketplaceTooling(t *testing.T) {
 	assertWorkflowStringValues(t, []workflowStringValue{
 		{label: "trusted Marketplace checkout ref", got: checkoutStep.With["ref"], want: "${{ needs.prepare-release.outputs.trusted_main_sha }}"},
 		{label: "trusted Marketplace checkout path", got: checkoutStep.With["path"], want: ""},
-		{label: "Marketplace tooling Node version", got: setupStep.With["node-version"], want: "24"},
+		{label: "Marketplace tooling Node version", got: setupStep.With["node-version"], want: "26"},
 	})
 
 	lockStep := workflowStepByName(t, workflow.Jobs, "prepare-marketplace-toolchain", "Validate Marketplace tooling lockfile")

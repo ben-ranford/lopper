@@ -224,7 +224,7 @@ jobs:
             delete env.NODE_PATH;
             const sourceVersion = execFileSync(node, ['--version'], { encoding: 'utf8', env, cwd: bin }).trim();
             const version = execFileSync(targetNode, ['--version'], { encoding: 'utf8', env, cwd: bin }).trim();
-            if (!/^v24\./.test(version) || version !== sourceVersion) throw new Error('Proof Node version mismatch');
+            if (!/^v26\./.test(version) || version !== sourceVersion) throw new Error('Proof Node version mismatch');
             const npmVersion = execFileSync(targetNode, [targetCLI, '--version'], { encoding: 'utf8', env, cwd: bin }).trim();
             if (npmVersion !== execFileSync(node, [npmCLI, '--version'], { encoding: 'utf8', env, cwd: bin }).trim()) {
               throw new Error('Proof npm version mismatch');
