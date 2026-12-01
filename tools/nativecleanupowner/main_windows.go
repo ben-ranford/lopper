@@ -40,6 +40,7 @@ const commandAllowance = 5 * time.Second
 const cleanupReserve = 4 * time.Minute
 const ownerBudget = 15 * time.Minute
 const captureLimit = 64 << 20
+const setupDiagnosticLimit = 512
 
 type configuration struct {
 	Root, Manifest, ManifestSHA, Verifier, VerifierSHA, SourceSHA, PolicySHA string
@@ -72,6 +73,7 @@ type capture struct {
 	file    *os.File
 	written int64
 	err     error
+	prefix  []byte
 }
 
 func (c *capture) Write(p []byte) (int, error) {
@@ -84,6 +86,8 @@ func (c *capture) Write(p []byte) (int, error) {
 	}
 	n, err := c.file.Write(p)
 	c.written += int64(n)
+	prefixBytes := min(n, cap(c.prefix)-len(c.prefix))
+	c.prefix = append(c.prefix, p[:prefixBytes]...)
 	if err != nil {
 		c.err = err
 	}
@@ -114,24 +118,27 @@ func run(args []string) (returnErr error) {
 		}
 	}()
 	if err = d.initialPolicy(ctx); err != nil {
-		return err
+		return fmt.Errorf("startup [policy]: %w", err)
 	}
 	if err = d.verifySubject(ctx); err != nil {
-		return err
+		return fmt.Errorf("startup [subject-checkout]: %w", err)
 	}
 	setup := d.ownedCommand(ctx, "setup", d.powershell, d.helperArgs("setup")...)
 	d.allJoined = setup.Joined
 	if setup.Err != nil || !setup.Joined {
 		d.beginCleanup()
 	}
+	if setup.Err != nil {
+		setup.Err = fmt.Errorf("startup [allocation-helper]: %w", setup.Err)
+	}
 	if err = d.loadAllocation(context.WithoutCancel(ctx)); err != nil {
-		return errors.Join(setup.Err, err)
+		return errors.Join(setup.Err, fmt.Errorf("startup [allocation-record]: %w", err))
 	}
 	if setup.Err != nil {
 		return d.finish(ctx, setup, "no-workload-launched")
 	}
 	if err = d.check(ctx, true, false); err != nil {
-		setup.Err = errors.Join(setup.Err, err)
+		setup.Err = fmt.Errorf("startup [allocation-custody]: %w", err)
 		return d.finish(ctx, setup, "no-workload-launched")
 	}
 	subject := d.subjectCommand(ctx)
@@ -427,6 +434,11 @@ func (d *driver) execute(ctx context.Context, label, dir string, env []string, t
 	r.Joined = launchErr == nil && err == nil && cleanupErr == nil && drainErr == nil && writerCloseErr == nil && d.remaining() > 0
 	r.CollectedExit = r.Joined && r.Err == nil && waitErr != nil
 	r.Err = errors.Join(r.Err, waitErr, err, cleanupErr, drainErr, writerCloseErr)
+	// Report setup-only evidence from the completed drain. It stays on
+	// owner stderr and cannot supply original control or subject evidence.
+	if label == "setup" && r.CollectedExit && len(streams[1].capture.prefix) != 0 {
+		r.Err = fmt.Errorf("%w (helper stderr prefix %q)", r.Err, streams[1].capture.prefix)
+	}
 	if !r.Joined {
 		d.allJoined = false
 		r.Err = errors.Join(r.Err, errors.New("uncertain command ownership/wait/drain; retain allocation"))
@@ -507,7 +519,11 @@ func (d *driver) openStreams(label string, cmd *exec.Cmd) ([]*stream, error) {
 			d.beginCleanup()
 			return nil, errors.Join(err, f.Close(), closeUnstarted(streams))
 		}
-		streams = append(streams, &stream{reader: rd, writer: wr, capture: &capture{file: f}, done: make(chan error, 1)})
+		output := &capture{file: f}
+		if label == "setup" && suffix == "stderr" {
+			output.prefix = make([]byte, 0, setupDiagnosticLimit)
+		}
+		streams = append(streams, &stream{reader: rd, writer: wr, capture: output, done: make(chan error, 1)})
 	}
 	cmd.Stdout, cmd.Stderr = streams[0].writer, streams[1].writer
 	return streams, nil

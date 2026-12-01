@@ -121,7 +121,18 @@ function Test-ReceiptProtocol {
     try { Assert-ReceiptReadyToPublish $candidate $stdoutBytes $stderrBytes } catch { $rejected = $true }
     if (-not $rejected) { throw "Self-test accepted altered $($case.name)" }
   }
-  'receipt-positive,run-id,attempt,event-sha,schema,job,phase,test-status,owner-exit,cleanup,self-test-status,self-test-incomplete,failure,stream-path,stream-digest'
+  $startup = New-Receipt 'owner-terminal-join-pending' 'completed' $null ''
+  $startup.owner_exit_code=1
+  $diagnostic = $Utf8.GetBytes("RETENTION: startup [allocation-helper]: unavailable`n" + ('x'*2048))
+  $startup.owner_control=@{stderr=@{raw_prefix_base64=[Convert]::ToBase64String($diagnostic)}}
+  if ((Get-OwnerStartupStage $startup) -cne 'allocation-helper') { throw 'Self-test did not preserve the fixed setup stage' }
+  $unrecognized = $Utf8.GetBytes('RETENTION: startup [unrecognized]: details')
+  $startup.owner_control.stderr.raw_prefix_base64=[Convert]::ToBase64String($unrecognized)
+  if ((Get-OwnerStartupStage $startup) -cne '') { throw 'Self-test accepted an unrecognized owner startup stage' }
+  $startup.owner_control.stderr.raw_prefix_base64=[Convert]::ToBase64String($diagnostic)
+  $startup.owner_exit_code=0
+  if ((Get-OwnerStartupStage $startup) -cne '') { throw 'Self-test emitted a startup stage for successful owner exit' }
+  'receipt-positive,run-id,attempt,event-sha,schema,job,phase,test-status,owner-exit,cleanup,self-test-status,self-test-incomplete,failure,stream-path,stream-digest,owner-startup-diagnostic'
 }
 function Read-BoundedTail([string]$Path, [int]$Max) {
   if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
@@ -145,14 +156,25 @@ function Get-SubjectFailureLines([string]$Path) {
   $selected = for ($index = $start; $index -lt $hits.Count; $index++) { $hits[$index] }
   return ($selected -join ' || ')
 }
+function Get-OwnerStartupStage($Receipt) {
+  if ($null -eq $Receipt -or $Receipt.phase -cne 'owner-terminal-join-pending' -or $Receipt.owner_exit_code -eq 0 -or -not $Receipt.Contains('owner_control')) { return '' }
+  $encoded = [string]$Receipt.owner_control.stderr.raw_prefix_base64
+  $prefix = [Convert]::FromBase64String($encoded.Substring(0,[Math]::Min(128,$encoded.Length)))
+  # Only the fixed owner prefix is reportable here. Detailed helper output
+  # stays in the bounded owner stderr receipt and has no effect on proof.
+  return [regex]::Match($Utf8.GetString($prefix),'\ARETENTION: startup \[(policy|subject-checkout|allocation-helper|allocation-record|allocation-custody)\]:').Groups[1].Value
+}
 function Get-ControlDiagnosticSnippet {
-  $control = Join-Path $TrustedRoot 'control'
-  if (-not (Test-Path -LiteralPath $control -PathType Container)) { return '' }
-  $failures = Get-SubjectFailureLines (Join-Path $control 'subject.stdout.raw')
-  $audit = Read-BoundedTail (Join-Path $control 'audit-10.stderr.raw') 400
   $parts = [Collections.Generic.List[string]]::new()
-  if ($failures -ne '') { $parts.Add("failures=$failures") }
-  if ($audit -ne '') { $parts.Add("audit=$audit") }
+  $stage = Get-OwnerStartupStage $script:Result
+  if ($stage -ne '') { $parts.Add("owner startup stage=$stage") }
+  $control = Join-Path $TrustedRoot 'control'
+  if (Test-Path -LiteralPath $control -PathType Container) {
+    $failures = Get-SubjectFailureLines (Join-Path $control 'subject.stdout.raw')
+    $audit = Read-BoundedTail (Join-Path $control 'audit-10.stderr.raw') 400
+    if ($failures -ne '') { $parts.Add("failures=$failures") }
+    if ($audit -ne '') { $parts.Add("audit=$audit") }
+  }
   if ($parts.Count -eq 0) { return '' }
   return ' child-evidence: ' + ($parts -join '; ')
 }

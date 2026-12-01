@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	win "golang.org/x/sys/windows"
 	"io"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"time"
 )
 
+const expectedSetupDiagnosticLimit = 512
+
 // These controls use this test binary as a finite child. They do not provision
 // SMB, invoke the PowerShell helper, or replace the real runtime ownership API.
 func TestFiniteRawChild(t *testing.T) {
@@ -24,7 +27,11 @@ func TestFiniteRawChild(t *testing.T) {
 	if _, err := io.WriteString(os.Stdout, "::set-output name=join_record::forged\n{\"schema\":\"native-cleanup-control/v1\"}\n"); err != nil {
 		os.Exit(3)
 	}
-	if _, err := io.WriteString(os.Stderr, "separate raw stderr\n"); err != nil {
+	stderr := "separate raw stderr\n"
+	if os.Getenv("NATIVE_OWNER_LONG_SETUP_DIAGNOSTIC") == "1" {
+		stderr += strings.Repeat("x", expectedSetupDiagnosticLimit) + "outside diagnostic prefix"
+	}
+	if _, err := io.WriteString(os.Stderr, stderr); err != nil {
 		os.Exit(3)
 	}
 	os.Exit(7)
@@ -218,9 +225,22 @@ func TestSetupFailureStartsReserveBeforeVerifier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := d.execute(context.Background(), "setup", d.cfg.Root, []string{"SystemRoot=" + os.Getenv("SystemRoot"), "NATIVE_OWNER_FINITE_CHILD=1"}, exe, "-test.run=^TestFiniteRawChild$")
+	d.env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "NATIVE_OWNER_FINITE_CHILD=1", "NATIVE_OWNER_LONG_SETUP_DIAGNOSTIC=1"}
+	r := d.ownedCommand(context.Background(), "setup", exe, "-test.run=^TestFiniteRawChild$")
 	if !r.Joined || !r.CollectedExit || r.Status != 7 || d.cleanupStarted.IsZero() {
 		t.Fatalf("setup error did not enter original cleanup before verifier: %+v", r)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(r.Err, &exitErr) || !d.retentionRequired {
+		t.Fatalf("setup diagnostic lost original exit or did not retain allocation: %+v", r)
+	}
+	raw, err := os.ReadFile(r.Stderr)
+	if err != nil || len(raw) <= expectedSetupDiagnosticLimit || !strings.HasSuffix(string(raw), "outside diagnostic prefix") {
+		t.Fatalf("full setup stderr was not retained: %d bytes, %v", len(raw), err)
+	}
+	want := fmt.Sprintf("helper stderr prefix %q", raw[:expectedSetupDiagnosticLimit])
+	if !strings.Contains(r.Err.Error(), want) || strings.Contains(r.Err.Error(), "outside diagnostic prefix") || strings.ContainsRune(r.Err.Error(), '\n') {
+		t.Fatalf("setup error did not report the bounded stderr as a single line: %v", r.Err)
 	}
 	first := d.cleanupStarted
 	d.cleanupStarted = first.Add(-cleanupReserve + commandAllowance)
