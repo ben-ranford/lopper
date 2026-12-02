@@ -1,12 +1,14 @@
-package report
+package scoring
 
 import (
 	"fmt"
 	"math"
 	"slices"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
-var defaultRemovalCandidateWeights = RemovalCandidateWeights{
+var defaultRemovalCandidateWeights = model.RemovalCandidateWeights{
 	Usage:      0.50,
 	Impact:     0.30,
 	Confidence: 0.20,
@@ -19,11 +21,11 @@ const (
 	removalCandidateImpactSaturation      = 100.0
 )
 
-func AnnotateRemovalCandidateScores(dependencies []DependencyReport) {
+func AnnotateRemovalCandidateScores(dependencies []model.DependencyReport) {
 	AnnotateRemovalCandidateScoresWithWeights(dependencies, DefaultRemovalCandidateWeights())
 }
 
-func AnnotateRemovalCandidateScoresWithWeights(dependencies []DependencyReport, weights RemovalCandidateWeights) {
+func AnnotateRemovalCandidateScoresWithWeights(dependencies []model.DependencyReport, weights model.RemovalCandidateWeights) {
 	if len(dependencies) == 0 {
 		return
 	}
@@ -38,11 +40,11 @@ func AnnotateRemovalCandidateScoresWithWeights(dependencies []DependencyReport, 
 	}
 }
 
-func DefaultRemovalCandidateWeights() RemovalCandidateWeights {
+func DefaultRemovalCandidateWeights() model.RemovalCandidateWeights {
 	return defaultRemovalCandidateWeights
 }
 
-func NormalizeRemovalCandidateWeights(weights RemovalCandidateWeights) RemovalCandidateWeights {
+func NormalizeRemovalCandidateWeights(weights model.RemovalCandidateWeights) model.RemovalCandidateWeights {
 	if err := ValidateRemovalCandidateWeightSet(weights); err != nil {
 		return defaultRemovalCandidateWeights
 	}
@@ -53,7 +55,7 @@ func NormalizeRemovalCandidateWeights(weights RemovalCandidateWeights) RemovalCa
 	if total <= 0 {
 		return defaultRemovalCandidateWeights
 	}
-	return RemovalCandidateWeights{
+	return model.RemovalCandidateWeights{
 		Usage:      weights.Usage / total,
 		Impact:     weights.Impact / total,
 		Confidence: weights.Confidence / total,
@@ -70,7 +72,7 @@ func validateRemovalCandidateWeight(name string, value float64) error {
 	return nil
 }
 
-func ValidateRemovalCandidateWeightSet(weights RemovalCandidateWeights) error {
+func ValidateRemovalCandidateWeightSet(weights model.RemovalCandidateWeights) error {
 	if err := validateRemovalCandidateWeight(removalCandidateWeightUsageField, weights.Usage); err != nil {
 		return err
 	}
@@ -90,14 +92,14 @@ func isFiniteWeight(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
 
-func RemovalCandidateScore(dep DependencyReport) (float64, bool) {
+func RemovalCandidateScore(dep model.DependencyReport) (float64, bool) {
 	if dep.RemovalCandidate == nil {
 		return 0, false
 	}
 	return dep.RemovalCandidate.Score, true
 }
 
-func buildRemovalCandidate(dep DependencyReport, weights RemovalCandidateWeights) *RemovalCandidate {
+func buildRemovalCandidate(dep model.DependencyReport, weights model.RemovalCandidateWeights) *model.RemovalCandidate {
 	usage, usageKnown := dependencyUsageSignal(dep)
 	impact := dependencyImpactSignal(dep)
 	confidence, rationale := dependencyConfidenceSignal(dep)
@@ -107,19 +109,19 @@ func buildRemovalCandidate(dep DependencyReport, weights RemovalCandidateWeights
 	}
 
 	score := (usage * weights.Usage) + (impact * weights.Impact) + (confidence * weights.Confidence)
-	score = roundTo(score, 1)
+	score = RoundTo(score, 1)
 
-	return &RemovalCandidate{
+	return &model.RemovalCandidate{
 		Score:      score,
-		Usage:      roundTo(usage, 1),
-		Impact:     roundTo(impact, 1),
-		Confidence: roundTo(confidence, 1),
+		Usage:      RoundTo(usage, 1),
+		Impact:     RoundTo(impact, 1),
+		Confidence: RoundTo(confidence, 1),
 		Weights:    weights,
 		Rationale:  slices.Clip(rationale),
 	}
 }
 
-func dependencyUsageSignal(dep DependencyReport) (float64, bool) {
+func dependencyUsageSignal(dep model.DependencyReport) (float64, bool) {
 	if dep.TotalExportsCount <= 0 {
 		return 0, false
 	}
@@ -130,7 +132,7 @@ func dependencyUsageSignal(dep DependencyReport) (float64, bool) {
 	return clamp(100-usedPercent, 0, 100), true
 }
 
-func rawImpact(dep DependencyReport) float64 {
+func rawImpact(dep model.DependencyReport) float64 {
 	if dep.TotalExportsCount <= 0 {
 		return 0
 	}
@@ -141,7 +143,7 @@ func rawImpact(dep DependencyReport) float64 {
 	return float64(unused)
 }
 
-func dependencyImpactSignal(dep DependencyReport) float64 {
+func dependencyImpactSignal(dep model.DependencyReport) float64 {
 	impact := rawImpact(dep)
 	if impact <= 0 {
 		return 0
@@ -159,7 +161,8 @@ func clamp(value, minValue, maxValue float64) float64 {
 	return value
 }
 
-func roundTo(value float64, places int) float64 {
+// RoundTo rounds a score to the supplied number of decimal places.
+func RoundTo(value float64, places int) float64 {
 	scale := math.Pow(10, float64(places))
 	return math.Round(value*scale) / scale
 }
