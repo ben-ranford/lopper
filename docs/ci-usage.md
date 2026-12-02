@@ -233,7 +233,15 @@ jobs:
 
 On pull requests, `ci.yml` also runs lopper delta analysis against the PR base and posts/updates a bot comment.
 SonarCloud's repository integration reports its quality gate independently; `ci.yml` does not publish a custom SonarQube PR comment.
-When running locally with `act`, target the Linux-backed jobs explicitly (for example `act pull_request -W .github/workflows/ci.yml --job verify`), because Docker-based `act` environments do not provide hosted macOS runners.
+Run both Linux verification jobs locally:
+
+```bash
+act pull_request -W .github/workflows/ci.yml --job verify-checks
+act pull_request -W .github/workflows/ci.yml --job verify-tests
+```
+
+Docker selects the native runner image for the host, including Linux arm64 on Apple Silicon and Linux amd64 on x86-64. A personal act configuration can override the architecture. If checkout reports `Input required and not supplied: token`, append `-s GITHUB_TOKEN` and supply a token with read access to repository contents through act's secret prompt. GitHub runs the macOS and Windows jobs and combines their results with both Linux results in the required `verify` check.
+
 
 ## First-party GitHub Action
 

@@ -15,7 +15,8 @@ Commands and checks run:
 ```bash
 make ci
 make demos-check
-act pull_request -W .github/workflows/ci.yml --job verify
+act pull_request -W .github/workflows/ci.yml --job verify-checks
+act pull_request -W .github/workflows/ci.yml --job verify-tests
 ```
 
 Additional manual validation:
