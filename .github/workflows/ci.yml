@@ -1302,9 +1302,8 @@ jobs:
 
       - *ci_proof_node_verify
 
-      # Authenticate and compile only O's bootstrap before setup-python.
-      # The completed CPython cache is checked after setup-python, before any
-      # subject installer command.
+      # Require a completed cache before setup-python can install an interpreter.
+      # Check it again before provisioning the proof runtime.
       - name: Authenticate trusted provider and preflight Python cache
         id: provider_preflight
         shell: pwsh
@@ -1372,6 +1371,8 @@ jobs:
             $verifierSha256 = (Get-FileHash -LiteralPath $verifier -Algorithm SHA256).Hash.ToLowerInvariant()
             Assert-TrustedProviderSource
             if ((Get-FileHash -LiteralPath $verifier -Algorithm SHA256).Hash.ToLowerInvariant() -cne $verifierSha256) { throw 'Trusted preflight verifier changed before setup-python' }
+            & $verifier cache $env:RUNNER_TOOL_CACHE ([string]$agentCache)
+            if ($LASTEXITCODE -ne 0) { throw 'Completed official CPython cache is unavailable before setup-python' }
             if ((Get-FileHash -LiteralPath $go -Algorithm SHA256).Hash.ToLowerInvariant() -cne $goHash) { throw 'Pinned bootstrap Go changed after trusted compile' }
           } finally {
             Set-Location -LiteralPath $previous.Path

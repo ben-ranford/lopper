@@ -468,3 +468,25 @@ func TestCIRejectsRemovedTrustedNativeWindowsProviderAuthCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsProviderRequiresCompletedCacheBeforeSetupPython(t *testing.T) {
+	t.Parallel()
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	job := workflowJobByName(t, workflow.Jobs, "action-windows-provider-proof")
+	const preflight = "Authenticate trusted provider and preflight Python cache"
+	const setup = "Setup trusted cached Python"
+	const provision = "Verify completed Python cache and provision provider"
+	assertWorkflowStepOrder(t, job, preflight, setup, provision)
+	check := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", preflight)
+	action := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", setup)
+	if check.If != "" || check.ContinueOnError || action.If != "" {
+		t.Fatal("a cache failure must stop the job before setup-python")
+	}
+	const invocation = "& $verifier cache $env:RUNNER_TOOL_CACHE ([string]$agentCache)"
+	const checked = invocation + "\n  if ($LASTEXITCODE -ne 0) { throw 'Completed official CPython cache is unavailable before setup-python' }"
+	assertWorkflowMarkerOrder(t, check.Run, "Trusted preflight verifier changed before setup-python", checked)
+	assertWorkflowMarkerOrder(t, check.Run, checked, "preflight_verifier=$verifier")
+	post := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", provision)
+	assertWorkflowMarkerOrder(t, post.Run, "& $verifier @cacheArguments", "$result = & $env:TRUSTED_BOOTSTRAP")
+}
