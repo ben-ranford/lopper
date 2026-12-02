@@ -5,6 +5,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+
+	reportbaseline "github.com/ben-ranford/lopper/internal/report/baseline"
 )
 
 var prCommentTablePairs = []string{
@@ -170,11 +172,11 @@ func topRuntimeDeltas(deltas []DependencyDelta, limit int) []DependencyDelta {
 	}
 	copied := append([]DependencyDelta(nil), deltas...)
 	sort.Slice(copied, func(i, j int) bool {
-		leftMagnitude := runtimeDeltaLoadCount(copied[i].RuntimeDelta)
+		leftMagnitude := reportbaseline.RuntimeDeltaLoadCount(copied[i].RuntimeDelta)
 		if leftMagnitude < 0 {
 			leftMagnitude = -leftMagnitude
 		}
-		rightMagnitude := runtimeDeltaLoadCount(copied[j].RuntimeDelta)
+		rightMagnitude := reportbaseline.RuntimeDeltaLoadCount(copied[j].RuntimeDelta)
 		if rightMagnitude < 0 {
 			rightMagnitude = -rightMagnitude
 		}
