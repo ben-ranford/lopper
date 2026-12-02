@@ -1,16 +1,18 @@
-package report
+package baseline
 
 import (
 	"reflect"
 	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 func TestSingletonDependencyInstancesPreservesKeys(t *testing.T) {
-	dep := DependencyReport{Language: "go", Name: "package"}
-	input := map[string]DependencyReport{"caller-supplied identity": dep, "another instance": dep}
+	dep := model.DependencyReport{Language: "go", Name: "package"}
+	input := map[string]model.DependencyReport{"caller-supplied identity": dep, "another instance": dep}
 	got := singletonDependencyInstances(input)
 	for key, want := range input {
-		if !reflect.DeepEqual(got[key], []DependencyReport{want}) {
+		if !reflect.DeepEqual(got[key], []model.DependencyReport{want}) {
 			t.Fatalf("instance %q = %#v, want %#v", key, got[key], want)
 		}
 	}
