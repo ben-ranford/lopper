@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestNativeWindowsFixtureRootSelection(t *testing.T) {
@@ -20,7 +22,7 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	root := nativeFixtureTestTemp(t)
 	wrapper := filepath.Join(root, "fixture.ps1")
 	transform := filepath.Join(root, "fixture-adapter.ps1")
 	if err := os.WriteFile(transform, []byte(nativeFixtureTestAdapter), 0600); err != nil {
@@ -42,7 +44,10 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 		{name: "explicit empty", runnerFormat: "NTFS", userFormat: "NTFS", override: "empty", failure: "Explicit fixture root rejected (empty path)"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			work := t.TempDir()
+			work, err := os.MkdirTemp(root, "case-")
+			if err != nil {
+				t.Fatal(err)
+			}
 			runner, userTemp := filepath.Join(work, "runner"), filepath.Join(work, "user")
 			for _, parent := range []string{runner, userTemp} {
 				if err := os.Mkdir(parent, 0700); err != nil {
@@ -56,7 +61,7 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 				"LOPPER_FIXTURE_TEST_USER_FORMAT=" + scenario.userFormat,
 			}
 			if output, err := runNativeFixturePowerShell(t, pwsh, env, wrapper, "-Mode", "bootstrap"); err != nil {
-				t.Fatalf("bootstrap evidence: %v\n%s", err, output)
+				t.Fatalf("bootstrap evidence under runner temp %q: %v\n%s", runner, err, output)
 			}
 			args := []string{wrapper, "-Mode", "execute"}
 			switch scenario.override {
@@ -80,6 +85,27 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func nativeFixtureTestTemp(t *testing.T) string {
+	t.Helper()
+	temp := t.TempDir()
+	input, err := windows.UTF16PtrFromString(temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hosted Go builds can inherit an 8.3 TEMP path. Expand the existing
+	// directory before deriving children for the wrapper's canonical check.
+	buffer := make([]uint16, 32768)
+	n, err := windows.GetLongPathName(input, &buffer[0], uint32(len(buffer)))
+	if err != nil || n == 0 || n >= uint32(len(buffer)) {
+		t.Fatalf("expand test temp %q: length %d, error %v", temp, n, err)
+	}
+	path := windows.UTF16ToString(buffer[:n])
+	if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || filepath.Clean(path) != path {
+		t.Fatalf("test temp %q did not resolve to an ordinary canonical DOS path: %q", temp, path)
+	}
+	return path
 }
 
 func checkNativeFixtureSelection(t *testing.T, receipt, output, selected, failure, receiptFailure string) {
