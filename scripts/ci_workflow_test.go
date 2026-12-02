@@ -895,7 +895,8 @@ func TestCIWorkflowFetchStepDoesNotReinterpretOrdinaryPRBranchMergeAsCheckoutMer
 func assertRunStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, script string, cfg prBaseWorkflowJobConfig) {
 	t.Helper()
 
-	fakeBin := filepath.Join(t.TempDir(), "fakebin")
+	fixtureGOPATH := t.TempDir()
+	fakeBin := filepath.Join(fixtureGOPATH, "bin")
 	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
 		t.Fatalf("create fake bin dir: %v", err)
 	}
@@ -903,6 +904,7 @@ func assertRunStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, scrip
 	writeExecutableFile(t, filepath.Join(fakeBin, "make"), buildFakeMakeScript(makeLog, cfg.buildChannel != ""))
 
 	env := map[string]string{
+		"GOPATH":            fixtureGOPATH,
 		"GH_EVENT_NAME":     "pull_request",
 		"LOPPER_CI_MAKE":    filepath.Join(fakeBin, "make"),
 		"MEMORY_BENCH_BASE": scenario.baseSHA,
