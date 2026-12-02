@@ -1,0 +1,36 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const workspacePaths = require(path.resolve("../extensions/vscode-lopper/src/workspacePaths.ts"));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "lopper-workspace-path-proof-"));
+const nativeRealpath = fs.realpathSync.native;
+
+try {
+  const missing = path.join("not-created", "file.ts");
+  assert.equal(workspacePaths.resolveWorkspaceFilePath(root, missing), path.join(root, missing));
+
+  for (const code of ["EACCES", "ENOTDIR", "EIO", "ELOOP"]) {
+    const unavailable = path.join(root, code);
+    fs.realpathSync.native = (target) => {
+      if (target === unavailable) {
+        throw Object.assign(new Error(code), { code });
+      }
+      return nativeRealpath(target);
+    };
+    assert.equal(workspacePaths.canonicalizeExistingPath(unavailable), undefined, code);
+    assert.equal(workspacePaths.resolveWorkspaceFilePath(root, code), undefined, code);
+    assert.equal(workspacePaths.isSameWorkspacePath(unavailable, unavailable), false, code);
+  }
+  console.log("Missing paths resolve and unavailable paths are rejected.");
+} catch (err) {
+  if (!(err instanceof assert.AssertionError)) {
+    throw err;
+  }
+  console.error("LOPPER_WORKSPACE_PATH_ASSERTION", err.message);
+  process.exitCode = 1;
+} finally {
+  fs.realpathSync.native = nativeRealpath;
+  fs.rmSync(root, { recursive: true });
+}

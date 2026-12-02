@@ -9,7 +9,10 @@ export function canonicalizeExistingPath(targetPath: string): string | undefined
     try {
       const canonicalBasePath = realpathSync.native(currentPath);
       return pendingSegments.length === 0 ? canonicalBasePath : path.join(canonicalBasePath, ...pendingSegments);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+        return undefined;
+      }
       const parentPath = path.dirname(currentPath);
       if (parentPath === currentPath) {
         return undefined;
@@ -44,10 +47,7 @@ export function resolveWorkspaceFilePath(workspaceRoot: string, relativePath: st
 export function isSameWorkspacePath(leftPath: string, rightPath: string): boolean {
   const canonicalLeftPath = canonicalizeExistingPath(leftPath);
   const canonicalRightPath = canonicalizeExistingPath(rightPath);
-  if (canonicalLeftPath && canonicalRightPath) {
-    return canonicalLeftPath === canonicalRightPath;
-  }
-  return path.resolve(leftPath) === path.resolve(rightPath);
+  return canonicalLeftPath !== undefined && canonicalLeftPath === canonicalRightPath;
 }
 
 export function workspaceRelativeAncestorDirectories(
