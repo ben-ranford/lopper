@@ -1,25 +1,29 @@
-package report
+package domain
 
-import "sort"
+import (
+	"sort"
 
-const (
-	licenseSourceUnknown = "unknown"
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
-func NormalizeDependencyLicenses(dependencies []DependencyReport) {
+const (
+	LicenseSourceUnknown = "unknown"
+)
+
+func NormalizeDependencyLicenses(dependencies []model.DependencyReport) {
 	for i := range dependencies {
 		if dependencies[i].License != nil {
 			continue
 		}
-		dependencies[i].License = &DependencyLicense{
-			Source:     licenseSourceUnknown,
+		dependencies[i].License = &model.DependencyLicense{
+			Source:     LicenseSourceUnknown,
 			Confidence: "low",
 			Unknown:    true,
 		}
 	}
 }
 
-func ApplyLicensePolicy(dependencies []DependencyReport, denyList []string) {
+func ApplyLicensePolicy(dependencies []model.DependencyReport, denyList []string) {
 	normalizedDeny := normalizeDenyList(denyList)
 	if len(normalizedDeny) == 0 {
 		return
@@ -34,7 +38,7 @@ func ApplyLicensePolicy(dependencies []DependencyReport, denyList []string) {
 	}
 }
 
-func CountDeniedLicenses(dependencies []DependencyReport) int {
+func CountDeniedLicenses(dependencies []model.DependencyReport) int {
 	count := 0
 	for _, dep := range dependencies {
 		if dep.License != nil && dep.License.Denied {
