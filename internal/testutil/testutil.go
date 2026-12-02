@@ -78,12 +78,7 @@ func MustInstallBytes(t *testing.T, path string, content []byte, perm os.FileMod
 		t.Fatalf("close %s: %v", tempPath, err)
 	}
 	if err := os.Rename(tempPath, path); err != nil {
-		if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
-			t.Fatalf("replace %s: rename: %v; remove: %v", path, err, removeErr)
-		}
-		if renameErr := os.Rename(tempPath, path); renameErr != nil {
-			t.Fatalf("rename %s to %s: %v", tempPath, path, renameErr)
-		}
+		t.Fatalf("publish %s: %v", path, err)
 	}
 }
 
