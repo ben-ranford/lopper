@@ -1,12 +1,15 @@
-package report
+package scoring
 
 import (
 	"math"
 	"strings"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 const (
-	reachabilityConfidenceModelV2 = "reachability-v2"
+	// ReachabilityConfidenceModelV2 identifies the current report scoring model.
+	ReachabilityConfidenceModelV2 = "reachability-v2"
 
 	reachabilityWeightRuntimeCorrelation = 0.20
 	reachabilityWeightExportInventory    = 0.30
@@ -57,11 +60,11 @@ var orderedConfidenceReasonCodeValues = [...]string{
 }
 
 type evaluatedReachabilitySignal struct {
-	signal  ReachabilitySignal
+	signal  model.ReachabilitySignal
 	summary string
 }
 
-func AnnotateReachabilityConfidence(reportData *Report) {
+func AnnotateReachabilityConfidence(reportData *model.Report) {
 	if reportData == nil {
 		return
 	}
@@ -70,7 +73,7 @@ func AnnotateReachabilityConfidence(reportData *Report) {
 	}
 }
 
-func dependencyConfidenceSignal(dep DependencyReport) (float64, []string) {
+func dependencyConfidenceSignal(dep model.DependencyReport) (float64, []string) {
 	confidence := resolveReachabilityConfidence(dep)
 	if confidence == nil {
 		return 0, nil
@@ -78,14 +81,14 @@ func dependencyConfidenceSignal(dep DependencyReport) (float64, []string) {
 	return confidence.Score, reachabilityRationale(confidence)
 }
 
-func resolveReachabilityConfidence(dep DependencyReport) *ReachabilityConfidence {
+func resolveReachabilityConfidence(dep model.DependencyReport) *model.ReachabilityConfidence {
 	if dep.ReachabilityConfidence != nil {
 		return dep.ReachabilityConfidence
 	}
 	return buildReachabilityConfidence(dep, nil)
 }
 
-func buildReachabilityConfidence(dep DependencyReport, usage *UsageUncertainty) *ReachabilityConfidence {
+func buildReachabilityConfidence(dep model.DependencyReport, usage *model.UsageUncertainty) *model.ReachabilityConfidence {
 	evaluated := []evaluatedReachabilitySignal{
 		runtimeCorrelationConfidenceSignal(dep.RuntimeUsage),
 		exportInventoryConfidenceSignal(dep),
@@ -95,15 +98,15 @@ func buildReachabilityConfidence(dep DependencyReport, usage *UsageUncertainty) 
 		riskSeverityConfidenceSignal(dep.RiskCues),
 	}
 
-	signals := make([]ReachabilitySignal, 0, len(evaluated))
+	signals := make([]model.ReachabilitySignal, 0, len(evaluated))
 	reasonCodes := make([]string, 0, len(evaluated))
 	score := 0.0
 	for _, item := range evaluated {
 		signal := item.signal
-		signal.Score = roundTo(clamp(signal.Score, 0, 100), 1)
-		signal.Weight = roundTo(signal.Weight, 3)
+		signal.Score = RoundTo(clamp(signal.Score, 0, 100), 1)
+		signal.Weight = RoundTo(signal.Weight, 3)
 		contribution := signal.Score * signal.Weight
-		signal.Contribution = roundTo(contribution, 1)
+		signal.Contribution = RoundTo(contribution, 1)
 		score += contribution
 		signals = append(signals, signal)
 		if signal.Code != "" {
@@ -111,20 +114,20 @@ func buildReachabilityConfidence(dep DependencyReport, usage *UsageUncertainty) 
 		}
 	}
 
-	return &ReachabilityConfidence{
-		Model:          reachabilityConfidenceModelV2,
-		Score:          roundTo(clamp(score, 0, 100), 1),
+	return &model.ReachabilityConfidence{
+		Model:          ReachabilityConfidenceModelV2,
+		Score:          RoundTo(clamp(score, 0, 100), 1),
 		Summary:        summarizeReachabilityConfidence(evaluated),
 		RationaleCodes: orderedConfidenceReasonCodes(reasonCodes),
 		Signals:        signals,
 	}
 }
 
-func runtimeCorrelationConfidenceSignal(usage *RuntimeUsage) evaluatedReachabilitySignal {
-	switch runtimeUsageCorrelation(usage) {
-	case RuntimeCorrelationOverlap:
+func runtimeCorrelationConfidenceSignal(usage *model.RuntimeUsage) evaluatedReachabilitySignal {
+	switch RuntimeUsageCorrelation(usage) {
+	case model.RuntimeCorrelationOverlap:
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonRuntimeOverlap,
 				Score:     100,
 				Weight:    reachabilityWeightRuntimeCorrelation,
@@ -132,9 +135,9 @@ func runtimeCorrelationConfidenceSignal(usage *RuntimeUsage) evaluatedReachabili
 			},
 			summary: "runtime overlap",
 		}
-	case RuntimeCorrelationStaticOnly:
+	case model.RuntimeCorrelationStaticOnly:
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonRuntimeStaticOnly,
 				Score:     70,
 				Weight:    reachabilityWeightRuntimeCorrelation,
@@ -142,9 +145,9 @@ func runtimeCorrelationConfidenceSignal(usage *RuntimeUsage) evaluatedReachabili
 			},
 			summary: "static-only runtime",
 		}
-	case RuntimeCorrelationRuntimeOnly:
+	case model.RuntimeCorrelationRuntimeOnly:
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonRuntimeOnlyUsage,
 				Score:     15,
 				Weight:    reachabilityWeightRuntimeCorrelation,
@@ -154,7 +157,7 @@ func runtimeCorrelationConfidenceSignal(usage *RuntimeUsage) evaluatedReachabili
 		}
 	default:
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonRuntimeEvidenceAbsent,
 				Score:     65,
 				Weight:    reachabilityWeightRuntimeCorrelation,
@@ -165,10 +168,10 @@ func runtimeCorrelationConfidenceSignal(usage *RuntimeUsage) evaluatedReachabili
 	}
 }
 
-func exportInventoryConfidenceSignal(dep DependencyReport) evaluatedReachabilitySignal {
+func exportInventoryConfidenceSignal(dep model.DependencyReport) evaluatedReachabilitySignal {
 	if dep.TotalExportsCount > 0 {
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonExportInventoryKnown,
 				Score:     100,
 				Weight:    reachabilityWeightExportInventory,
@@ -184,7 +187,7 @@ func exportInventoryConfidenceSignal(dep DependencyReport) evaluatedReachability
 		rationale = "export inventory is unavailable, but static import evidence still anchors coverage estimates"
 	}
 	return evaluatedReachabilitySignal{
-		signal: ReachabilitySignal{
+		signal: model.ReachabilitySignal{
 			Code:      confidenceReasonMissingExportInventory,
 			Score:     score,
 			Weight:    reachabilityWeightExportInventory,
@@ -194,11 +197,11 @@ func exportInventoryConfidenceSignal(dep DependencyReport) evaluatedReachability
 	}
 }
 
-func importPrecisionConfidenceSignal(dep DependencyReport) evaluatedReachabilitySignal {
+func importPrecisionConfidenceSignal(dep model.DependencyReport) evaluatedReachabilitySignal {
 	switch {
 	case hasWildcardImport(dep.UsedImports) || hasWildcardImport(dep.UnusedImports) || hasWildcardImport(dep.SuppressedUnusedImports):
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonWildcardImport,
 				Score:     35,
 				Weight:    reachabilityWeightImportPrecision,
@@ -208,7 +211,7 @@ func importPrecisionConfidenceSignal(dep DependencyReport) evaluatedReachability
 		}
 	case hasStaticImportEvidence(dep):
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonPreciseStaticImports,
 				Score:     100,
 				Weight:    reachabilityWeightImportPrecision,
@@ -218,7 +221,7 @@ func importPrecisionConfidenceSignal(dep DependencyReport) evaluatedReachability
 		}
 	default:
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonLimitedImportEvidence,
 				Score:     65,
 				Weight:    reachabilityWeightImportPrecision,
@@ -229,10 +232,10 @@ func importPrecisionConfidenceSignal(dep DependencyReport) evaluatedReachability
 	}
 }
 
-func usageUncertaintyConfidenceSignal(usage *UsageUncertainty) evaluatedReachabilitySignal {
+func usageUncertaintyConfidenceSignal(usage *model.UsageUncertainty) evaluatedReachabilitySignal {
 	if usage == nil || usage.UncertainImportUses <= 0 {
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonUsageUncertaintyClear,
 				Score:     100,
 				Weight:    reachabilityWeightUsageUncertainty,
@@ -249,7 +252,7 @@ func usageUncertaintyConfidenceSignal(usage *UsageUncertainty) evaluatedReachabi
 	penalty := math.Min(40, ratio*60)
 	score := 100 - penalty
 	return evaluatedReachabilitySignal{
-		signal: ReachabilitySignal{
+		signal: model.ReachabilitySignal{
 			Code:      confidenceReasonRepoUsageUncertainty,
 			Score:     score,
 			Weight:    reachabilityWeightUsageUncertainty,
@@ -259,10 +262,10 @@ func usageUncertaintyConfidenceSignal(usage *UsageUncertainty) evaluatedReachabi
 	}
 }
 
-func dynamicLoaderConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
+func dynamicLoaderConfidenceSignal(cues []model.RiskCue) evaluatedReachabilitySignal {
 	if hasRiskCode(cues, "dynamic-loader") {
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonDependencyDynamicLoader,
 				Score:     35,
 				Weight:    reachabilityWeightDynamicLoader,
@@ -272,7 +275,7 @@ func dynamicLoaderConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
 		}
 	}
 	return evaluatedReachabilitySignal{
-		signal: ReachabilitySignal{
+		signal: model.ReachabilitySignal{
 			Code:      confidenceReasonEntryPointsStatic,
 			Score:     100,
 			Weight:    reachabilityWeightDynamicLoader,
@@ -281,11 +284,11 @@ func dynamicLoaderConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
 	}
 }
 
-func riskSeverityConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
+func riskSeverityConfidenceSignal(cues []model.RiskCue) evaluatedReachabilitySignal {
 	switch highestRiskSeverity(cues) {
 	case "critical":
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonRiskCritical,
 				Score:     40,
 				Weight:    reachabilityWeightRiskSeverity,
@@ -295,7 +298,7 @@ func riskSeverityConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
 		}
 	case "high":
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonRiskHigh,
 				Score:     40,
 				Weight:    reachabilityWeightRiskSeverity,
@@ -305,7 +308,7 @@ func riskSeverityConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
 		}
 	case "medium":
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonRiskMedium,
 				Score:     65,
 				Weight:    reachabilityWeightRiskSeverity,
@@ -315,7 +318,7 @@ func riskSeverityConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
 		}
 	case "low":
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonRiskLow,
 				Score:     85,
 				Weight:    reachabilityWeightRiskSeverity,
@@ -325,7 +328,7 @@ func riskSeverityConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
 		}
 	default:
 		return evaluatedReachabilitySignal{
-			signal: ReachabilitySignal{
+			signal: model.ReachabilitySignal{
 				Code:      confidenceReasonNoRiskCues,
 				Score:     100,
 				Weight:    reachabilityWeightRiskSeverity,
@@ -335,7 +338,8 @@ func riskSeverityConfidenceSignal(cues []RiskCue) evaluatedReachabilitySignal {
 	}
 }
 
-func runtimeUsageCorrelation(usage *RuntimeUsage) RuntimeCorrelation {
+// RuntimeUsageCorrelation reads the explicit correlation or the legacy runtime flags.
+func RuntimeUsageCorrelation(usage *model.RuntimeUsage) model.RuntimeCorrelation {
 	if usage == nil {
 		return ""
 	}
@@ -343,19 +347,19 @@ func runtimeUsageCorrelation(usage *RuntimeUsage) RuntimeCorrelation {
 		return usage.Correlation
 	}
 	if usage.RuntimeOnly {
-		return RuntimeCorrelationRuntimeOnly
+		return model.RuntimeCorrelationRuntimeOnly
 	}
 	if usage.LoadCount > 0 {
-		return RuntimeCorrelationOverlap
+		return model.RuntimeCorrelationOverlap
 	}
-	return RuntimeCorrelationStaticOnly
+	return model.RuntimeCorrelationStaticOnly
 }
 
-func hasStaticImportEvidence(dep DependencyReport) bool {
+func hasStaticImportEvidence(dep model.DependencyReport) bool {
 	return len(dep.UsedImports)+len(dep.UnusedImports)+len(dep.SuppressedUnusedImports) > 0
 }
 
-func hasRiskCode(cues []RiskCue, code string) bool {
+func hasRiskCode(cues []model.RiskCue, code string) bool {
 	for _, cue := range cues {
 		if strings.EqualFold(strings.TrimSpace(cue.Code), code) {
 			return true
@@ -364,7 +368,7 @@ func hasRiskCode(cues []RiskCue, code string) bool {
 	return false
 }
 
-func highestRiskSeverity(cues []RiskCue) string {
+func highestRiskSeverity(cues []model.RiskCue) string {
 	highest := ""
 	weight := 0
 	for _, cue := range cues {
@@ -410,7 +414,7 @@ func summarizeReachabilityConfidence(signals []evaluatedReachabilitySignal) stri
 	return strings.Join(parts, "; ")
 }
 
-func reachabilityRationale(confidence *ReachabilityConfidence) []string {
+func reachabilityRationale(confidence *model.ReachabilityConfidence) []string {
 	if confidence == nil {
 		return nil
 	}
@@ -439,7 +443,7 @@ func alwaysIncludeReachabilitySignal(code string) bool {
 	}
 }
 
-func hasWildcardImport(imports []ImportUse) bool {
+func hasWildcardImport(imports []model.ImportUse) bool {
 	for _, imp := range imports {
 		if imp.Name == "*" {
 			return true
