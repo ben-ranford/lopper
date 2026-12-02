@@ -65,14 +65,15 @@ func TestSubjectOutsideOwnerRoot(t *testing.T) {
 				if scenario.serial == "" {
 					t.Fatalf("unexpected volume observation of %q", path)
 				}
-				if path == root {
+				switch path {
+				case root:
 					return "00000001", nil
-				}
-				if path == scenario.subject {
+				case scenario.subject:
 					return scenario.serial, nil
+				default:
+					t.Fatalf("unknown path %q", path)
+					return "", nil
 				}
-				t.Fatalf("unknown path %q", path)
-				return "", nil
 			}
 			if err := assertSubjectOutsideOwnerRoot(root, scenario.subject, observeVolume); (err != nil) != scenario.failure {
 				t.Fatalf("owner root %q and subject %q: %v", root, scenario.subject, err)
