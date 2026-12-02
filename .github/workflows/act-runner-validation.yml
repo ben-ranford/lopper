@@ -32,5 +32,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          act pull_request -W .github/workflows/ci.yml --job verify-checks -s GITHUB_TOKEN
-          act pull_request -W .github/workflows/ci.yml --job verify-tests -s GITHUB_TOKEN
+          checks=0
+          act pull_request -W .github/workflows/ci.yml --job verify-checks -s GITHUB_TOKEN || checks=$?
+          if [ "$checks" -ne 0 ]; then
+            for container in $(docker ps -aq --filter name=act-ci-verify-checks-); do
+              if docker cp "$container:$PWD/.artifacts/coverage-default.out" "$RUNNER_TEMP/local-coverage.out"; then
+                awk '$1 ~ /tools\/regressionproof\// && $3 == 0' "$RUNNER_TEMP/local-coverage.out"
+              fi
+            done
+          fi
+          tests=0
+          act pull_request -W .github/workflows/ci.yml --job verify-tests -s GITHUB_TOKEN || tests=$?
+          test "$checks" -eq 0 && test "$tests" -eq 0
