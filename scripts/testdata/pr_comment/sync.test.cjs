@@ -67,8 +67,8 @@ test('checks current pull state immediately before create, update and each delet
   for (const [pages, enabled, states, expected] of [
     [[], 'true', ['closed'], []],
     [[bot(1)], 'true', ['closed'], []],
-    [[bot(1), bot(2), bot(3)], 'true', ['open', 'open', 'closed'], ['update', 'delete']],
-    [[bot(1), bot(2)], 'false', ['open', 'closed'], ['delete']],
+    [[bot(1), bot(2), bot(3), bot(4)], 'true', ['open', 'open', 'closed', 'open'], ['update', 'delete']],
+    [[bot(1), bot(2), bot(3)], 'false', ['open', 'closed', 'open'], ['delete']],
   ]) {
     const f = fixture([pages], { states });
     await f.run({ COMMENT_ENABLED: enabled });

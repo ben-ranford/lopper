@@ -50,10 +50,11 @@ async function syncComment(github, repo, inputs, info = console.info) {
     const first = matches.shift();
     await issues.updateComment({ ...repo, comment_id: first.id, body });
   }
-  for (const duplicate of matches) {
-    if (!await canWrite()) return;
+  await matches.reduce(async (previous, duplicate) => {
+    if (!await previous || !await canWrite()) return false;
     await issues.deleteComment({ ...repo, comment_id: duplicate.id });
-  }
+    return true;
+  }, Promise.resolve(true));
 }
 
 module.exports = { syncComment };
