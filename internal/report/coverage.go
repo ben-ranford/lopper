@@ -9,6 +9,7 @@ import (
 const (
 	CoverageGapRubyOversizedGemspec     = "ruby-oversized-gemspec-declaration"
 	CoverageGapDotNetMalformedManifest  = "dotnet-malformed-manifest-declaration"
+	CoverageGapJSWorkspaceCatalogLimit  = "js-workspace-catalog-truncated"
 	CoverageGapRustMalformedManifest    = "rust-malformed-manifest-declaration"
 	CoverageGapRustManifestDiscoveryCap = "rust-manifest-discovery-truncated"
 	CoverageGapRustSourceRootCap        = "rust-source-root-scan-truncated"

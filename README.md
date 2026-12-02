@@ -113,6 +113,8 @@ These adapter IDs are the `--language` values in `internal/cli/usage.go`. `--lan
 
 Lockfile drift is a separate check from usage ranking. `internal/app/lockfile_drift_ruleset.go` compares manifests with lockfiles for npm (`package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`), Bundler, Composer, Cargo, Go modules (`go.sum`), Pipenv, Poetry, and uv. The stable `lockfile-drift-ecosystem-expansion` flag, on by default, adds .NET `packages.lock.json`, Dart, Elixir, and SwiftPM.
 
+JavaScript workspace discovery for ranked reports uses one budget across all workspace search roots. It limits traversal to 32,768 entries and 2,048 candidate package manifests. It also limits pattern matching work and accepts up to 256 workspace patterns of at most 1,024 bytes each. If discovery reaches a limit, the report includes the results collected so far and records the repository-level coverage gap `js-workspace-catalog-truncated`.
+
 ## Reports and interfaces
 
 - Output formats: `table`, `csv`, `json`, `sarif`, and `pr-comment`. `cyclonedx-json` requires `sbom-attestation-exports-preview`.

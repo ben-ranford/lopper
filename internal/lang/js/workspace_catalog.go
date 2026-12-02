@@ -13,18 +13,67 @@ import (
 	"strings"
 
 	"github.com/ben-ranford/lopper/internal/lang/shared"
+	"github.com/ben-ranford/lopper/internal/report"
 	"github.com/ben-ranford/lopper/internal/safeio"
 )
 
 const (
-	jsPnpmWorkspaceFile       = "pnpm-workspace.yaml"
-	jsYarnRCFile              = ".yarnrc.yml"
-	maxWorkspaceManifestBytes = 2 * 1024 * 1024
+	jsPnpmWorkspaceFile             = "pnpm-workspace.yaml"
+	jsYarnRCFile                    = ".yarnrc.yml"
+	maxWorkspaceManifestBytes       = 2 * 1024 * 1024
+	maxWorkspaceCatalogPatterns     = 256
+	maxWorkspaceCatalogPatternBytes = 1024
+	maxWorkspaceCatalogEntries      = 32768
+	maxWorkspaceCatalogManifests    = 2048
+	maxWorkspaceCatalogMatchWork    = 1 << 25
 )
+
+const workspaceCatalogDiscoveryScope = "JavaScript workspace catalog discovery"
+
+var errWorkspaceCatalogMatchWork = errors.New("workspace catalog pattern matching work limit exceeded")
 
 type workspaceDependencyCatalog struct {
 	declarations map[string]workspaceDependencyDeclaration
 	warnings     []string
+	coverageGaps []report.CoverageGap
+}
+
+type workspaceCatalogLimits struct {
+	entries   int
+	manifests int
+	matchWork int
+}
+
+func defaultWorkspaceCatalogLimits() workspaceCatalogLimits {
+	return workspaceCatalogLimits{
+		entries: maxWorkspaceCatalogEntries, manifests: maxWorkspaceCatalogManifests, matchWork: maxWorkspaceCatalogMatchWork,
+	}
+}
+
+type workspaceDiscoveryBudget struct {
+	walk       shared.RootedWalkBudget
+	matchLimit int
+	matchLeft  int
+	matchWidth int
+}
+
+func newWorkspaceDiscoveryBudget(limits workspaceCatalogLimits, rootManifestPath string, patterns []workspacePattern) *workspaceDiscoveryBudget {
+	budget := &workspaceDiscoveryBudget{
+		walk: shared.RootedWalkBudget{
+			MaxTraversalEntries: limits.entries,
+			MaxFiles:            limits.manifests,
+			CountCandidate: func(path string, entry fs.DirEntry) bool {
+				return isWorkspacePackageManifestEntry(path, entry, rootManifestPath)
+			},
+			Usage: &shared.RootedWalkUsage{},
+		},
+		matchLimit: limits.matchWork,
+		matchLeft:  limits.matchWork,
+	}
+	for _, pattern := range patterns {
+		budget.matchWidth += len(pattern.regex.String()) + 1
+	}
+	return budget
 }
 
 type workspaceDependencyDeclaration struct {
@@ -47,7 +96,7 @@ type workspacePattern struct {
 	regex   *regexp.Regexp
 }
 
-func loadWorkspaceDependencyCatalog(repoPath string) workspaceDependencyCatalog {
+func loadWorkspaceDependencyCatalog(ctx context.Context, repoPath string, limits workspaceCatalogLimits) workspaceDependencyCatalog {
 	catalog := workspaceDependencyCatalog{
 		declarations: make(map[string]workspaceDependencyDeclaration),
 		warnings:     make([]string, 0),
@@ -97,8 +146,9 @@ func loadWorkspaceDependencyCatalog(repoPath string) workspaceDependencyCatalog 
 		return catalog
 	}
 
-	workspacePackageDirs, discoveryWarnings := discoverWorkspacePackageDirs(repoPath, workspacePatterns)
+	workspacePackageDirs, discoveryWarnings, coverageGaps := discoverWorkspacePackageDirs(ctx, repoPath, workspacePatterns, limits)
 	catalog.warnings = append(catalog.warnings, discoveryWarnings...)
+	catalog.coverageGaps = coverageGaps
 	for _, dir := range workspacePackageDirs {
 		manifestPath := filepath.Join(dir, jsPackageFile)
 		pkg, found, warning := readWorkspacePackageJSON(repoPath, manifestPath)
@@ -236,16 +286,29 @@ func (c *workspaceDependencyCatalog) addDependency(dep, declarationDir string) {
 	c.declarations[name] = entry
 }
 
-func discoverWorkspacePackageDirs(repoPath string, workspacePatterns []string) ([]string, []string) {
+func discoverWorkspacePackageDirs(ctx context.Context, repoPath string, workspacePatterns []string, limits workspaceCatalogLimits) ([]string, []string, []report.CoverageGap) {
+	if warning := workspacePatternBudgetWarning(workspacePatterns); warning != "" {
+		return nil, []string{warning}, workspaceCatalogCoverageGap(warning)
+	}
+
 	compiledPatterns, warnings := compileWorkspacePatterns(workspacePatterns)
 	dirs := make(map[string]struct{})
 	rootManifestPath := filepath.Join(repoPath, jsPackageFile)
+	budget := newWorkspaceDiscoveryBudget(limits, rootManifestPath, compiledPatterns)
+	var gaps []report.CoverageGap
 
 	for _, searchRoot := range workspacePatternSearchRoots(repoPath, workspacePatterns) {
-		foundDirs, rootWarnings := discoverWorkspacePackageDirsInRoot(repoPath, rootManifestPath, searchRoot, compiledPatterns)
+		if ctx.Err() != nil {
+			break
+		}
+		foundDirs, rootWarnings, limitWarning := discoverWorkspacePackageDirsInRoot(ctx, repoPath, rootManifestPath, searchRoot, compiledPatterns, budget)
 		warnings = append(warnings, rootWarnings...)
 		for dir := range foundDirs {
 			dirs[dir] = struct{}{}
+		}
+		if limitWarning != "" {
+			gaps = workspaceCatalogCoverageGap(limitWarning)
+			break
 		}
 	}
 
@@ -254,14 +317,32 @@ func discoverWorkspacePackageDirs(repoPath string, workspacePatterns []string) (
 		out = append(out, dir)
 	}
 	sort.Strings(out)
-	return out, dedupeWorkspaceWarnings(warnings)
+	return out, dedupeWorkspaceWarnings(warnings), gaps
 }
 
-func discoverWorkspacePackageDirsInRoot(repoPath, rootManifestPath, searchRoot string, compiledPatterns []workspacePattern) (dirs map[string]struct{}, warnings []string) {
+func workspacePatternBudgetWarning(patterns []string) string {
+	if len(patterns) > maxWorkspaceCatalogPatterns {
+		return fmt.Sprintf("%s reached the limit of %d workspace patterns; results may be partial", workspaceCatalogDiscoveryScope, maxWorkspaceCatalogPatterns)
+	}
+	for _, pattern := range patterns {
+		if len(pattern) > maxWorkspaceCatalogPatternBytes {
+			return fmt.Sprintf("%s reached the workspace pattern size limit of %d bytes; results may be partial", workspaceCatalogDiscoveryScope, maxWorkspaceCatalogPatternBytes)
+		}
+	}
+	return ""
+}
+
+func workspaceCatalogCoverageGap(warning string) []report.CoverageGap {
+	return []report.CoverageGap{{
+		Code: report.CoverageGapJSWorkspaceCatalogLimit, Language: "js-ts", Path: ".", Evidence: []string{warning},
+	}}
+}
+
+func discoverWorkspacePackageDirsInRoot(ctx context.Context, repoPath, rootManifestPath, searchRoot string, compiledPatterns []workspacePattern, budget *workspaceDiscoveryBudget) (dirs map[string]struct{}, warnings []string, truncated string) {
 	dirs = make(map[string]struct{})
 	warnings = make([]string, 0)
 	if shared.ShouldSkipDir(filepath.Base(searchRoot), skipDirectories) {
-		return dirs, warnings
+		return dirs, warnings, ""
 	}
 
 	root, warning := openWorkspaceSearchRoot(repoPath, searchRoot)
@@ -269,7 +350,7 @@ func discoverWorkspacePackageDirsInRoot(repoPath, rootManifestPath, searchRoot s
 		if warning != "" {
 			warnings = append(warnings, warning)
 		}
-		return dirs, warnings
+		return dirs, warnings, ""
 	}
 	defer func() {
 		if err := root.Close(); err != nil {
@@ -278,17 +359,25 @@ func discoverWorkspacePackageDirsInRoot(repoPath, rootManifestPath, searchRoot s
 	}()
 
 	walkErr := shared.WalkRepoFilesWithinRoot(
-		context.Background(),
+		ctx,
 		searchRoot,
 		root,
-		shared.RootedWalkBudget{},
+		budget.walk,
 		func(name string) bool { return shared.ShouldSkipDir(name, skipDirectories) },
-		workspacePackageDirVisitor(repoPath, rootManifestPath, compiledPatterns, dirs),
+		workspacePackageDirVisitor(repoPath, rootManifestPath, compiledPatterns, dirs, budget),
 	)
-	if walkErr != nil {
+	switch {
+	case shared.IsPureSentinelError(walkErr, errWorkspaceCatalogMatchWork):
+		truncated = fmt.Sprintf("%s reached the pattern matching work limit of %d; results may be partial", workspaceCatalogDiscoveryScope, budget.matchLimit)
+	case walkErr != nil:
+		truncated, _ = shared.RootedWalkBudgetWarning(workspaceCatalogDiscoveryScope, budget.walk, walkErr)
+	}
+	if truncated != "" {
+		warnings = append(warnings, truncated)
+	} else if walkErr != nil {
 		warnings = append(warnings, fmt.Sprintf("unable to scan workspace package manifests under %q: %v", searchRoot, walkErr))
 	}
-	return dirs, warnings
+	return dirs, warnings, truncated
 }
 
 func openWorkspaceSearchRoot(repoPath, searchRoot string) (safeio.Root, string) {
@@ -320,17 +409,17 @@ func openWorkspaceSearchRoot(repoPath, searchRoot string) (safeio.Root, string) 
 	return root, ""
 }
 
-func workspacePackageDirVisitor(repoPath, rootManifestPath string, compiledPatterns []workspacePattern, dirs map[string]struct{}) func(string, fs.DirEntry) error {
+func workspacePackageDirVisitor(repoPath, rootManifestPath string, compiledPatterns []workspacePattern, dirs map[string]struct{}, budget *workspaceDiscoveryBudget) func(string, fs.DirEntry) error {
 	return func(path string, entry fs.DirEntry) error {
 		if !isWorkspacePackageManifestEntry(path, entry, rootManifestPath) {
 			return nil
 		}
 		dir := filepath.Dir(path)
-		if !workspacePackageDirMatches(repoPath, dir, compiledPatterns) {
-			return nil
+		matches, err := workspacePackageDirMatches(repoPath, dir, compiledPatterns, budget)
+		if matches {
+			dirs[dir] = struct{}{}
 		}
-		dirs[dir] = struct{}{}
-		return nil
+		return err
 	}
 }
 
@@ -341,12 +430,18 @@ func isWorkspacePackageManifestEntry(path string, entry fs.DirEntry, rootManifes
 	return filepath.Clean(path) != filepath.Clean(rootManifestPath)
 }
 
-func workspacePackageDirMatches(repoPath, dir string, patterns []workspacePattern) bool {
+func workspacePackageDirMatches(repoPath, dir string, patterns []workspacePattern, budget *workspaceDiscoveryBudget) (bool, error) {
 	relDir, ok := workspaceRelativeDir(repoPath, dir)
 	if !ok {
-		return false
+		return false, nil
 	}
-	return matchesWorkspacePatterns(relDir, patterns)
+	// Each compiled pattern can examine the complete candidate path.
+	pathWidth := len(relDir) + 1
+	if budget.matchWidth > budget.matchLeft/pathWidth {
+		return false, errWorkspaceCatalogMatchWork
+	}
+	budget.matchLeft -= budget.matchWidth * pathWidth
+	return matchesWorkspacePatterns(relDir, patterns), nil
 }
 
 func workspacePatternSearchRoots(repoPath string, workspacePatterns []string) []string {

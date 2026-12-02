@@ -25,7 +25,7 @@ func TestScanRepoExcludesIndividualMalformedFile(t *testing.T) {
 func TestListDependenciesPreservesWorkspaceManifestWarning(t *testing.T) {
 	repo := t.TempDir()
 	testutil.MustWriteFile(t, filepath.Join(repo, "package.json"), "{")
-	deps, roots, warnings := listDependencies(repo, ScanResult{})
+	deps, roots, warnings := listDependencies(repo, ScanResult{}, testWorkspaceCatalog(t, repo))
 	if len(deps) != 0 || len(roots) != 0 {
 		t.Fatalf("malformed manifest produced dependencies: %v %v", deps, roots)
 	}

@@ -452,8 +452,16 @@ func matchesDependency(module, dependency string) bool {
 	return false
 }
 
-func buildTopDependencies(repoPath string, scanResult ScanResult, topN int, runtimeProfile string, minUsagePercentForRecommendations int, weights report.RemovalCandidateWeights, includeRegistryProvenance bool) ([]report.DependencyReport, []string) {
-	dependencies, dependencyRoots, warnings := listDependencies(repoPath, scanResult)
+type topDependencyOptions struct {
+	runtimeProfile                    string
+	minUsagePercentForRecommendations int
+	weights                           report.RemovalCandidateWeights
+	includeRegistryProvenance         bool
+	workspaceCatalog                  workspaceDependencyCatalog
+}
+
+func buildTopDependencies(repoPath string, scanResult ScanResult, topN int, options topDependencyOptions) ([]report.DependencyReport, []string) {
+	dependencies, dependencyRoots, warnings := listDependencies(repoPath, scanResult, options.workspaceCatalog)
 	seenWarnings := make(map[string]struct{}, min(len(warnings), maxAggregatedDependencyWarnings))
 	warnings = appendUniqueDependencyWarnings(nil, seenWarnings, warnings)
 	if len(dependencies) == 0 {
@@ -467,10 +475,10 @@ func buildTopDependencies(repoPath string, scanResult ScanResult, topN int, runt
 			Dependency:                        dep,
 			DependencyRootPath:                dependencyRoots[dep],
 			ScanResult:                        scanResult,
-			RuntimeProfile:                    runtimeProfile,
-			MinUsagePercentForRecommendations: minUsagePercentForRecommendations,
+			RuntimeProfile:                    options.runtimeProfile,
+			MinUsagePercentForRecommendations: options.minUsagePercentForRecommendations,
 			SuggestOnly:                       false,
-			IncludeRegistryProvenance:         includeRegistryProvenance,
+			IncludeRegistryProvenance:         options.includeRegistryProvenance,
 		})
 		reports = append(reports, depReport)
 		warnings = appendUniqueDependencyWarnings(warnings, seenWarnings, depWarnings)
@@ -486,7 +494,7 @@ func buildTopDependencies(repoPath string, scanResult ScanResult, topN int, runt
 		return reports, warnings
 	}
 
-	shared.SortReportsByWaste(reports, weights)
+	shared.SortReportsByWaste(reports, options.weights)
 
 	if topN > 0 && topN < len(reports) {
 		reports = reports[:topN]

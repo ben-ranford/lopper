@@ -537,7 +537,7 @@ func TestListDependenciesMissingAndBuiltinFiltering(t *testing.T) {
 			},
 		},
 	}
-	deps, roots, warnings := listDependencies(repo, scan)
+	deps, roots, warnings := listDependencies(repo, scan, testWorkspaceCatalog(t, repo))
 	if len(deps) != 0 {
 		t.Fatalf("expected no existing dependencies, got %#v", deps)
 	}
@@ -570,7 +570,7 @@ func TestListDependenciesPreservesMissingWarningsAlongsideResolvedDependency(t *
 	deps, roots, warnings := listDependencies(repo, ScanResult{Files: []FileScan{
 		{Path: filepath.Join("apps", "installed", "src", testIndexJS), Imports: []ImportBinding{{Module: "dep"}}},
 		{Path: filepath.Join("apps", "missing", "src", testIndexJS), Imports: []ImportBinding{{Module: "dep"}}},
-	}})
+	}}, testWorkspaceCatalog(t, repo))
 	if !slices.Equal(deps, []string{"dep"}) {
 		t.Fatalf("expected installed dependency, got %#v", deps)
 	}
@@ -618,7 +618,7 @@ func assertWorkspaceExpressRoot(t *testing.T, repo, appDir, installRoot string) 
 		},
 	}
 
-	deps, roots, warnings := listDependencies(repo, scan)
+	deps, roots, warnings := listDependencies(repo, scan, testWorkspaceCatalog(t, repo))
 	if len(warnings) != 0 {
 		t.Fatalf("expected no missing dependency warning, got %#v", warnings)
 	}
@@ -658,7 +658,7 @@ func TestListDependenciesWarnsWhenDependencyHasMultipleRoots(t *testing.T) {
 			},
 		},
 	}
-	_, _, warnings := listDependencies(repo, scan)
+	_, _, warnings := listDependencies(repo, scan, testWorkspaceCatalog(t, repo))
 	joined := strings.Join(warnings, "\n")
 	if !strings.Contains(joined, "dependency resolves to multiple node_modules roots: express") {
 		t.Fatalf("expected multi-root warning, got %#v", warnings)

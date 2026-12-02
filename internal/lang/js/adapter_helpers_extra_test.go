@@ -192,7 +192,7 @@ func TestResolveSurfaceWarningsBranches(t *testing.T) {
 
 func TestBuildTopDependenciesNoResolvedDependencies(t *testing.T) {
 	repo := t.TempDir()
-	reports, warnings := buildTopDependencies(repo, ScanResult{}, 5, "", thresholds.Defaults().MinUsagePercentForRecommendations, report.DefaultRemovalCandidateWeights(), false)
+	reports, warnings := buildTopDependencies(repo, ScanResult{}, 5, testTopDependencyOptions(t, repo, thresholds.Defaults().MinUsagePercentForRecommendations))
 	if len(reports) != 0 {
 		t.Fatalf("expected nil reports when no dependencies are discovered, got %#v", reports)
 	}

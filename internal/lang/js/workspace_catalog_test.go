@@ -132,7 +132,7 @@ catalogs:
 			writeWorkspaceCatalogFiles(t, repo, testCase.scenario.files)
 			installWorkspaceCatalogDependencies(t, repo, testCase.scenario.installedDeps...)
 
-			deps, roots, warnings := listDependencies(repo, ScanResult{})
+			deps, roots, warnings := listDependencies(repo, ScanResult{}, testWorkspaceCatalog(t, repo))
 			assertWorkspaceCatalogDependencies(t, deps, testCase.scenario.wantDeps, true)
 			assertWorkspaceCatalogDependencies(t, deps, testCase.scenario.wantAbsentDeps, false)
 			assertWorkspaceCatalogRoots(t, repo, roots, testCase.scenario.wantRootDeps)
@@ -328,6 +328,9 @@ func testWorkspacePatternSearchRoots(t *testing.T) {
 	if got := workspacePatternLiteralRoot("apps/./web/*"); got != filepath.Join("apps", "web") {
 		t.Fatalf("unexpected literal root for dot segment: %q", got)
 	}
+	if got := workspacePatternLiteralRoot("././apps/web/*"); got != filepath.Join("apps", "web") {
+		t.Fatalf("expected leading dot segments to preserve the workspace root, got %q", got)
+	}
 	if got := workspacePatternLiteralRoot("*"); got != "" {
 		t.Fatalf("expected wildcard-only pattern to have no literal root, got %q", got)
 	}
@@ -371,7 +374,7 @@ catalog:
 }`,
 	})
 
-	catalog := loadWorkspaceDependencyCatalog(repo)
+	catalog := testWorkspaceCatalog(t, repo)
 	assertWorkspaceCatalogDeclarationKeys(t, catalog.declarations, "leaf-dep", "leaf-optional", "pnpm-catalog", "root-dep", "root-peer", "yarn-catalog")
 	if len(catalog.warnings) != 0 {
 		t.Fatalf("expected no warnings, got %#v", catalog.warnings)
@@ -390,7 +393,7 @@ func TestDiscoverWorkspacePackageDirsHonorsExcludesAndSkipsNodeModules(t *testin
 }`,
 	})
 
-	dirs, warnings := discoverWorkspacePackageDirs(repo, []string{"packages/*", "!packages/legacy"})
+	dirs, warnings := testWorkspacePackageDirs(t, repo, []string{"packages/*", "!packages/legacy"})
 	if len(warnings) != 0 {
 		t.Fatalf("expected no warnings, got %#v", warnings)
 	}
@@ -421,7 +424,7 @@ func TestDiscoverWorkspacePackageDirsScopesWalkToWorkspaceRoots(t *testing.T) {
 		}
 	}()
 
-	dirs, warnings := discoverWorkspacePackageDirs(repo, []string{"packages/*"})
+	dirs, warnings := testWorkspacePackageDirs(t, repo, []string{"packages/*"})
 	if len(warnings) != 0 {
 		t.Fatalf("expected scoped walk to avoid unrelated warnings, got %#v", warnings)
 	}
@@ -448,19 +451,19 @@ func TestDiscoverWorkspacePackageDirsInRootGuardsAndFiltering(t *testing.T) {
 		t.Fatalf("expected no compile warnings, got %#v", warnings)
 	}
 
-	_, invalidRootWarnings := discoverWorkspacePackageDirsInRoot(repo, rootManifestPath, string([]byte{0}), compiled)
+	_, invalidRootWarnings := testWorkspacePackageDirsInRoot(t, repo, rootManifestPath, string([]byte{0}), compiled)
 	if len(invalidRootWarnings) != 1 || !strings.Contains(invalidRootWarnings[0], "unable to access workspace search root") {
 		t.Fatalf("expected invalid search-root warning, got %#v", invalidRootWarnings)
 	}
 
 	notDirPath := filepath.Join(repo, "not-a-dir")
 	testutil.MustWriteFile(t, notDirPath, "x")
-	notDirDirs, notDirWarnings := discoverWorkspacePackageDirsInRoot(repo, rootManifestPath, notDirPath, compiled)
+	notDirDirs, notDirWarnings := testWorkspacePackageDirsInRoot(t, repo, rootManifestPath, notDirPath, compiled)
 	if len(notDirDirs) != 0 || len(notDirWarnings) != 0 {
 		t.Fatalf("expected file search root to be ignored without warnings, dirs=%#v warnings=%#v", notDirDirs, notDirWarnings)
 	}
 
-	dirs, rootWarnings := discoverWorkspacePackageDirsInRoot(repo, rootManifestPath, repo, compiled)
+	dirs, rootWarnings := testWorkspacePackageDirsInRoot(t, repo, rootManifestPath, repo, compiled)
 	if len(rootWarnings) != 0 {
 		t.Fatalf("expected no root walk warnings, got %#v", rootWarnings)
 	}
@@ -472,7 +475,7 @@ func TestDiscoverWorkspacePackageDirsInRootGuardsAndFiltering(t *testing.T) {
 	}
 
 	outsideDir := t.TempDir()
-	if workspacePackageDirMatches(repo, outsideDir, compiled) {
+	if matched, err := workspacePackageDirMatches(repo, outsideDir, compiled, newWorkspaceDiscoveryBudget(defaultWorkspaceCatalogLimits(), "", compiled)); err != nil || matched {
 		t.Fatalf("expected outside dir to fail workspace package match")
 	}
 }
@@ -480,7 +483,7 @@ func TestDiscoverWorkspacePackageDirsInRootGuardsAndFiltering(t *testing.T) {
 func TestWorkspaceSearchRootRequiresRepositoryContainment(t *testing.T) {
 	repo := t.TempDir()
 	emptyDir := t.TempDir()
-	dirs, warnings := discoverWorkspacePackageDirsInRoot(repo, filepath.Join(repo, jsPackageFile), emptyDir, nil)
+	dirs, warnings := testWorkspacePackageDirsInRoot(t, repo, filepath.Join(repo, jsPackageFile), emptyDir, nil)
 	if len(dirs) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "outside repository") {
 		t.Fatalf("expected empty result and containment diagnostic, got %v and %v", dirs, warnings)
 	}
@@ -504,7 +507,7 @@ func TestDiscoverWorkspacePackageDirsReportsWalkErrors(t *testing.T) {
 		}
 	}()
 
-	dirs, warnings := discoverWorkspacePackageDirs(repo, []string{"packages/*"})
+	dirs, warnings := testWorkspacePackageDirs(t, repo, []string{"packages/*"})
 	if len(dirs) != 0 {
 		t.Fatalf("expected unreadable workspace directory to be skipped, got %#v", dirs)
 	}
@@ -676,7 +679,7 @@ func TestWorkspacePathAndDedupeHelpers(t *testing.T) {
 		t.Fatalf("unexpected deduped patterns: %#v", patterns)
 	}
 
-	catalog := loadWorkspaceDependencyCatalog("")
+	catalog := testWorkspaceCatalog(t, "")
 	if len(catalog.declarations) != 0 || len(catalog.warnings) != 0 {
 		t.Fatalf("expected empty catalog for blank repo path, got %#v", catalog)
 	}
@@ -689,7 +692,7 @@ func TestLoadWorkspaceDependencyCatalogKeepsWarningsWithoutWorkspaceSignals(t *t
 	testutil.MustWriteFile(t, filepath.Join(repo, testPackageJSONName), "{")
 	testutil.MustWriteFile(t, filepath.Join(repo, jsYarnRCFile), "catalog: [\n")
 
-	catalog := loadWorkspaceDependencyCatalog(repo)
+	catalog := testWorkspaceCatalog(t, repo)
 	if len(catalog.declarations) != 0 {
 		t.Fatalf("expected no declarations, got %#v", catalog.declarations)
 	}
@@ -718,7 +721,7 @@ func TestLoadWorkspaceDependencyCatalogCollectsWorkspaceWarnings(t *testing.T) {
 		filepath.Join("packages", "broken", testPackageJSONName): "{",
 	})
 
-	catalog := loadWorkspaceDependencyCatalog(repo)
+	catalog := testWorkspaceCatalog(t, repo)
 	assertWorkspaceCatalogDeclarationKeys(t, catalog.declarations, "react")
 	if len(catalog.warnings) != 2 {
 		t.Fatalf("expected workspace manifest warnings to be preserved, got %#v", catalog.warnings)
@@ -946,7 +949,7 @@ func TestDiscoverWorkspacePackageDirsSkipsExcludedSearchRoots(t *testing.T) {
 		filepath.Join(".next", "generated", testPackageJSONName): `{"name":"generated"}`,
 	})
 
-	dirs, warnings := discoverWorkspacePackageDirs(repo, []string{"vendor/*", ".next/*", "packages/*"})
+	dirs, warnings := testWorkspacePackageDirs(t, repo, []string{"vendor/*", ".next/*", "packages/*"})
 	if !slices.Equal(dirs, []string{filepath.Join(repo, "packages", "app")}) || len(warnings) != 0 {
 		t.Fatalf("expected only the regular workspace package, got %v and warnings %v", dirs, warnings)
 	}
