@@ -54,8 +54,8 @@ Common optional inputs:
 - `cacheEnabled`, `cachePath`, `cacheReadOnly`: incremental cache controls.
 - `runtimeProfile`: `node-import`, `node-require`, `browser-import`, or `browser-require`.
 - `runtimeTracePath`: local NDJSON runtime trace path.
-- `advisorySourcePath`: local JSON or YAML advisory file. MCP reads this file
-  only; it does not fetch vulnerability data from a network service.
+- `advisorySourcePath`: local JSON or YAML advisory file containing one document.
+  MCP reads this file only; it does not fetch vulnerability data from a network service.
 - `enableFeatures` / `disableFeatures`: feature flag names or codes.
 - threshold and policy overrides: `lowConfidenceWarningPercent`, `minUsagePercentForRecommendations`, `maxUncertainImportCount`, `reachableVulnerabilityPriority`, `scoreWeightUsage`, `scoreWeightImpact`, `scoreWeightConfidence`, `licenseDeny`, `licenseFailOnDeny`, `licenseProvenanceRegistry`.
 - `timeoutMillis`: per-tool timeout.

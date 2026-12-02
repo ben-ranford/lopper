@@ -110,11 +110,12 @@ features:
 
 Local advisory ingestion is gated by
 `reachability-vulnerability-prioritization-preview`. `advisories.source` points
-to a local JSON or YAML advisory file and resolves
-relative to the config file. Lopper does not fetch a proprietary or network
-vulnerability database for this gate. The finding priority combines local
-advisory severity with reachability confidence, runtime usage correlation, and
-static import/export evidence.
+to a local JSON or YAML advisory file and resolves relative to the config file.
+Use one document per file. Put all YAML advisory entries in that document.
+YAML comments and trailing whitespace are allowed. Lopper does not fetch a
+proprietary or network vulnerability database for this gate. The finding
+priority combines local advisory severity with reachability confidence, runtime
+usage correlation, and static import/export evidence.
 
 You can also pass an explicit local config path:
 
