@@ -142,11 +142,8 @@ advisories:
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "invalid YAML advisory source: "+testCase.wantErr) {
-				t.Fatalf("expected YAML source error containing %q, got %v", testCase.wantErr, err)
-			}
-			if len(advisories) != 0 {
-				t.Fatalf("expected no advisories from a rejected file, got %#v", advisories)
+			if len(advisories) != 0 || err == nil || !strings.Contains(err.Error(), "invalid YAML advisory source: "+testCase.wantErr) {
+				t.Fatalf("expected no advisories and a YAML source error containing %q, got advisories=%#v err=%v", testCase.wantErr, advisories, err)
 			}
 		})
 	}
