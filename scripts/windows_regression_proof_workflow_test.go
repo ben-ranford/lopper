@@ -115,6 +115,10 @@ func TestCIRequiresNativeWindowsRegressionProof(t *testing.T) {
 	assertWorkflowStepOrder(t, job, "Setup Go", "Provision restricted regression proof runtime", "Test native Windows proof tools", "Prove Windows regression tests for fix PRs")
 	native := workflowStepByName(t, workflow.Jobs, "regression-proof-windows", "Test native Windows proof tools")
 	assertPinnedNodeConsumerEnvironment(t, native)
+	assertWorkflowStepRunContainsAll(t, native, "Windows fixture and proof tests", []string{
+		"-tags regressionproof", "./tools/regressionproof", "./tools/nativecleanupowner", "./scripts",
+		"TestWindowsProof", "TestSubjectOutsideOwnerRoot", "TestNativeWindowsFixtureRootSelection",
+	})
 	if native.Env["REGRESSION_PROOF_GO_ROOT"] != "${{ steps.proof_runtime.outputs.go_root }}" {
 		t.Fatal("Windows root must use authenticated compiler output")
 	}
