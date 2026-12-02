@@ -39,7 +39,10 @@ type queueCIJobConfig struct {
 	If          string            `yaml:"if"`
 	Permissions yaml.Node         `yaml:"permissions"`
 	Outputs     map[string]string `yaml:"outputs"`
-	Strategy    struct {
+	Steps       []struct {
+		Name string `yaml:"name"`
+	} `yaml:"steps"`
+	Strategy struct {
 		Matrix map[string][]string `yaml:"matrix"`
 	} `yaml:"strategy"`
 }
@@ -146,10 +149,10 @@ func queueCIWorkflowJobs(t *testing.T, workflowPath string, visiting map[string]
 
 func queueCILocatorManifest(workflowPath, id string, job, producer queueCIJobConfig) (*queueCISuppressionLocator, error) {
 	const artifactOutput = "${{ needs.verify-checks.outputs.pr_report_artifact_id }}"
-	// This is the one reviewed dynamic display name. Do not admit arbitrary
-	// expressions or treat every job with a similar prefix as a locator.
+	// Keep the check name static. Only its successful validation step carries an ID.
 	if workflowPath != ".github/workflows/ci.yml" || id != "suppression-evidence" ||
-		job.Name != "suppression-artifact-"+artifactOutput || job.RunsOn != "ubuntu-latest" ||
+		job.Name != id || len(job.Steps) != 1 || job.Steps[0].Name != "suppression-artifact-"+artifactOutput ||
+		job.RunsOn != "ubuntu-latest" ||
 		job.Uses != "" || job.Strategy.Matrix != nil || job.Needs.Kind != yaml.ScalarNode ||
 		job.Needs.Value != "verify-checks" || job.If != "${{ github.event_name == 'pull_request' }}" ||
 		job.Permissions.Kind != yaml.MappingNode || len(job.Permissions.Content) != 0 ||
@@ -165,7 +168,9 @@ func TestQueueMeCISuppressionLocatorContractRejectsOtherDynamicShapes(t *testing
     outputs:
       pr_report_artifact_id: ${{ steps.upload_pr_report_inputs.outputs.artifact-id }}
   suppression-evidence:
-    name: suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}
+    name: suppression-evidence
+    steps:
+      - name: suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}
     needs: verify-checks
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
@@ -179,6 +184,7 @@ func TestQueueMeCISuppressionLocatorContractRejectsOtherDynamicShapes(t *testing
 		{"literal name", "${{ needs.verify-checks.outputs.pr_report_artifact_id }}", "123"},
 		{"different prefix", "name: suppression-artifact-", "name: extra-suppression-artifact-"},
 		{"extra expression", "name: suppression-artifact-", "name: ${{ github.actor }}-suppression-artifact-"},
+		{"dynamic job name", "    name: suppression-evidence", "    name: suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}"},
 		{"different dependency", "needs: verify-checks", "needs: verify"},
 		{"different condition", "github.event_name == 'pull_request'", "always()"},
 		{"different runner", "runs-on: ubuntu-latest", "runs-on: windows-latest"},
