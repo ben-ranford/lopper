@@ -1,4 +1,4 @@
-package report
+package domain
 
 import "testing"
 
