@@ -75,7 +75,10 @@ function Get-UserFixtureTemp {
 }
 function Get-FixtureRootRejection([string]$Root) {
   if ($Root -cnotmatch '^[a-zA-Z]:\\' -or [IO.Path]::GetFullPath($Root) -cne $Root) { return 'not a canonical absolute DOS drive path' }
-  if ($EvidenceRoot.StartsWith($Root,[StringComparison]::OrdinalIgnoreCase) -or $Root.StartsWith($EvidenceRoot,[StringComparison]::OrdinalIgnoreCase)) { return 'overlaps the evidence directory' }
+  $separator = [IO.Path]::DirectorySeparatorChar
+  $evidenceBoundary = $EvidenceRoot.TrimEnd($separator) + $separator
+  $fixtureBoundary = $Root.TrimEnd($separator) + $separator
+  if ($evidenceBoundary.StartsWith($fixtureBoundary,[StringComparison]::OrdinalIgnoreCase) -or $fixtureBoundary.StartsWith($evidenceBoundary,[StringComparison]::OrdinalIgnoreCase)) { return 'overlaps the evidence directory' }
   $parent = [IO.Path]::GetDirectoryName($Root)
   if ([string]::IsNullOrEmpty($parent) -or $parent -ceq [IO.Path]::GetPathRoot($Root) -or -not (Test-Path -LiteralPath $parent -PathType Container)) { return 'no existing working parent below the drive root' }
   try { Assert-NoReparseAncestor $Root } catch { return 'unsafe or unavailable path ancestor' }

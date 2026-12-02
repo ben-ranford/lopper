@@ -18,6 +18,8 @@ import (
 func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 	const pwsh = `C:\Program Files\PowerShell\7\pwsh.exe`
 	const rootName = "lopper-native-root-1994-1"
+	const evidenceName = "lopper-native-proof-1994-1"
+	const overlap = "Explicit fixture root rejected (overlaps the evidence directory)"
 	source, err := filepath.Abs("native-windows-ci-fixture.ps1")
 	if err != nil {
 		t.Fatal(err)
@@ -34,14 +36,20 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 
 	for _, scenario := range []struct {
 		name, runnerFormat, userFormat, chosen, override, failure string
+		explicitEmpty                                             bool
 	}{
 		{name: "eligible runner", runnerFormat: "NTFS", userFormat: "NTFS", chosen: "runner"},
 		{name: "ReFS runner", runnerFormat: "ReFS", userFormat: "NTFS", chosen: "user"},
 		{name: "nonlocal runner", runnerFormat: "remote", userFormat: "NTFS", chosen: "user"},
 		{name: "neither eligible", runnerFormat: "ReFS", userFormat: "FAT32", failure: "No eligible native NTFS fixture working parent (runner temp: drive is not NTFS, local user temp: drive is not NTFS)"},
-		{name: "explicit eligible", runnerFormat: "NTFS", userFormat: "NTFS", chosen: "user", override: "user"},
-		{name: "explicit ineligible", runnerFormat: "NTFS", userFormat: "FAT32", override: "user", failure: "Explicit fixture root rejected (drive is not NTFS)"},
-		{name: "explicit empty", runnerFormat: "NTFS", userFormat: "NTFS", override: "empty", failure: "Explicit fixture root rejected (empty path)"},
+		{name: "explicit eligible", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("user", rootName)},
+		{name: "explicit ineligible", runnerFormat: "NTFS", userFormat: "FAT32", override: filepath.Join("user", rootName), failure: "Explicit fixture root rejected (drive is not NTFS)"},
+		{name: "explicit empty", runnerFormat: "NTFS", userFormat: "NTFS", explicitEmpty: true, failure: "Explicit fixture root rejected (empty path)"},
+		{name: "explicit evidence root", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("runner", evidenceName), failure: overlap},
+		{name: "explicit fixture inside evidence", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("runner", evidenceName, rootName), failure: overlap},
+		{name: "explicit evidence inside fixture", runnerFormat: "NTFS", userFormat: "NTFS", override: "runner", failure: overlap},
+		{name: "explicit sibling with evidence prefix", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("runner", evidenceName+"-sibling")},
+		{name: "explicit sibling that prefixes evidence", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("runner", "lopper-native-proof-1994")},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			work, err := os.MkdirTemp(root, "case-")
@@ -64,22 +72,24 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 				t.Fatalf("bootstrap evidence under runner temp %q: %v\n%s", runner, err, output)
 			}
 			args := []string{wrapper, "-Mode", "execute"}
-			switch scenario.override {
-			case "user":
-				args = append(args, "-TrustedRoot", filepath.Join(userTemp, rootName))
-			case "empty":
+			evidence := filepath.Join(runner, evidenceName)
+			selected := filepath.Join(work, scenario.chosen, rootName)
+			if scenario.override != "" {
+				selected = filepath.Join(work, scenario.override)
+				args = append(args, "-TrustedRoot", selected)
+			} else if scenario.explicitEmpty {
 				args = append(args, "-TrustedRoot", "")
 			}
 			output, err := runNativeFixturePowerShell(t, pwsh, env, args...)
 			if err == nil {
 				t.Fatal("fixture test unexpectedly continued after root selection")
 			}
-			receipt := filepath.Join(runner, "lopper-native-proof-1994-1", "result.json")
+			receipt := filepath.Join(evidence, "result.json")
 			expectedReceiptFailure := scenario.failure
 			if scenario.failure == "" {
 				expectedReceiptFailure = "Synthetic fixture owner stops before launching subject"
 			}
-			checkNativeFixtureSelection(t, receipt, output, filepath.Join(work, scenario.chosen, rootName), scenario.failure, expectedReceiptFailure)
+			checkNativeFixtureSelection(t, receipt, output, selected, scenario.failure, expectedReceiptFailure)
 			if output, err := runNativeFixturePowerShell(t, pwsh, env, wrapper, "-Mode", "finally"); err != nil {
 				t.Fatalf("finalize runner evidence: %v\n%s", err, output)
 			}
