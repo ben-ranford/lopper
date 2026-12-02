@@ -1,4 +1,4 @@
-package report
+package baseline
 
 import (
 	"errors"
@@ -7,6 +7,9 @@ import (
 	"time"
 
 	baselineutil "github.com/ben-ranford/lopper/internal/baseline"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 const BaselineSnapshotSchemaVersion = baselineutil.SnapshotSchemaVersion
@@ -17,9 +20,9 @@ var ErrBaselineKeyMismatch = errors.New("baseline snapshot key does not match re
 
 var ErrIncompleteUsageCoverage = errors.New("baseline snapshot cannot be saved from incomplete usage coverage")
 
-type BaselineSnapshot = baselineutil.Snapshot[Report]
+type BaselineSnapshot = baselineutil.Snapshot[model.Report]
 
-var baselineSnapshots = baselineutil.SnapshotStore[Report]{
+var baselineSnapshots = baselineutil.SnapshotStore[model.Report]{
 	Repair:            repairSnapshotReport,
 	Normalize:         normalizeSnapshotReport,
 	UnsupportedSchema: unsupportedBaselineSnapshotSchemaError,
@@ -27,19 +30,19 @@ var baselineSnapshots = baselineutil.SnapshotStore[Report]{
 	ExistsErr:         ErrBaselineAlreadyExists,
 }
 
-func Load(path string) (Report, error) {
+func Load(path string) (model.Report, error) {
 	rep, _, err := LoadWithKey(path)
 	if err != nil {
-		return Report{}, err
+		return model.Report{}, err
 	}
 	return rep, nil
 }
 
-func LoadWithKey(path string) (Report, string, error) {
+func LoadWithKey(path string) (model.Report, string, error) {
 	return baselineutil.LoadConfiguredSnapshot(path, baselineSnapshots)
 }
 
-func LoadSnapshot(dir, key string) (Report, string, string, error) {
+func LoadSnapshot(dir, key string) (model.Report, string, string, error) {
 	return baselineutil.LoadConfiguredStoreSnapshot(dir, key, baselineutil.MaxSnapshotBytes, baselineSnapshots)
 }
 
@@ -47,7 +50,7 @@ func ValidateBaselineSnapshotKey(requestedKey, storedKey string) error {
 	return baselineutil.ValidateSnapshotKey(requestedKey, storedKey, ErrBaselineKeyMismatch)
 }
 
-func SaveSnapshot(dir, key string, rep Report, now time.Time) (string, error) {
+func SaveSnapshot(dir, key string, rep model.Report, now time.Time) (string, error) {
 	if hasIncompleteUsageCoverage(rep) {
 		return "", ErrIncompleteUsageCoverage
 	}
@@ -62,23 +65,23 @@ func ResolveBaselineSnapshotPath(dir, key string) string {
 	return baselineutil.ResolveSnapshotPath(dir, key)
 }
 
-func newBaselineSnapshot(key string, rep Report, now time.Time) BaselineSnapshot {
+func newBaselineSnapshot(key string, rep model.Report, now time.Time) BaselineSnapshot {
 	return baselineutil.NewConfiguredSnapshot(key, rep, now, baselineSnapshots)
 }
 
-func normalizeSnapshotReport(rep Report) Report {
+func normalizeSnapshotReport(rep model.Report) model.Report {
 	normalized := rep
-	normalized.Dependencies = baselineutil.SortedCopyByStrings(rep.Dependencies, func(dependency DependencyReport) string { return dependency.Language }, func(dependency DependencyReport) string { return dependency.Name })
+	normalized.Dependencies = baselineutil.SortedCopyByStrings(rep.Dependencies, func(dependency model.DependencyReport) string { return dependency.Language }, func(dependency model.DependencyReport) string { return dependency.Name })
 	normalized = repairSnapshotReport(normalized)
 	if strings.TrimSpace(normalized.SchemaVersion) == "" {
-		normalized.SchemaVersion = SchemaVersion
+		normalized.SchemaVersion = model.SchemaVersion
 	}
 	return normalized
 }
 
-func repairSnapshotReport(rep Report) Report {
+func repairSnapshotReport(rep model.Report) model.Report {
 	repaired := rep
-	FinalizeDerivedState(&repaired)
+	domain.FinalizeDerivedState(&repaired)
 	return repaired
 }
 
@@ -86,7 +89,7 @@ func unsupportedBaselineSnapshotSchemaError(version string) error {
 	return fmt.Errorf("unsupported baseline schema version: %s", version)
 }
 
-func hasIncompleteUsageCoverage(rep Report) bool {
+func hasIncompleteUsageCoverage(rep model.Report) bool {
 	if rep.UsageIncomplete {
 		return true
 	}

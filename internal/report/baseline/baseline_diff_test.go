@@ -1,20 +1,23 @@
-package report
+package baseline
 
 import (
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 func TestApplyBaselineComputesDelta(t *testing.T) {
-	baseline := Report{
-		Dependencies: []DependencyReport{
+	baseline := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "alpha", UsedExportsCount: 5, TotalExportsCount: 10},
 		},
 	}
-	current := Report{
-		Dependencies: []DependencyReport{
+	current := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "alpha", UsedExportsCount: 4, TotalExportsCount: 10},
 		},
 	}
@@ -35,13 +38,13 @@ func TestWastePercentNoSummary(t *testing.T) {
 	if _, ok := WastePercent(nil); ok {
 		t.Fatalf("expected no waste percent for nil summary")
 	}
-	if _, ok := WastePercent(&Summary{TotalExportsCount: 0}); ok {
+	if _, ok := WastePercent(&model.Summary{TotalExportsCount: 0}); ok {
 		t.Fatalf("expected no waste percent for zero totals")
 	}
 }
 
 func TestApplyBaselineMissingAndZeroTotalsErrors(t *testing.T) {
-	_, err := ApplyBaseline(Report{}, Report{})
+	_, err := ApplyBaseline(model.Report{}, model.Report{})
 	if err == nil {
 		t.Fatalf("expected missing baseline summary error")
 	}
@@ -49,27 +52,27 @@ func TestApplyBaselineMissingAndZeroTotalsErrors(t *testing.T) {
 		t.Fatalf("expected ErrBaselineMissing, got %v", err)
 	}
 
-	_, err = ApplyBaseline(Report{Dependencies: []DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 2}}}, Report{Summary: &Summary{DependencyCount: 1, UsedExportsCount: 0, TotalExportsCount: 0, UsedPercent: 0}})
+	_, err = ApplyBaseline(model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 2}}}, model.Report{Summary: &model.Summary{DependencyCount: 1, UsedExportsCount: 0, TotalExportsCount: 0, UsedPercent: 0}})
 	if err == nil || !strings.Contains(err.Error(), "baseline total exports count is zero") {
 		t.Fatalf("expected baseline zero-total error, got %v", err)
 	}
 }
 
 func TestApplyBaselineCurrentWithoutTotalsError(t *testing.T) {
-	_, err := ApplyBaseline(Report{Dependencies: []DependencyReport{{Name: "dep", UsedExportsCount: 0, TotalExportsCount: 0}}}, Report{Dependencies: []DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 1}}})
+	_, err := ApplyBaseline(model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 0, TotalExportsCount: 0}}}, model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 1}}})
 	if err == nil || !strings.Contains(err.Error(), "current report has no export totals") {
 		t.Fatalf("expected current report totals error, got %v", err)
 	}
 }
 
 func TestSummaryHelpersHandleNilInputs(t *testing.T) {
-	if got := safeSummaryField(nil, func(summary *Summary) int {
+	if got := safeSummaryField(nil, func(summary *model.Summary) int {
 		return summary.DependencyCount
 	}); got != 0 {
 		t.Fatalf("expected nil safeSummaryField to return 0, got %d", got)
 	}
 
-	if got := safeSummaryFloat(nil, func(summary *Summary) float64 {
+	if got := safeSummaryFloat(nil, func(summary *model.Summary) float64 {
 		return summary.UsedPercent
 	}); got != 0 {
 		t.Fatalf("expected nil safeSummaryFloat to return 0, got %f", got)
@@ -79,41 +82,41 @@ func TestSummaryHelpersHandleNilInputs(t *testing.T) {
 		t.Fatalf("expected nil summary waste to return 0, got %f", got)
 	}
 
-	if got := wasteFromSummary(&Summary{TotalExportsCount: 0, UsedPercent: 75}); got != 0 {
+	if got := wasteFromSummary(&model.Summary{TotalExportsCount: 0, UsedPercent: 75}); got != 0 {
 		t.Fatalf("expected zero-export summary waste to return 0, got %f", got)
 	}
 
-	if got := wasteFromSummary(&Summary{TotalExportsCount: 10, UsedPercent: 72.5}); got != 27.5 {
+	if got := wasteFromSummary(&model.Summary{TotalExportsCount: 10, UsedPercent: 72.5}); got != 27.5 {
 		t.Fatalf("expected waste percentage to be derived from used percent, got %f", got)
 	}
 }
 
 func TestWasteFromDependencyRecomputesNonPositiveUsedPercent(t *testing.T) {
-	dependency := DependencyReport{
+	dependency := model.DependencyReport{
 		UsedExportsCount:  1,
 		TotalExportsCount: 4,
 		UsedPercent:       -1,
 	}
 
-	if got := wasteFromDependency(dependency); got != 75 {
+	if got := WasteFromDependency(dependency); got != 75 {
 		t.Fatalf("expected waste to be recomputed from used/total counts, got %f", got)
 	}
 
 	dependency.UsedPercent = 0
-	if got := wasteFromDependency(dependency); got != 75 {
+	if got := WasteFromDependency(dependency); got != 75 {
 		t.Fatalf("expected zero used percent to be recomputed from used/total counts, got %f", got)
 	}
 }
 
 func TestComputeBaselineComparisonDeterministic(t *testing.T) {
-	current := Report{
-		Dependencies: []DependencyReport{
+	current := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "b", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 4, UsedPercent: 25, EstimatedUnusedBytes: 100},
 			{Name: "a", Language: "go", UsedExportsCount: 3, TotalExportsCount: 3, UsedPercent: 100, EstimatedUnusedBytes: 0},
 		},
 	}
-	baseline := Report{
-		Dependencies: []DependencyReport{
+	baseline := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "b", Language: "js-ts", UsedExportsCount: 2, TotalExportsCount: 4, UsedPercent: 50, EstimatedUnusedBytes: 50},
 			{Name: "c", Language: "python", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50, EstimatedUnusedBytes: 10},
 		},
@@ -143,11 +146,11 @@ func TestComputeBaselineComparisonDeterministic(t *testing.T) {
 }
 
 func TestComputeBaselineComparisonPreservesDuplicateDependencyDeltas(t *testing.T) {
-	current := Report{Dependencies: []DependencyReport{
+	current := model.Report{Dependencies: []model.DependencyReport{
 		{Language: "js-ts", Name: "duplicate", UsedExportsCount: 1, TotalExportsCount: 2},
 		{Language: "js-ts", Name: "duplicate", UsedExportsCount: 11, TotalExportsCount: 12},
 	}}
-	baseline := Report{Dependencies: []DependencyReport{
+	baseline := model.Report{Dependencies: []model.DependencyReport{
 		{Language: "js-ts", Name: "duplicate", TotalExportsCount: 2},
 		{Language: "js-ts", Name: "duplicate", UsedExportsCount: 2, TotalExportsCount: 12},
 	}}
@@ -162,18 +165,18 @@ func TestComputeBaselineComparisonPreservesDuplicateDependencyDeltas(t *testing.
 }
 
 func TestComputeBaselineComparisonDuplicatePairingIsOrderIndependent(t *testing.T) {
-	current := []DependencyReport{
+	current := []model.DependencyReport{
 		{Language: "js-ts", Name: "duplicate", UsedExportsCount: 1, TotalExportsCount: 2},
 		{Language: "js-ts", Name: "duplicate", UsedExportsCount: 11, TotalExportsCount: 12},
 	}
-	baseline := []DependencyReport{
+	baseline := []model.DependencyReport{
 		{Language: "js-ts", Name: "duplicate", TotalExportsCount: 2},
 		{Language: "js-ts", Name: "duplicate", UsedExportsCount: 2, TotalExportsCount: 12},
 	}
 
-	first := ComputeBaselineComparison(Report{Dependencies: current}, Report{Dependencies: baseline})
-	reversedCurrent := Report{Dependencies: []DependencyReport{current[1], current[0]}}
-	reversedBaseline := Report{Dependencies: []DependencyReport{baseline[1], baseline[0]}}
+	first := ComputeBaselineComparison(model.Report{Dependencies: current}, model.Report{Dependencies: baseline})
+	reversedCurrent := model.Report{Dependencies: []model.DependencyReport{current[1], current[0]}}
+	reversedBaseline := model.Report{Dependencies: []model.DependencyReport{baseline[1], baseline[0]}}
 	second := ComputeBaselineComparison(reversedCurrent, reversedBaseline)
 
 	if !slices.Equal(first.Dependencies, second.Dependencies) {
@@ -182,23 +185,23 @@ func TestComputeBaselineComparisonDuplicatePairingIsOrderIndependent(t *testing.
 }
 
 func TestComputeBaselineComparisonUsesVersionlessPURLIdentity(t *testing.T) {
-	current := Report{Dependencies: []DependencyReport{{
+	current := model.Report{Dependencies: []model.DependencyReport{{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  1,
 		TotalExportsCount: 2,
 		UsedPercent:       50,
-		Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"},
-		License:           &DependencyLicense{SPDX: "GPL-3.0-ONLY", Denied: true},
+		Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"},
+		License:           &model.DependencyLicense{SPDX: "GPL-3.0-ONLY", Denied: true},
 	}}}
-	baseline := Report{Dependencies: []DependencyReport{{
+	baseline := model.Report{Dependencies: []model.DependencyReport{{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  1,
 		TotalExportsCount: 2,
 		UsedPercent:       50,
-		Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
-		License:           &DependencyLicense{SPDX: "MIT"},
+		Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+		License:           &model.DependencyLicense{SPDX: "MIT"},
 	}}}
 
 	comparison := ComputeBaselineComparison(current, baseline)
@@ -208,15 +211,15 @@ func TestComputeBaselineComparisonUsesVersionlessPURLIdentity(t *testing.T) {
 }
 
 func TestComputeBaselineComparisonBridgesLegacyBaseline(t *testing.T) {
-	current := Report{Dependencies: []DependencyReport{{
+	current := model.Report{Dependencies: []model.DependencyReport{{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  2,
 		TotalExportsCount: 2,
 		UsedPercent:       100,
-		Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+		Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
 	}}}
-	baseline := Report{Dependencies: []DependencyReport{{
+	baseline := model.Report{Dependencies: []model.DependencyReport{{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  1,
@@ -228,7 +231,7 @@ func TestComputeBaselineComparisonBridgesLegacyBaseline(t *testing.T) {
 	if len(comparison.Added) != 0 || len(comparison.Removed) != 0 {
 		t.Fatalf("expected legacy anonymous baseline dependency to bridge to stable identity, got %#v", comparison)
 	}
-	if len(comparison.Dependencies) != 1 || comparison.Dependencies[0].Kind != DependencyDeltaChanged {
+	if len(comparison.Dependencies) != 1 || comparison.Dependencies[0].Kind != model.DependencyDeltaChanged {
 		t.Fatalf("expected one bridged changed dependency, got %#v", comparison.Dependencies)
 	}
 	if comparison.Dependencies[0].DependencyKey != DependencyVersionlessKey(current.Dependencies[0]) {
@@ -242,24 +245,24 @@ func TestComputeBaselineComparisonBridgesLegacyBaseline(t *testing.T) {
 }
 
 func TestComputeBaselineComparisonBridgesLegacyCurrentDeterministically(t *testing.T) {
-	current := Report{Dependencies: []DependencyReport{{
+	current := model.Report{Dependencies: []model.DependencyReport{{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  2,
 		TotalExportsCount: 3,
 		UsedPercent:       66.67,
 	}}}
-	baseline := Report{Dependencies: []DependencyReport{{
+	baseline := model.Report{Dependencies: []model.DependencyReport{{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  1,
 		TotalExportsCount: 3,
 		UsedPercent:       33.33,
-		Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+		Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
 	}}}
 
 	first := ComputeBaselineComparison(current, baseline)
-	second := ComputeBaselineComparison(Report{Dependencies: []DependencyReport{current.Dependencies[0]}}, Report{Dependencies: []DependencyReport{baseline.Dependencies[0]}})
+	second := ComputeBaselineComparison(model.Report{Dependencies: []model.DependencyReport{current.Dependencies[0]}}, model.Report{Dependencies: []model.DependencyReport{baseline.Dependencies[0]}})
 	if len(first.Added) != 0 || len(first.Removed) != 0 || len(first.Dependencies) != 1 {
 		t.Fatalf("expected one bridged changed dependency without churn, got %#v", first)
 	}
@@ -269,14 +272,14 @@ func TestComputeBaselineComparisonBridgesLegacyCurrentDeterministically(t *testi
 }
 
 func TestComputeBaselineComparisonCheckedRejectsAmbiguousLegacyIdentityBridge(t *testing.T) {
-	current := Report{Dependencies: []DependencyReport{
+	current := model.Report{Dependencies: []model.DependencyReport{
 		{
 			Name:              "lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 2,
 			UsedPercent:       50,
-			Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+			Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
 		},
 		{
 			Name:              "lib",
@@ -284,10 +287,10 @@ func TestComputeBaselineComparisonCheckedRejectsAmbiguousLegacyIdentityBridge(t 
 			UsedExportsCount:  1,
 			TotalExportsCount: 2,
 			UsedPercent:       50,
-			Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@2.0.0"},
+			Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@2.0.0"},
 		},
 	}}
-	baseline := Report{Dependencies: []DependencyReport{{
+	baseline := model.Report{Dependencies: []model.DependencyReport{{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  1,
@@ -305,17 +308,17 @@ func TestComputeBaselineComparisonCheckedRejectsAmbiguousLegacyIdentityBridge(t 
 }
 
 func TestComputeBaselineComparisonCheckedTreatsDefaultUnknownIdentityAsAnonymous(t *testing.T) {
-	defaultIdentity := func() *DependencyIdentity {
-		return &DependencyIdentity{
+	defaultIdentity := func() *model.DependencyIdentity {
+		return &model.DependencyIdentity{
 			Ecosystem: "npm", Name: "lib", VersionStatus: "unknown", PURLStatus: "unavailable",
 			Source: "language-adapter", Confidence: "low",
 		}
 	}
-	current := Report{Dependencies: []DependencyReport{
+	current := model.Report{Dependencies: []model.DependencyReport{
 		{Name: "lib", Language: "js-ts", Identity: defaultIdentity()},
 		{Name: "lib", Language: "js-ts", Identity: defaultIdentity()},
 	}}
-	baseline := Report{Dependencies: []DependencyReport{
+	baseline := model.Report{Dependencies: []model.DependencyReport{
 		{Name: "lib", Language: "js-ts"},
 		{Name: "lib", Language: "js-ts"},
 	}}
@@ -330,14 +333,14 @@ func TestComputeBaselineComparisonCheckedTreatsDefaultUnknownIdentityAsAnonymous
 }
 
 func TestApplyBaselineWithKeysRejectsAmbiguousLegacyIdentityBridge(t *testing.T) {
-	current := Report{
-		Dependencies: []DependencyReport{
-			{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50, Identity: &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}},
-			{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50, Identity: &DependencyIdentity{PURL: "pkg:npm/lib@2.0.0"}},
+	current := model.Report{
+		Dependencies: []model.DependencyReport{
+			{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50, Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}},
+			{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50, Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@2.0.0"}},
 		},
 	}
-	baseline := Report{
-		Dependencies: []DependencyReport{
+	baseline := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50},
 		},
 	}
@@ -349,11 +352,11 @@ func TestApplyBaselineWithKeysRejectsAmbiguousLegacyIdentityBridge(t *testing.T)
 }
 
 func TestPairDependencyInstancesFallsBackOnAmbiguity(t *testing.T) {
-	current := []DependencyReport{
-		{Name: "lib", Language: "js-ts", Identity: &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}},
-		{Name: "lib", Language: "js-ts", Identity: &DependencyIdentity{PURL: "pkg:npm/lib@2.0.0"}},
+	current := []model.DependencyReport{
+		{Name: "lib", Language: "js-ts", Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}},
+		{Name: "lib", Language: "js-ts", Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@2.0.0"}},
 	}
-	baseline := []DependencyReport{
+	baseline := []model.DependencyReport{
 		{Name: "lib", Language: "js-ts"},
 	}
 
@@ -387,12 +390,12 @@ func TestPlanDependencyIdentityBridgeNoBridge(t *testing.T) {
 }
 
 func TestIndexDependencyRawGroupsSkipsEmptyEntries(t *testing.T) {
-	groups := indexDependencyRawGroups(map[string][]DependencyReport{
+	groups := indexDependencyRawGroups(map[string][]model.DependencyReport{
 		"empty": nil,
 		"purl\x00pkg:npm/lib": {{
 			Name:     "lib",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+			Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
 		}},
 	})
 
@@ -406,15 +409,15 @@ func TestIndexDependencyRawGroupsSkipsEmptyEntries(t *testing.T) {
 
 func TestComputeBaselineComparisonCheckedBridgeSafety(t *testing.T) {
 	t.Run("unrelated dependencies stay added and removed", func(t *testing.T) {
-		current := Report{Dependencies: []DependencyReport{{
+		current := model.Report{Dependencies: []model.DependencyReport{{
 			Name:              "lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 1,
 			UsedPercent:       100,
-			Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+			Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
 		}}}
-		baseline := Report{Dependencies: []DependencyReport{{
+		baseline := model.Report{Dependencies: []model.DependencyReport{{
 			Name:              "other-lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
@@ -432,21 +435,21 @@ func TestComputeBaselineComparisonCheckedBridgeSafety(t *testing.T) {
 	})
 
 	t.Run("same raw different stable identities stay distinct", func(t *testing.T) {
-		current := Report{Dependencies: []DependencyReport{{
+		current := model.Report{Dependencies: []model.DependencyReport{{
 			Name:              "lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 1,
 			UsedPercent:       100,
-			Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+			Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
 		}}}
-		baseline := Report{Dependencies: []DependencyReport{{
+		baseline := model.Report{Dependencies: []model.DependencyReport{{
 			Name:              "lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 1,
 			UsedPercent:       100,
-			Identity:          &DependencyIdentity{PURL: "pkg:gem/lib@1.0.0"},
+			Identity:          &model.DependencyIdentity{PURL: "pkg:gem/lib@1.0.0"},
 		}}}
 
 		comparison, err := ComputeBaselineComparisonChecked(current, baseline)
@@ -460,8 +463,8 @@ func TestComputeBaselineComparisonCheckedBridgeSafety(t *testing.T) {
 }
 
 func TestDependencyInstancePairKeyUsesCurrentBaselineAndFallbackKeys(t *testing.T) {
-	current := DependencyReport{Name: "lib", Language: "js-ts", Identity: &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}}
-	baseline := DependencyReport{Name: "lib", Language: "js-ts"}
+	current := model.DependencyReport{Name: "lib", Language: "js-ts", Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}}
+	baseline := model.DependencyReport{Name: "lib", Language: "js-ts"}
 
 	if got := dependencyInstancePairKey(DependencyInstancePair{Key: "ignored", Current: current, HasCurrent: true}); got != DependencyVersionlessKey(current) {
 		t.Fatalf("expected current dependency key, got %q", got)
@@ -475,23 +478,23 @@ func TestDependencyInstancePairKeyUsesCurrentBaselineAndFallbackKeys(t *testing.
 }
 
 func TestComputeBaselineComparisonPairsDuplicateVersionChangesAgainstUnmatchedRows(t *testing.T) {
-	baseline := Report{Dependencies: []DependencyReport{
-		{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, Identity: &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}},
-		{Name: "lib", Language: "js-ts", UsedExportsCount: 2, TotalExportsCount: 3, Identity: &DependencyIdentity{PURL: "pkg:npm/lib@2.0.0"}},
+	baseline := model.Report{Dependencies: []model.DependencyReport{
+		{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}},
+		{Name: "lib", Language: "js-ts", UsedExportsCount: 2, TotalExportsCount: 3, Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@2.0.0"}},
 	}}
-	current := Report{Dependencies: []DependencyReport{
-		{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, Identity: &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}},
-		{Name: "lib", Language: "js-ts", UsedExportsCount: 3, TotalExportsCount: 4, Identity: &DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"}},
+	current := model.Report{Dependencies: []model.DependencyReport{
+		{Name: "lib", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"}},
+		{Name: "lib", Language: "js-ts", UsedExportsCount: 3, TotalExportsCount: 4, Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"}},
 	}}
 
 	pairs := PairDependencyInstances(current.Dependencies, baseline.Dependencies)
 	if len(pairs) != 2 || !pairs[1].HasCurrent || !pairs[1].HasBaseline ||
-		PURLVersion(pairs[1].Current.Identity.PURL) != "1.1.0" || PURLVersion(pairs[1].Baseline.Identity.PURL) != "2.0.0" {
+		domain.PURLVersion(pairs[1].Current.Identity.PURL) != "1.1.0" || domain.PURLVersion(pairs[1].Baseline.Identity.PURL) != "2.0.0" {
 		t.Fatalf("expected changed duplicate versions to pair after the exact match, got %#v", pairs)
 	}
 
 	comparison := ComputeBaselineComparison(current, baseline)
-	if len(comparison.Dependencies) != 1 || comparison.Dependencies[0].Kind != DependencyDeltaChanged {
+	if len(comparison.Dependencies) != 1 || comparison.Dependencies[0].Kind != model.DependencyDeltaChanged {
 		t.Fatalf("expected one changed duplicate-version delta, got %#v", comparison.Dependencies)
 	}
 	if len(comparison.Added) != 0 || len(comparison.Removed) != 0 || comparison.UnchangedRows != 1 {
@@ -500,8 +503,8 @@ func TestComputeBaselineComparisonPairsDuplicateVersionChangesAgainstUnmatchedRo
 }
 
 func TestDependencyVersionlessKeyPreservesQualifiersAndSubpaths(t *testing.T) {
-	depA := DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0?classifier=a#dist/subpath"}}
-	depB := DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:npm/lib@2.0.0?classifier=b#dist/subpath"}}
+	depA := model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0?classifier=a#dist/subpath"}}
+	depB := model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib@2.0.0?classifier=b#dist/subpath"}}
 	if DependencyVersionlessKey(depA) == DependencyVersionlessKey(depB) {
 		t.Fatalf("expected qualifiers to keep packages distinct: %q", DependencyVersionlessKey(depA))
 	}
@@ -510,23 +513,23 @@ func TestDependencyVersionlessKeyPreservesQualifiersAndSubpaths(t *testing.T) {
 func TestDependencyVersionlessKeyNormalizesLegacyPURLAliases(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		left  DependencyReport
-		right DependencyReport
+		left  model.DependencyReport
+		right model.DependencyReport
 	}{
 		{
 			name:  "scoped npm",
-			left:  DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:npm/@scope/lib@1.0.0"}},
-			right: DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:npm/%40scope/lib@2.0.0"}},
+			left:  model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:npm/@scope/lib@1.0.0"}},
+			right: model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:npm/%40scope/lib@2.0.0"}},
 		},
 		{
 			name:  "cargo alias",
-			left:  DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:cargo/demo@1.0.0", Ecosystem: "cargo"}},
-			right: DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:crates.io/demo@1.0.0", Ecosystem: "crates.io"}},
+			left:  model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:cargo/demo@1.0.0", Ecosystem: "cargo"}},
+			right: model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:crates.io/demo@1.0.0", Ecosystem: "crates.io"}},
 		},
 		{
 			name:  "composer alias",
-			left:  DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:composer/acme/lib@1.2.3", Ecosystem: "composer"}},
-			right: DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:packagist/acme/lib@1.2.3", Ecosystem: "packagist"}},
+			left:  model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:composer/acme/lib@1.2.3", Ecosystem: "composer"}},
+			right: model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:packagist/acme/lib@1.2.3", Ecosystem: "packagist"}},
 		},
 	} {
 		if DependencyVersionlessKey(tc.left) != DependencyVersionlessKey(tc.right) {
@@ -536,7 +539,7 @@ func TestDependencyVersionlessKeyNormalizesLegacyPURLAliases(t *testing.T) {
 }
 
 func dependencyLanguageForAliasPairingTest(ecosystem string) string {
-	switch CanonicalPackageEcosystem(ecosystem) {
+	switch domain.CanonicalPackageEcosystem(ecosystem) {
 	case "cargo":
 		return "rust"
 	case "composer":
@@ -554,18 +557,18 @@ func TestComputeBaselineComparisonKeepsAliasEquivalentDependenciesStable(t *test
 	}
 	for _, currentComposerPURL := range composerVariants {
 		for _, baselineComposerPURL := range composerVariants {
-			current := Report{
-				Dependencies: []DependencyReport{
-					{Name: "@scope/lib", Language: "js-ts", Identity: &DependencyIdentity{PURL: "pkg:npm/%40scope/lib@1.0.0", Ecosystem: "npm", Name: "@scope/lib", Version: "1.0.0"}},
-					{Name: "demo", Language: "rust", Identity: &DependencyIdentity{PURL: "pkg:cargo/demo@1.0.0", Ecosystem: "cargo", Name: "demo", Version: "1.0.0"}},
-					{Name: "acme/lib", Language: "php", Identity: &DependencyIdentity{PURL: currentComposerPURL, Ecosystem: "composer", Name: "acme/lib", Version: "1.2.3"}},
+			current := model.Report{
+				Dependencies: []model.DependencyReport{
+					{Name: "@scope/lib", Language: "js-ts", Identity: &model.DependencyIdentity{PURL: "pkg:npm/%40scope/lib@1.0.0", Ecosystem: "npm", Name: "@scope/lib", Version: "1.0.0"}},
+					{Name: "demo", Language: "rust", Identity: &model.DependencyIdentity{PURL: "pkg:cargo/demo@1.0.0", Ecosystem: "cargo", Name: "demo", Version: "1.0.0"}},
+					{Name: "acme/lib", Language: "php", Identity: &model.DependencyIdentity{PURL: currentComposerPURL, Ecosystem: "composer", Name: "acme/lib", Version: "1.2.3"}},
 				},
 			}
-			baseline := Report{
-				Dependencies: []DependencyReport{
-					{Name: "@scope/lib", Language: "js-ts", Identity: &DependencyIdentity{PURL: "pkg:npm/@scope/lib@1.0.0", Ecosystem: "npm", Name: "@scope/lib", Version: "1.0.0"}},
-					{Name: "demo", Language: "rust", Identity: &DependencyIdentity{PURL: "pkg:crates.io/demo@1.0.0", Ecosystem: "crates.io", Name: "demo", Version: "1.0.0"}},
-					{Name: "acme/lib", Language: "php", Identity: &DependencyIdentity{PURL: baselineComposerPURL, Ecosystem: "packagist", Name: "acme/lib", Version: "1.2.3"}},
+			baseline := model.Report{
+				Dependencies: []model.DependencyReport{
+					{Name: "@scope/lib", Language: "js-ts", Identity: &model.DependencyIdentity{PURL: "pkg:npm/@scope/lib@1.0.0", Ecosystem: "npm", Name: "@scope/lib", Version: "1.0.0"}},
+					{Name: "demo", Language: "rust", Identity: &model.DependencyIdentity{PURL: "pkg:crates.io/demo@1.0.0", Ecosystem: "crates.io", Name: "demo", Version: "1.0.0"}},
+					{Name: "acme/lib", Language: "php", Identity: &model.DependencyIdentity{PURL: baselineComposerPURL, Ecosystem: "packagist", Name: "acme/lib", Version: "1.2.3"}},
 				},
 			}
 
@@ -624,39 +627,39 @@ func TestComputeBaselineComparisonPairsAliasEquivalentVersionChangesWithoutChurn
 			baselineName: "@scope/lib",
 		},
 	} {
-		current := Report{Dependencies: []DependencyReport{{
+		current := model.Report{Dependencies: []model.DependencyReport{{
 			Name:              tc.currentName,
 			Language:          dependencyLanguageForAliasPairingTest(tc.currentEco),
 			UsedExportsCount:  2,
 			TotalExportsCount: 3,
 			UsedPercent:       66.67,
-			Identity:          &DependencyIdentity{PURL: tc.currentPURL, Ecosystem: tc.currentEco, Name: tc.currentName, Version: "1.1.0"},
+			Identity:          &model.DependencyIdentity{PURL: tc.currentPURL, Ecosystem: tc.currentEco, Name: tc.currentName, Version: "1.1.0"},
 		}}}
-		baseline := Report{Dependencies: []DependencyReport{{
+		baseline := model.Report{Dependencies: []model.DependencyReport{{
 			Name:              tc.baselineName,
 			Language:          dependencyLanguageForAliasPairingTest(tc.baselineEco),
 			UsedExportsCount:  1,
 			TotalExportsCount: 3,
 			UsedPercent:       33.33,
-			Identity:          &DependencyIdentity{PURL: tc.baselinePURL, Ecosystem: tc.baselineEco, Name: tc.baselineName, Version: "1.0.0"},
+			Identity:          &model.DependencyIdentity{PURL: tc.baselinePURL, Ecosystem: tc.baselineEco, Name: tc.baselineName, Version: "1.0.0"},
 		}}}
 
 		comparison := ComputeBaselineComparison(current, baseline)
 		if len(comparison.Added) != 0 || len(comparison.Removed) != 0 {
 			t.Fatalf("%s: expected zero added/removed churn, got %#v", tc.name, comparison)
 		}
-		if len(comparison.Dependencies) != 1 || comparison.Dependencies[0].Kind != DependencyDeltaChanged {
+		if len(comparison.Dependencies) != 1 || comparison.Dependencies[0].Kind != model.DependencyDeltaChanged {
 			t.Fatalf("%s: expected one changed dependency delta, got %#v", tc.name, comparison.Dependencies)
 		}
 	}
 }
 
 func TestComputeBaselineComparisonPairsPypiPEP503AliasesAndFallbackIdentities(t *testing.T) {
-	current := Report{Dependencies: []DependencyReport{
+	current := model.Report{Dependencies: []model.DependencyReport{
 		{
 			Name:     "my-package",
 			Language: "python",
-			Identity: &DependencyIdentity{
+			Identity: &model.DependencyIdentity{
 				Ecosystem:  "pypi",
 				Name:       "my-package",
 				Version:    "1.1.0",
@@ -667,7 +670,7 @@ func TestComputeBaselineComparisonPairsPypiPEP503AliasesAndFallbackIdentities(t 
 		{
 			Name:     "fallback-pkg",
 			Language: "python",
-			Identity: &DependencyIdentity{
+			Identity: &model.DependencyIdentity{
 				Ecosystem:  "pypi",
 				Name:       "fallback-pkg",
 				Version:    "2.0.0",
@@ -675,11 +678,11 @@ func TestComputeBaselineComparisonPairsPypiPEP503AliasesAndFallbackIdentities(t 
 			},
 		},
 	}}
-	baseline := Report{Dependencies: []DependencyReport{
+	baseline := model.Report{Dependencies: []model.DependencyReport{
 		{
 			Name:     "my_package",
 			Language: "python",
-			Identity: &DependencyIdentity{
+			Identity: &model.DependencyIdentity{
 				Ecosystem:  "pypi",
 				Name:       "My_Package",
 				Version:    "1.0.0",
@@ -690,7 +693,7 @@ func TestComputeBaselineComparisonPairsPypiPEP503AliasesAndFallbackIdentities(t 
 		{
 			Name:     "fallback_pkg",
 			Language: "python",
-			Identity: &DependencyIdentity{
+			Identity: &model.DependencyIdentity{
 				Ecosystem:  "pypi",
 				Name:       "Fallback_Pkg",
 				Version:    "1.9.0",
@@ -707,10 +710,10 @@ func TestComputeBaselineComparisonPairsPypiPEP503AliasesAndFallbackIdentities(t 
 
 func TestDependencyVersionlessKeyDoesNotCollapseIncompleteOrMalformedAtValues(t *testing.T) {
 	keys := []string{
-		DependencyVersionlessKey(DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:npm/@scope"}}),
-		DependencyVersionlessKey(DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:npm/@other"}}),
-		DependencyVersionlessKey(DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:npm/@scope/lib@1.0.0"}}),
-		DependencyVersionlessKey(DependencyReport{Identity: &DependencyIdentity{PURL: "name@not-a-purl"}}),
+		DependencyVersionlessKey(model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:npm/@scope"}}),
+		DependencyVersionlessKey(model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:npm/@other"}}),
+		DependencyVersionlessKey(model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:npm/@scope/lib@1.0.0"}}),
+		DependencyVersionlessKey(model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "name@not-a-purl"}}),
 	}
 	seen := map[string]struct{}{}
 	for _, key := range keys {
@@ -722,41 +725,41 @@ func TestDependencyVersionlessKeyDoesNotCollapseIncompleteOrMalformedAtValues(t 
 }
 
 func TestComputeBaselineComparisonPreservesRuntimeOnlyDuplicatePairing(t *testing.T) {
-	baseline := Report{Dependencies: []DependencyReport{
+	baseline := model.Report{Dependencies: []model.DependencyReport{
 		{
 			Name:              "lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 2,
-			Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+			Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
 		},
 		{
 			Name:              "lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 2,
-			Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"},
+			Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"},
 		},
 	}}
-	current := Report{Dependencies: []DependencyReport{
+	current := model.Report{Dependencies: []model.DependencyReport{
 		{
 			Name:              "lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 2,
-			Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"},
+			Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"},
 		},
 		{
 			Name:              "lib",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 2,
-			Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
-			RuntimeUsage: &RuntimeUsage{
+			Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+			RuntimeUsage: &model.RuntimeUsage{
 				LoadCount:   1,
-				Correlation: RuntimeCorrelationRuntimeOnly,
+				Correlation: model.RuntimeCorrelationRuntimeOnly,
 				RuntimeOnly: true,
-				Modules:     []RuntimeModuleUsage{{Module: "runtime/lib", Count: 1}},
+				Modules:     []model.RuntimeModuleUsage{{Module: "runtime/lib", Count: 1}},
 			},
 		},
 	}}
@@ -774,7 +777,7 @@ func TestComputeBaselineComparisonPreservesRuntimeOnlyDuplicatePairing(t *testin
 }
 
 func TestPairDependencyInstancesPreservesStableIdentityResidualsAndAnonymousMatches(t *testing.T) {
-	current := []DependencyReport{
+	current := []model.DependencyReport{
 		{
 			Name:     "anon",
 			Language: "js-ts",
@@ -782,10 +785,10 @@ func TestPairDependencyInstancesPreservesStableIdentityResidualsAndAnonymousMatc
 		{
 			Name:     "stable",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Ecosystem: "npm", Name: "stable", Version: "1.1.0", PURL: "pkg:npm/stable@1.1.0"},
+			Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "stable", Version: "1.1.0", PURL: "pkg:npm/stable@1.1.0"},
 		},
 	}
-	baseline := []DependencyReport{
+	baseline := []model.DependencyReport{
 		{
 			Name:     "anon",
 			Language: "js-ts",
@@ -793,12 +796,12 @@ func TestPairDependencyInstancesPreservesStableIdentityResidualsAndAnonymousMatc
 		{
 			Name:     "stable",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Ecosystem: "npm", Name: "stable", Version: "1.0.0", PURL: "pkg:npm/stable@1.0.0"},
+			Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "stable", Version: "1.0.0", PURL: "pkg:npm/stable@1.0.0"},
 		},
 		{
 			Name:     "stable",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Ecosystem: "npm", Name: "stable", Version: "2.0.0", PURL: "pkg:npm/stable@2.0.0"},
+			Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "stable", Version: "2.0.0", PURL: "pkg:npm/stable@2.0.0"},
 		},
 	}
 
@@ -818,19 +821,19 @@ func TestPairDependencyInstancesPreservesStableIdentityResidualsAndAnonymousMatc
 }
 
 func TestPairDependencyInstancesKeepsExactMatchesBeforeMissingVersionStableFallback(t *testing.T) {
-	stable := func(version, purl string) DependencyReport {
-		return DependencyReport{
+	stable := func(version, purl string) model.DependencyReport {
+		return model.DependencyReport{
 			Name:     "stable",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Ecosystem: "npm", Name: "stable", Version: version, PURL: purl},
+			Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "stable", Version: version, PURL: purl},
 		}
 	}
-	current := []DependencyReport{
+	current := []model.DependencyReport{
 		{Name: "anon", Language: "js-ts"},
 		stable("1.0.0", "pkg:npm/stable@1.0.0"),
 		stable("", "pkg:npm/stable"),
 	}
-	baseline := []DependencyReport{
+	baseline := []model.DependencyReport{
 		{Name: "anon", Language: "js-ts"},
 		stable("1.0.0", "pkg:npm/stable@1.0.0"),
 		stable("2.0.0", "pkg:npm/stable@2.0.0"),
@@ -852,80 +855,80 @@ func TestPairDependencyInstancesKeepsExactMatchesBeforeMissingVersionStableFallb
 }
 
 func TestBaselineDependencyDeltasForDependenciesFallsBackDeterministicallyWithoutOrdinals(t *testing.T) {
-	dependencies := []DependencyReport{
+	dependencies := []model.DependencyReport{
 		{
 			Name:     "dup",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Ecosystem: "npm", Name: "dup", Version: "2.0.0", PURL: "pkg:npm/dup@2.0.0"},
+			Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "dup", Version: "2.0.0", PURL: "pkg:npm/dup@2.0.0"},
 		},
 		{
 			Name:     "dup",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Ecosystem: "npm", Name: "dup", Version: "1.0.0", PURL: "pkg:npm/dup@1.0.0"},
+			Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "dup", Version: "1.0.0", PURL: "pkg:npm/dup@1.0.0"},
 		},
 	}
-	comparison := &BaselineComparison{
-		Dependencies: []DependencyDelta{
+	comparison := &model.BaselineComparison{
+		Dependencies: []model.DependencyDelta{
 			{
 				DependencyKey:         DependencyVersionlessKey(dependencies[0]),
 				CurrentOrdinal:        -1,
-				Kind:                  DependencyDeltaRemoved,
+				Kind:                  model.DependencyDeltaRemoved,
 				Name:                  "dup",
 				Language:              "js-ts",
 				UsedExportsCountDelta: 9,
-				RuntimeDelta:          &RuntimeDelta{BaselinePresent: true, RemovedRuntimeLoads: true},
+				RuntimeDelta:          &model.RuntimeDelta{BaselinePresent: true, RemovedRuntimeLoads: true},
 			},
 			{
 				DependencyKey:         DependencyVersionlessKey(dependencies[0]),
 				CurrentOrdinal:        -1,
-				Kind:                  DependencyDeltaAdded,
+				Kind:                  model.DependencyDeltaAdded,
 				Name:                  "dup",
 				Language:              "js-ts",
 				UsedExportsCountDelta: 1,
-				RuntimeDelta:          &RuntimeDelta{CurrentPresent: true, NewRuntimeLoads: true},
+				RuntimeDelta:          &model.RuntimeDelta{CurrentPresent: true, NewRuntimeLoads: true},
 			},
 		},
 	}
 
-	aligned := baselineDependencyDeltasForDependencies(dependencies, comparison)
+	aligned := DependencyDeltasForDependencies(dependencies, comparison)
 	if len(aligned) != 2 || aligned[0] == nil || aligned[1] == nil {
 		t.Fatalf("expected fallback alignment for duplicate dependencies, got %#v", aligned)
 	}
-	if aligned[0].Kind != DependencyDeltaRemoved || !aligned[0].RuntimeDelta.RemovedRuntimeLoads {
+	if aligned[0].Kind != model.DependencyDeltaRemoved || !aligned[0].RuntimeDelta.RemovedRuntimeLoads {
 		t.Fatalf("expected later version to receive lexicographically first fallback delta, got %#v", aligned[0])
 	}
-	if aligned[1].Kind != DependencyDeltaAdded || !aligned[1].RuntimeDelta.NewRuntimeLoads {
+	if aligned[1].Kind != model.DependencyDeltaAdded || !aligned[1].RuntimeDelta.NewRuntimeLoads {
 		t.Fatalf("expected earlier version to receive second fallback delta, got %#v", aligned[1])
 	}
 }
 
 func TestDependencyIdentityVersionForPairingUsesIdentityVersionAndNormalizedPURL(t *testing.T) {
-	if got := dependencyIdentityVersionForPairing(&DependencyIdentity{Version: " 2.4.0 ", PURL: "pkg:npm/lib@9.9.9"}); got != "2.4.0" {
+	if got := dependencyIdentityVersionForPairing(&model.DependencyIdentity{Version: " 2.4.0 ", PURL: "pkg:npm/lib@9.9.9"}); got != "2.4.0" {
 		t.Fatalf("expected explicit identity version to win, got %q", got)
 	}
-	if got := dependencyIdentityVersionForPairing(&DependencyIdentity{PURL: "pkg:npm/lib@1.2.3?classifier=prod#dist"}); got != "1.2.3" {
+	if got := dependencyIdentityVersionForPairing(&model.DependencyIdentity{PURL: "pkg:npm/lib@1.2.3?classifier=prod#dist"}); got != "1.2.3" {
 		t.Fatalf("expected PURL version to ignore qualifiers and subpath, got %q", got)
 	}
-	if got := dependencyIdentityVersionForPairing(&DependencyIdentity{PURL: "pkg:npm/lib"}); got != "" {
+	if got := dependencyIdentityVersionForPairing(&model.DependencyIdentity{PURL: "pkg:npm/lib"}); got != "" {
 		t.Fatalf("expected empty version when PURL has no version, got %q", got)
 	}
 }
 
 func TestDependencyStableIdentityCompatibleAllowsMissingVersionButRejectsDifferentPrefixes(t *testing.T) {
-	current := DependencyReport{
+	current := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.0", PURL: "pkg:npm/lib@1.0.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.0", PURL: "pkg:npm/lib@1.0.0"},
 	}
-	missingVersion := DependencyReport{
+	missingVersion := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", PURL: "pkg:npm/lib"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", PURL: "pkg:npm/lib"},
 	}
-	differentQualifier := DependencyReport{
+	differentQualifier := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.1", PURL: "pkg:npm/lib@1.0.1?classifier=browser"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.1", PURL: "pkg:npm/lib@1.0.1?classifier=browser"},
 	}
 
 	if !dependencyStableIdentityCompatible(current, missingVersion) {
@@ -937,44 +940,44 @@ func TestDependencyStableIdentityCompatibleAllowsMissingVersionButRejectsDiffere
 }
 
 func TestDependencyStableIdentityMutualNearestRejectsNonNearestPairs(t *testing.T) {
-	currentNear := DependencyReport{
+	currentNear := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.0", PURL: "pkg:npm/lib@1.0.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.0", PURL: "pkg:npm/lib@1.0.0"},
 	}
-	currentFar := DependencyReport{
+	currentFar := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "10.0.0", PURL: "pkg:npm/lib@10.0.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "10.0.0", PURL: "pkg:npm/lib@10.0.0"},
 	}
-	baselineNear := DependencyReport{
+	baselineNear := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.1.0", PURL: "pkg:npm/lib@1.1.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.1.0", PURL: "pkg:npm/lib@1.1.0"},
 	}
-	baselineFar := DependencyReport{
+	baselineFar := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "11.0.0", PURL: "pkg:npm/lib@11.0.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "11.0.0", PURL: "pkg:npm/lib@11.0.0"},
 	}
 
-	if !dependencyStableIdentityMutualNearest(currentFar, baselineFar, []DependencyReport{currentNear, currentFar}, []DependencyReport{baselineNear, baselineFar}) {
+	if !dependencyStableIdentityMutualNearest(currentFar, baselineFar, []model.DependencyReport{currentNear, currentFar}, []model.DependencyReport{baselineNear, baselineFar}) {
 		t.Fatal("expected mutually nearest stable identities to remain pairable")
 	}
-	if dependencyStableIdentityMutualNearest(currentNear, baselineFar, []DependencyReport{currentNear, currentFar}, []DependencyReport{baselineNear, baselineFar}) {
+	if dependencyStableIdentityMutualNearest(currentNear, baselineFar, []model.DependencyReport{currentNear, currentFar}, []model.DependencyReport{baselineNear, baselineFar}) {
 		t.Fatal("expected non-nearest stable identities to be rejected once closer candidates exist")
 	}
 }
 
 func TestDependencyVersionDistanceHandlesNumericTextAndMissingVersions(t *testing.T) {
-	numericLeft := DependencyReport{Identity: &DependencyIdentity{Version: "1.2.3", PURL: "pkg:npm/lib@1.2.3"}}
-	numericRight := DependencyReport{Identity: &DependencyIdentity{Version: "1.4.0", PURL: "pkg:npm/lib@1.4.0"}}
+	numericLeft := model.DependencyReport{Identity: &model.DependencyIdentity{Version: "1.2.3", PURL: "pkg:npm/lib@1.2.3"}}
+	numericRight := model.DependencyReport{Identity: &model.DependencyIdentity{Version: "1.4.0", PURL: "pkg:npm/lib@1.4.0"}}
 	if distance, ok := dependencyVersionDistance(numericLeft, numericRight); !ok || distance != 203 {
 		t.Fatalf("expected weighted numeric distance, got distance=%d ok=%t", distance, ok)
 	}
 
-	textLeft := DependencyReport{Identity: &DependencyIdentity{Version: "release-a", PURL: "pkg:npm/lib@release-a"}}
-	textRight := DependencyReport{Identity: &DependencyIdentity{Version: "release-b", PURL: "pkg:npm/lib@release-b"}}
+	textLeft := model.DependencyReport{Identity: &model.DependencyIdentity{Version: "release-a", PURL: "pkg:npm/lib@release-a"}}
+	textRight := model.DependencyReport{Identity: &model.DependencyIdentity{Version: "release-b", PURL: "pkg:npm/lib@release-b"}}
 	if distance, ok := dependencyVersionDistance(textLeft, textRight); !ok || distance != 1 {
 		t.Fatalf("expected non-numeric versions to fall back to distance 1, got distance=%d ok=%t", distance, ok)
 	}
@@ -982,17 +985,17 @@ func TestDependencyVersionDistanceHandlesNumericTextAndMissingVersions(t *testin
 		t.Fatalf("expected identical text versions to compare as zero distance, got distance=%d ok=%t", distance, ok)
 	}
 
-	missing := DependencyReport{Identity: &DependencyIdentity{PURL: "pkg:npm/lib"}}
+	missing := model.DependencyReport{Identity: &model.DependencyIdentity{PURL: "pkg:npm/lib"}}
 	if _, ok := dependencyVersionDistance(missing, textLeft); ok {
 		t.Fatal("expected missing version metadata to make version distance unavailable")
 	}
 }
 
 func TestDependencyIdentityVersionPrefixIncludesVersionlessIdentityFields(t *testing.T) {
-	dep := DependencyReport{
+	dep := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{
+		Identity: &model.DependencyIdentity{
 			Ecosystem:  "npm",
 			Namespace:  "@scope",
 			Name:       "lib",
@@ -1011,16 +1014,16 @@ func TestDependencyIdentityVersionPrefixIncludesVersionlessIdentityFields(t *tes
 	if strings.Contains(prefix, "@scope") {
 		t.Fatalf("expected canonical PURL-owned prefix not to add redundant raw namespace fields, got %q", prefix)
 	}
-	if got := dependencyIdentityVersionPrefix(DependencyReport{}); got != "" {
+	if got := dependencyIdentityVersionPrefix(model.DependencyReport{}); got != "" {
 		t.Fatalf("expected dependencies without identity metadata to have an empty prefix, got %q", got)
 	}
 }
 
 func TestDependencyIdentityVersionPrefixIgnoresRedundantRawIdentityWhenPURLExists(t *testing.T) {
-	left := DependencyReport{
+	left := model.DependencyReport{
 		Name:     "demo",
 		Language: "rust",
-		Identity: &DependencyIdentity{
+		Identity: &model.DependencyIdentity{
 			Ecosystem:  "cargo",
 			Namespace:  "wrong-left",
 			Name:       "wrong-left",
@@ -1028,10 +1031,10 @@ func TestDependencyIdentityVersionPrefixIgnoresRedundantRawIdentityWhenPURLExist
 			PURLStatus: "resolved",
 		},
 	}
-	right := DependencyReport{
+	right := model.DependencyReport{
 		Name:     "demo",
 		Language: "rust",
-		Identity: &DependencyIdentity{
+		Identity: &model.DependencyIdentity{
 			Ecosystem:  "crates.io",
 			Namespace:  "wrong-right",
 			Name:       "wrong-right",
@@ -1046,22 +1049,22 @@ func TestDependencyIdentityVersionPrefixIgnoresRedundantRawIdentityWhenPURLExist
 }
 
 func TestDependencyNearestVersionDistanceAndNumericVersionParsingFailures(t *testing.T) {
-	source := DependencyReport{
+	source := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "2.0.0", PURL: "pkg:npm/lib@2.0.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "2.0.0", PURL: "pkg:npm/lib@2.0.0"},
 	}
-	candidates := []DependencyReport{
-		{Identity: &DependencyIdentity{Ecosystem: "npm", Name: "other", Version: "2.0.1", PURL: "pkg:npm/other@2.0.1"}},
-		{Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "2.1.0", PURL: "pkg:npm/lib@2.1.0"}},
-		{Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "9.0.0", PURL: "pkg:npm/lib@9.0.0"}},
+	candidates := []model.DependencyReport{
+		{Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "other", Version: "2.0.1", PURL: "pkg:npm/other@2.0.1"}},
+		{Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "2.1.0", PURL: "pkg:npm/lib@2.1.0"}},
+		{Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "9.0.0", PURL: "pkg:npm/lib@9.0.0"}},
 	}
 
 	distance, ok := dependencyNearestVersionDistance(source, candidates)
 	if !ok || distance != 100 {
 		t.Fatalf("expected nearest compatible version distance to prefer 2.1.0, got distance=%d ok=%t", distance, ok)
 	}
-	if _, ok := dependencyNearestVersionDistance(source, []DependencyReport{{Identity: &DependencyIdentity{Ecosystem: "npm", Name: "other", Version: "1.0.0", PURL: "pkg:npm/other@1.0.0"}}}); ok {
+	if _, ok := dependencyNearestVersionDistance(source, []model.DependencyReport{{Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "other", Version: "1.0.0", PURL: "pkg:npm/other@1.0.0"}}}); ok {
 		t.Fatal("expected no nearest version distance when no candidates share the stable identity prefix")
 	}
 
@@ -1074,18 +1077,18 @@ func TestDependencyNearestVersionDistanceAndNumericVersionParsingFailures(t *tes
 }
 
 func TestDependencyStableIdentityCompatibleRejectsNilIdentitiesAndAllowsExactResidualMatch(t *testing.T) {
-	left := DependencyReport{
+	left := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.0", PURL: "pkg:npm/lib@1.0.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.0", PURL: "pkg:npm/lib@1.0.0"},
 	}
-	right := DependencyReport{
+	right := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "9.9.9", PURL: "pkg:npm/lib@9.9.9"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "9.9.9", PURL: "pkg:npm/lib@9.9.9"},
 	}
 
-	if dependencyStableIdentityCompatible(DependencyReport{}, left) {
+	if dependencyStableIdentityCompatible(model.DependencyReport{}, left) {
 		t.Fatal("expected missing identity metadata to be incompatible")
 	}
 	if !dependencyStableIdentityCompatible(left, right) {
@@ -1096,23 +1099,23 @@ func TestDependencyStableIdentityCompatibleRejectsNilIdentitiesAndAllowsExactRes
 func TestInstanceAggregatorsPreservePerPairDeniedAndReachableFindings(t *testing.T) {
 	key := "purl\x00pkg:npm/lib"
 	otherKey := "purl\x00pkg:golang/example.com/alpha"
-	currentByKey := map[string][]DependencyReport{
+	currentByKey := map[string][]model.DependencyReport{
 		key: {
 			{
 				Name:     "lib",
 				Language: "js-ts",
-				Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.0", PURL: "pkg:npm/lib@1.0.0"},
-				License:  &DependencyLicense{SPDX: "GPL-3.0-only", Denied: true},
+				Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.0.0", PURL: "pkg:npm/lib@1.0.0"},
+				License:  &model.DependencyLicense{SPDX: "GPL-3.0-only", Denied: true},
 			},
 			{
 				Name:     "lib",
 				Language: "js-ts",
-				Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "2.0.0", PURL: "pkg:npm/lib@2.0.0"},
-				Vulnerabilities: []VulnerabilityFinding{{
+				Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "2.0.0", PURL: "pkg:npm/lib@2.0.0"},
+				Vulnerabilities: []model.VulnerabilityFinding{{
 					AdvisoryID:    "GHSA-new",
 					Package:       "lib",
-					Severity:      VulnerabilityPriorityHigh,
-					Priority:      VulnerabilityPriorityCritical,
+					Severity:      domain.VulnerabilityPriorityHigh,
+					Priority:      domain.VulnerabilityPriorityCritical,
 					PriorityScore: 98,
 					Reachable:     true,
 					Evidence:      []string{"runtime import"},
@@ -1123,44 +1126,44 @@ func TestInstanceAggregatorsPreservePerPairDeniedAndReachableFindings(t *testing
 			{
 				Name:     "alpha",
 				Language: "go",
-				Identity: &DependencyIdentity{Ecosystem: "golang", Name: "example.com/alpha", Version: "1.0.0", PURL: "pkg:golang/example.com/alpha@1.0.0"},
-				License:  &DependencyLicense{Denied: true},
-				Vulnerabilities: []VulnerabilityFinding{{
+				Identity: &model.DependencyIdentity{Ecosystem: "golang", Name: "example.com/alpha", Version: "1.0.0", PURL: "pkg:golang/example.com/alpha@1.0.0"},
+				License:  &model.DependencyLicense{Denied: true},
+				Vulnerabilities: []model.VulnerabilityFinding{{
 					AdvisoryID:    "GO-2026-0001",
 					Package:       "example.com/alpha",
-					Severity:      VulnerabilityPriorityMedium,
-					Priority:      VulnerabilityPriorityHigh,
+					Severity:      domain.VulnerabilityPriorityMedium,
+					Priority:      domain.VulnerabilityPriorityHigh,
 					PriorityScore: 80,
 					Reachable:     true,
 				}},
 			},
 		},
 	}
-	baselineByKey := map[string][]DependencyReport{
+	baselineByKey := map[string][]model.DependencyReport{
 		key: {
 			{
 				Name:     "lib",
 				Language: "js-ts",
-				Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "0.9.0", PURL: "pkg:npm/lib@0.9.0"},
-				License:  &DependencyLicense{SPDX: "MIT"},
+				Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "0.9.0", PURL: "pkg:npm/lib@0.9.0"},
+				License:  &model.DependencyLicense{SPDX: "MIT"},
 			},
 			{
 				Name:     "lib",
 				Language: "js-ts",
-				Identity: &DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.9.0", PURL: "pkg:npm/lib@1.9.0"},
+				Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "lib", Version: "1.9.0", PURL: "pkg:npm/lib@1.9.0"},
 			},
 		},
 		otherKey: {
 			{
 				Name:     "alpha",
 				Language: "go",
-				Identity: &DependencyIdentity{Ecosystem: "golang", Name: "example.com/alpha", Version: "0.9.0", PURL: "pkg:golang/example.com/alpha@0.9.0"},
-				License:  &DependencyLicense{SPDX: "GPL-3.0-only", Denied: true},
-				Vulnerabilities: []VulnerabilityFinding{{
+				Identity: &model.DependencyIdentity{Ecosystem: "golang", Name: "example.com/alpha", Version: "0.9.0", PURL: "pkg:golang/example.com/alpha@0.9.0"},
+				License:  &model.DependencyLicense{SPDX: "GPL-3.0-only", Denied: true},
+				Vulnerabilities: []model.VulnerabilityFinding{{
 					AdvisoryID:    "GO-2026-0001",
 					Package:       "example.com/alpha",
-					Severity:      VulnerabilityPriorityMedium,
-					Priority:      VulnerabilityPriorityHigh,
+					Severity:      domain.VulnerabilityPriorityMedium,
+					Priority:      domain.VulnerabilityPriorityHigh,
 					PriorityScore: 80,
 					Reachable:     true,
 				}},
@@ -1180,38 +1183,38 @@ func TestInstanceAggregatorsPreservePerPairDeniedAndReachableFindings(t *testing
 }
 
 func TestComputeBaselineComparisonTracksDuplicateVersionlessPoliciesAndVulnerabilities(t *testing.T) {
-	baseFirst := DependencyReport{
+	baseFirst := model.DependencyReport{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  1,
 		TotalExportsCount: 2,
 		UsedPercent:       50,
-		Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
-		License:           &DependencyLicense{SPDX: "MIT"},
+		Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
+		License:           &model.DependencyLicense{SPDX: "MIT"},
 	}
-	baseSecond := DependencyReport{
+	baseSecond := model.DependencyReport{
 		Name:              "lib",
 		Language:          "js-ts",
 		UsedExportsCount:  1,
 		TotalExportsCount: 2,
 		UsedPercent:       50,
-		Identity:          &DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"},
-		License:           &DependencyLicense{SPDX: "MIT"},
+		Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.1.0"},
+		License:           &model.DependencyLicense{SPDX: "MIT"},
 	}
 	headDenied := baseFirst
-	headDenied.License = &DependencyLicense{SPDX: "GPL-3.0-only", Denied: true}
+	headDenied.License = &model.DependencyLicense{SPDX: "GPL-3.0-only", Denied: true}
 	headReachable := baseSecond
-	headReachable.Vulnerabilities = []VulnerabilityFinding{{
+	headReachable.Vulnerabilities = []model.VulnerabilityFinding{{
 		AdvisoryID:    "GHSA-new",
 		Package:       "lib",
-		Severity:      VulnerabilityPriorityHigh,
-		Priority:      VulnerabilityPriorityCritical,
+		Severity:      domain.VulnerabilityPriorityHigh,
+		Priority:      domain.VulnerabilityPriorityCritical,
 		PriorityScore: 95,
 		Reachable:     true,
 	}}
 
-	currentReport := Report{Dependencies: []DependencyReport{headReachable, headDenied}}
-	baselineReport := Report{Dependencies: []DependencyReport{baseSecond, baseFirst}}
+	currentReport := model.Report{Dependencies: []model.DependencyReport{headReachable, headDenied}}
+	baselineReport := model.Report{Dependencies: []model.DependencyReport{baseSecond, baseFirst}}
 	comparison := ComputeBaselineComparison(currentReport, baselineReport)
 	if len(comparison.NewDeniedLicenses) != 1 || comparison.NewDeniedLicenses[0].SPDX != "GPL-3.0-only" {
 		t.Fatalf("expected one denied duplicate instance, got %#v", comparison.NewDeniedLicenses)
@@ -1220,13 +1223,13 @@ func TestComputeBaselineComparisonTracksDuplicateVersionlessPoliciesAndVulnerabi
 		t.Fatalf("expected one newly reachable duplicate instance, got %#v", comparison.NewReachableVulnerabilities)
 	}
 
-	reversedCurrent := Report{Dependencies: []DependencyReport{headDenied, headReachable}}
-	reversedBaseline := Report{Dependencies: []DependencyReport{baseFirst, baseSecond}}
+	reversedCurrent := model.Report{Dependencies: []model.DependencyReport{headDenied, headReachable}}
+	reversedBaseline := model.Report{Dependencies: []model.DependencyReport{baseFirst, baseSecond}}
 	reversed := ComputeBaselineComparison(reversedCurrent, reversedBaseline)
 	if !slices.Equal(comparison.NewDeniedLicenses, reversed.NewDeniedLicenses) {
 		t.Fatalf("expected denied duplicate pairing to be order-independent, got %#v vs %#v", comparison.NewDeniedLicenses, reversed.NewDeniedLicenses)
 	}
-	if !slices.EqualFunc(comparison.NewReachableVulnerabilities, reversed.NewReachableVulnerabilities, func(a, b VulnerabilityDelta) bool {
+	if !slices.EqualFunc(comparison.NewReachableVulnerabilities, reversed.NewReachableVulnerabilities, func(a, b model.VulnerabilityDelta) bool {
 		return a.Language == b.Language &&
 			a.Name == b.Name &&
 			a.AdvisoryID == b.AdvisoryID &&
@@ -1243,12 +1246,12 @@ func TestComputeBaselineComparisonTracksDuplicateVersionlessPoliciesAndVulnerabi
 }
 
 func TestAppendDependencyDeltaClassifiesRegressionsOnlyForChangedDependencies(t *testing.T) {
-	comparison := BaselineComparison{}
+	comparison := model.BaselineComparison{}
 
-	appendDependencyDelta(&comparison, DependencyDelta{Kind: DependencyDeltaAdded, Name: "added", WastePercentDelta: 90})
-	appendDependencyDelta(&comparison, DependencyDelta{Kind: DependencyDeltaRemoved, Name: "removed", WastePercentDelta: -90})
-	appendDependencyDelta(&comparison, DependencyDelta{Kind: DependencyDeltaChanged, Name: "reg", WastePercentDelta: 1})
-	appendDependencyDelta(&comparison, DependencyDelta{Kind: DependencyDeltaChanged, Name: "prog", WastePercentDelta: -1})
+	appendDependencyDelta(&comparison, model.DependencyDelta{Kind: model.DependencyDeltaAdded, Name: "added", WastePercentDelta: 90})
+	appendDependencyDelta(&comparison, model.DependencyDelta{Kind: model.DependencyDeltaRemoved, Name: "removed", WastePercentDelta: -90})
+	appendDependencyDelta(&comparison, model.DependencyDelta{Kind: model.DependencyDeltaChanged, Name: "reg", WastePercentDelta: 1})
+	appendDependencyDelta(&comparison, model.DependencyDelta{Kind: model.DependencyDeltaChanged, Name: "prog", WastePercentDelta: -1})
 
 	if len(comparison.Regressions) != 1 || comparison.Regressions[0].Name != "reg" {
 		t.Fatalf("expected only changed dependency regressions, got %#v", comparison.Regressions)
@@ -1259,29 +1262,29 @@ func TestAppendDependencyDeltaClassifiesRegressionsOnlyForChangedDependencies(t 
 }
 
 func TestDependencyDeltaRetainsReachableCountOnlyChanges(t *testing.T) {
-	base := DependencyReport{
+	base := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Vulnerabilities: []VulnerabilityFinding{{
+		Vulnerabilities: []model.VulnerabilityFinding{{
 			AdvisoryID: "GHSA-1",
 			Package:    "lib",
 			Reachable:  true,
 		}},
 	}
-	currSuppressed := DependencyReport{
+	currSuppressed := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Vulnerabilities: []VulnerabilityFinding{{
+		Vulnerabilities: []model.VulnerabilityFinding{{
 			AdvisoryID: "GHSA-1",
 			Package:    "lib",
 			Reachable:  true,
-			Decision:   &VulnerabilityExceptionDecision{Status: "not-affected"},
+			Decision:   &model.VulnerabilityExceptionDecision{Status: "not-affected"},
 		}},
 	}
-	currIntroduced := DependencyReport{
+	currIntroduced := model.DependencyReport{
 		Name:     "lib",
 		Language: "js-ts",
-		Vulnerabilities: []VulnerabilityFinding{{
+		Vulnerabilities: []model.VulnerabilityFinding{{
 			AdvisoryID: "GHSA-2",
 			Package:    "lib",
 			Reachable:  true,
@@ -1306,30 +1309,30 @@ func TestDependencyDeltaRetainsReachableCountOnlyChanges(t *testing.T) {
 }
 
 func TestComputeBaselineComparisonTracksNewDeniedLicenses(t *testing.T) {
-	current := Report{
-		Dependencies: []DependencyReport{
+	current := model.Report{
+		Dependencies: []model.DependencyReport{
 			{
 				Name:              "a",
 				Language:          "js-ts",
 				UsedExportsCount:  1,
 				TotalExportsCount: 2,
 				UsedPercent:       50,
-				License: &DependencyLicense{
+				License: &model.DependencyLicense{
 					SPDX:   "GPL-3.0-ONLY",
 					Denied: true,
 				},
 			},
 		},
 	}
-	baseline := Report{
-		Dependencies: []DependencyReport{
+	baseline := model.Report{
+		Dependencies: []model.DependencyReport{
 			{
 				Name:              "a",
 				Language:          "js-ts",
 				UsedExportsCount:  1,
 				TotalExportsCount: 2,
 				UsedPercent:       50,
-				License: &DependencyLicense{
+				License: &model.DependencyLicense{
 					SPDX:   "MIT",
 					Denied: false,
 				},
@@ -1356,12 +1359,12 @@ func TestComputeBaselineComparisonTracksNewDeniedLicenses(t *testing.T) {
 }
 
 func TestComputeBaselineComparisonSortsNewPolicyDeltas(t *testing.T) {
-	current := Report{Dependencies: []DependencyReport{
-		{Name: "z-vuln", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100, Vulnerabilities: []VulnerabilityFinding{{AdvisoryID: "GHSA-z", Priority: VulnerabilityPriorityHigh, PriorityScore: 50, Reachable: true}}},
-		{Name: "a-vuln", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100, Vulnerabilities: []VulnerabilityFinding{{AdvisoryID: "GHSA-a", Priority: VulnerabilityPriorityHigh, PriorityScore: 50, Reachable: true}}},
-		{Name: "license", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100, License: &DependencyLicense{SPDX: "AGPL-3.0-only", Denied: true}},
+	current := model.Report{Dependencies: []model.DependencyReport{
+		{Name: "z-vuln", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100, Vulnerabilities: []model.VulnerabilityFinding{{AdvisoryID: "GHSA-z", Priority: domain.VulnerabilityPriorityHigh, PriorityScore: 50, Reachable: true}}},
+		{Name: "a-vuln", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100, Vulnerabilities: []model.VulnerabilityFinding{{AdvisoryID: "GHSA-a", Priority: domain.VulnerabilityPriorityHigh, PriorityScore: 50, Reachable: true}}},
+		{Name: "license", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100, License: &model.DependencyLicense{SPDX: "AGPL-3.0-only", Denied: true}},
 	}}
-	baseline := Report{Dependencies: []DependencyReport{
+	baseline := model.Report{Dependencies: []model.DependencyReport{
 		{Name: "z-vuln", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100},
 		{Name: "a-vuln", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100},
 		{Name: "license", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100},
@@ -1377,21 +1380,21 @@ func TestComputeBaselineComparisonSortsNewPolicyDeltas(t *testing.T) {
 }
 
 func TestComputeBaselineComparisonRuntimeMissingBaselineDataIsNotZeroLoads(t *testing.T) {
-	current := Report{
-		Dependencies: []DependencyReport{{
+	current := model.Report{
+		Dependencies: []model.DependencyReport{{
 			Name:              "alpha",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 4,
 			UsedPercent:       25,
-			RuntimeUsage: &RuntimeUsage{
+			RuntimeUsage: &model.RuntimeUsage{
 				LoadCount:   3,
-				Correlation: RuntimeCorrelationOverlap,
+				Correlation: model.RuntimeCorrelationOverlap,
 			},
 		}},
 	}
-	baseline := Report{
-		Dependencies: []DependencyReport{{
+	baseline := model.Report{
+		Dependencies: []model.DependencyReport{{
 			Name:              "alpha",
 			Language:          "js-ts",
 			UsedExportsCount:  2,
@@ -1423,24 +1426,24 @@ func TestComputeBaselineComparisonRuntimeMissingBaselineDataIsNotZeroLoads(t *te
 }
 
 func TestComputeBaselineComparisonRuntimeOnlyChangesDoNotPolluteAddedRemovedDependencies(t *testing.T) {
-	current := Report{
-		Dependencies: []DependencyReport{{
+	current := model.Report{
+		Dependencies: []model.DependencyReport{{
 			Name:              "new-runtime",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 1,
 			UsedPercent:       100,
-			RuntimeUsage:      &RuntimeUsage{LoadCount: 3, Correlation: RuntimeCorrelationRuntimeOnly, RuntimeOnly: true},
+			RuntimeUsage:      &model.RuntimeUsage{LoadCount: 3, Correlation: model.RuntimeCorrelationRuntimeOnly, RuntimeOnly: true},
 		}},
 	}
-	baseline := Report{
-		Dependencies: []DependencyReport{{
+	baseline := model.Report{
+		Dependencies: []model.DependencyReport{{
 			Name:              "removed-runtime",
 			Language:          "js-ts",
 			UsedExportsCount:  1,
 			TotalExportsCount: 1,
 			UsedPercent:       100,
-			RuntimeUsage:      &RuntimeUsage{LoadCount: 2, Correlation: RuntimeCorrelationOverlap},
+			RuntimeUsage:      &model.RuntimeUsage{LoadCount: 2, Correlation: model.RuntimeCorrelationOverlap},
 		}},
 	}
 
@@ -1457,21 +1460,21 @@ func TestComputeBaselineComparisonRuntimeOnlyChangesDoNotPolluteAddedRemovedDepe
 }
 
 func TestComputeBaselineComparisonRuntimeCorrelationTransitions(t *testing.T) {
-	current := Report{
-		Dependencies: []DependencyReport{
+	current := model.Report{
+		Dependencies: []model.DependencyReport{
 			{
 				Name:              "regression",
 				Language:          "js-ts",
 				UsedExportsCount:  1,
 				TotalExportsCount: 2,
 				UsedPercent:       50,
-				RuntimeUsage: &RuntimeUsage{
+				RuntimeUsage: &model.RuntimeUsage{
 					LoadCount:     2,
-					Correlation:   RuntimeCorrelationRuntimeOnly,
+					Correlation:   model.RuntimeCorrelationRuntimeOnly,
 					RuntimeOnly:   true,
-					Modules:       []RuntimeModuleUsage{{Module: "regression/runtime", Count: 2}},
-					ParentModules: []RuntimeModuleUsage{{Module: "src/new-parent.js", Count: 2}},
-					Entrypoints:   []RuntimeModuleUsage{{Module: "src/new-entry.js", Count: 2}},
+					Modules:       []model.RuntimeModuleUsage{{Module: "regression/runtime", Count: 2}},
+					ParentModules: []model.RuntimeModuleUsage{{Module: "src/new-parent.js", Count: 2}},
+					Entrypoints:   []model.RuntimeModuleUsage{{Module: "src/new-entry.js", Count: 2}},
 				},
 			},
 			{
@@ -1480,26 +1483,26 @@ func TestComputeBaselineComparisonRuntimeCorrelationTransitions(t *testing.T) {
 				UsedExportsCount:  1,
 				TotalExportsCount: 2,
 				UsedPercent:       50,
-				RuntimeUsage: &RuntimeUsage{
+				RuntimeUsage: &model.RuntimeUsage{
 					LoadCount:   0,
-					Correlation: RuntimeCorrelationStaticOnly,
+					Correlation: model.RuntimeCorrelationStaticOnly,
 				},
 			},
 		},
 	}
-	baseline := Report{
-		Dependencies: []DependencyReport{
+	baseline := model.Report{
+		Dependencies: []model.DependencyReport{
 			{
 				Name:              "regression",
 				Language:          "js-ts",
 				UsedExportsCount:  1,
 				TotalExportsCount: 2,
 				UsedPercent:       50,
-				RuntimeUsage: &RuntimeUsage{
+				RuntimeUsage: &model.RuntimeUsage{
 					LoadCount:     0,
-					Correlation:   RuntimeCorrelationStaticOnly,
-					ParentModules: []RuntimeModuleUsage{{Module: "src/old-parent.js", Count: 1}},
-					Entrypoints:   []RuntimeModuleUsage{{Module: "src/old-entry.js", Count: 1}},
+					Correlation:   model.RuntimeCorrelationStaticOnly,
+					ParentModules: []model.RuntimeModuleUsage{{Module: "src/old-parent.js", Count: 1}},
+					Entrypoints:   []model.RuntimeModuleUsage{{Module: "src/old-entry.js", Count: 1}},
 				},
 			},
 			{
@@ -1508,9 +1511,9 @@ func TestComputeBaselineComparisonRuntimeCorrelationTransitions(t *testing.T) {
 				UsedExportsCount:  1,
 				TotalExportsCount: 2,
 				UsedPercent:       50,
-				RuntimeUsage: &RuntimeUsage{
+				RuntimeUsage: &model.RuntimeUsage{
 					LoadCount:   3,
-					Correlation: RuntimeCorrelationRuntimeOnly,
+					Correlation: model.RuntimeCorrelationRuntimeOnly,
 					RuntimeOnly: true,
 				},
 			},
@@ -1525,7 +1528,7 @@ func TestComputeBaselineComparisonRuntimeCorrelationTransitions(t *testing.T) {
 	if regressionDelta == nil || !regressionDelta.NewRuntimeLoads || !regressionDelta.RuntimeOnlyRegression {
 		t.Fatalf("expected new runtime load and runtime-only regression flags, got %#v", regressionDelta)
 	}
-	if regressionDelta.BaselineCorrelation != RuntimeCorrelationStaticOnly || regressionDelta.CurrentCorrelation != RuntimeCorrelationRuntimeOnly {
+	if regressionDelta.BaselineCorrelation != model.RuntimeCorrelationStaticOnly || regressionDelta.CurrentCorrelation != model.RuntimeCorrelationRuntimeOnly {
 		t.Fatalf("expected correlation transition, got %#v", regressionDelta)
 	}
 	if len(regressionDelta.ParentModulesAdded) != 1 || len(regressionDelta.ParentModulesRemoved) != 1 {
@@ -1545,13 +1548,13 @@ func TestComputeBaselineComparisonRuntimeCorrelationTransitions(t *testing.T) {
 }
 
 func TestBaselineDiffAdditionalBranches(t *testing.T) {
-	current := Report{
-		Dependencies: []DependencyReport{
+	current := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "same", Language: "go", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50},
 		},
 	}
-	baseline := Report{
-		Dependencies: []DependencyReport{
+	baseline := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "same", Language: "go", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50},
 		},
 	}
@@ -1564,32 +1567,32 @@ func TestBaselineDiffAdditionalBranches(t *testing.T) {
 		t.Fatalf("expected unchanged dependencies to be omitted, got %#v", comparison.Dependencies)
 	}
 
-	if got := wasteFromDependency(DependencyReport{}); got != 0 {
+	if got := WasteFromDependency(model.DependencyReport{}); got != 0 {
 		t.Fatalf("expected zero waste for zero exports, got %f", got)
 	}
 
-	currentDenied := map[string]DependencyReport{
+	currentDenied := map[string]model.DependencyReport{
 		"go/alpha": {
 			Name:     "alpha",
 			Language: "go",
-			License:  &DependencyLicense{SPDX: "GPL-3.0", Denied: true},
+			License:  &model.DependencyLicense{SPDX: "GPL-3.0", Denied: true},
 		},
 		"js/beta": {
 			Name:     "beta",
 			Language: "js",
-			License:  &DependencyLicense{SPDX: "AGPL-3.0", Denied: true},
+			License:  &model.DependencyLicense{SPDX: "AGPL-3.0", Denied: true},
 		},
 		"py/gamma": {
 			Name:     "gamma",
 			Language: "py",
-			License:  &DependencyLicense{SPDX: "MIT", Denied: false},
+			License:  &model.DependencyLicense{SPDX: "MIT", Denied: false},
 		},
 	}
-	baselineDenied := map[string]DependencyReport{
+	baselineDenied := map[string]model.DependencyReport{
 		"js/beta": {
 			Name:     "beta",
 			Language: "js",
-			License:  &DependencyLicense{SPDX: "AGPL-3.0", Denied: true},
+			License:  &model.DependencyLicense{SPDX: "AGPL-3.0", Denied: true},
 		},
 	}
 
@@ -1605,35 +1608,35 @@ func TestBaselineDiffAdditionalBranches(t *testing.T) {
 func TestBaselineRuntimeDeltasForDependenciesAlignsByInstance(t *testing.T) {
 	loadDeltaV1 := 1
 	loadDeltaV2 := 5
-	dependencies := []DependencyReport{
+	dependencies := []model.DependencyReport{
 		{
 			Name:     "duplicate",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Version: "2.0.0", PURL: "pkg:npm/duplicate@2.0.0"},
+			Identity: &model.DependencyIdentity{Version: "2.0.0", PURL: "pkg:npm/duplicate@2.0.0"},
 		},
 		{
 			Name:     "duplicate",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Version: "1.0.0", PURL: "pkg:npm/duplicate@1.0.0"},
+			Identity: &model.DependencyIdentity{Version: "1.0.0", PURL: "pkg:npm/duplicate@1.0.0"},
 		},
 	}
-	comparison := &BaselineComparison{
-		Dependencies: []DependencyDelta{
+	comparison := &model.BaselineComparison{
+		Dependencies: []model.DependencyDelta{
 			{
-				Kind:           DependencyDeltaChanged,
+				Kind:           model.DependencyDeltaChanged,
 				Language:       "js-ts",
 				Name:           "duplicate",
 				DependencyKey:  DependencyVersionlessKey(dependencies[0]),
 				CurrentOrdinal: 0,
-				RuntimeDelta:   &RuntimeDelta{Comparable: true, CurrentPresent: true, BaselinePresent: true, LoadCountDelta: &loadDeltaV1},
+				RuntimeDelta:   &model.RuntimeDelta{Comparable: true, CurrentPresent: true, BaselinePresent: true, LoadCountDelta: &loadDeltaV1},
 			},
 			{
-				Kind:           DependencyDeltaChanged,
+				Kind:           model.DependencyDeltaChanged,
 				Language:       "js-ts",
 				Name:           "duplicate",
 				DependencyKey:  DependencyVersionlessKey(dependencies[0]),
 				CurrentOrdinal: 1,
-				RuntimeDelta:   &RuntimeDelta{Comparable: true, CurrentPresent: true, BaselinePresent: true, LoadCountDelta: &loadDeltaV2},
+				RuntimeDelta:   &model.RuntimeDelta{Comparable: true, CurrentPresent: true, BaselinePresent: true, LoadCountDelta: &loadDeltaV2},
 			},
 		},
 	}
@@ -1651,22 +1654,22 @@ func TestBaselineRuntimeDeltasForDependenciesAlignsByInstance(t *testing.T) {
 }
 
 func TestComputeBaselineComparisonTracksOnlyNewCoverageGaps(t *testing.T) {
-	unchanged := CoverageGap{
-		Code:     CoverageGapRubyOversizedGemspec,
+	unchanged := model.CoverageGap{
+		Code:     domain.CoverageGapRubyOversizedGemspec,
 		Language: "ruby",
 		Path:     "gems/oversized.gem\u017fpec",
 		Evidence: []string{"base evidence"},
 	}
-	introduced := CoverageGap{
-		Code:     CoverageGapRubyOversizedGemspec,
+	introduced := model.CoverageGap{
+		Code:     domain.CoverageGapRubyOversizedGemspec,
 		Language: "ruby",
 		Path:     "pkg because it exceeds old/dependencies.gem\u017fpec",
 		Evidence: []string{"head evidence", "head evidence"},
 	}
 
 	comparison := ComputeBaselineComparison(
-		Report{CoverageGaps: []CoverageGap{introduced, unchanged, {Code: unchanged.Code, Language: unchanged.Language, Path: unchanged.Path, Evidence: []string{"head warning changed"}}}},
-		Report{CoverageGaps: []CoverageGap{unchanged}},
+		model.Report{CoverageGaps: []model.CoverageGap{introduced, unchanged, {Code: unchanged.Code, Language: unchanged.Language, Path: unchanged.Path, Evidence: []string{"head warning changed"}}}},
+		model.Report{CoverageGaps: []model.CoverageGap{unchanged}},
 	)
 
 	if len(comparison.NewCoverageGaps) != 1 {
@@ -1677,5 +1680,17 @@ func TestComputeBaselineComparisonTracksOnlyNewCoverageGaps(t *testing.T) {
 	}
 	if !slices.Equal(comparison.NewCoverageGaps[0].Evidence, []string{"head evidence"}) {
 		t.Fatalf("expected evidence to be de-duplicated deterministically, got %#v", comparison.NewCoverageGaps[0].Evidence)
+	}
+}
+
+func TestRuntimeDeltaComparisonGuards(t *testing.T) {
+	if runtimeDeltaIsRegression(nil) || runtimeDeltaIsImprovement(&model.RuntimeDelta{}) {
+		t.Fatalf("nil/non-comparable runtime deltas should not classify")
+	}
+	currentModules := []model.RuntimeModuleUsage{{Module: "added", Count: 1}, {Module: "changed", Count: 3}}
+	baselineModules := []model.RuntimeModuleUsage{{Module: "removed", Count: 2}, {Module: "changed", Count: 1}}
+	added, removed, changed := compareRuntimeModuleUsage(currentModules, baselineModules)
+	if len(added) != 1 || len(removed) != 1 || len(changed) != 1 {
+		t.Fatalf("expected added/removed/changed module deltas, got added=%#v removed=%#v changed=%#v", added, removed, changed)
 	}
 }
