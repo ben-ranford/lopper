@@ -1,0 +1,32 @@
+name: Native amd64 act validation
+on:
+  push:
+    branches: [bug/2013-verify-native-amd64]
+permissions: {}
+jobs:
+  verify-local-command:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify native host and install act
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          docker version --format '{{.Server.Arch}}' | grep -Fx amd64
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error --proto '=https' \
+            https://github.com/nektos/act/releases/download/v0.2.99/act_Linux_x86_64.tar.gz -o act.tar.gz
+          echo '244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd  act.tar.gz' | sha256sum --check
+          tar -xzf act.tar.gz act
+          ./act --version
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Run the documented Linux verification command
+        shell: bash
+        run: act pull_request -W .github/workflows/ci.yml --job verify
