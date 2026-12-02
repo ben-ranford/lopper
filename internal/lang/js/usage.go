@@ -16,19 +16,22 @@ func collectNamespaceReferences(tree *sitter.Tree, content []byte) []NamespaceRe
 	refs := make([]NamespaceReference, 0)
 	root := tree.RootNode()
 	walkNode(root, func(node *sitter.Node) {
-		switch node.Type() {
-		case "member_expression":
-			addMemberReference(node, content, &refs)
-		case "subscript_expression":
-			addSubscriptReference(node, content, &refs)
-		case "variable_declarator":
-			addVariableDestructureReference(node, content, &refs)
-		case "assignment_expression":
-			addAssignmentDestructureReference(node, content, &refs)
-		}
+		addNamespaceReferences(node, content, &refs)
 	})
-
 	return refs
+}
+
+func addNamespaceReferences(node *sitter.Node, content []byte, refs *[]NamespaceReference) {
+	switch node.Type() {
+	case "member_expression":
+		addMemberReference(node, content, refs)
+	case "subscript_expression":
+		addSubscriptReference(node, content, refs)
+	case "variable_declarator":
+		addVariableDestructureReference(node, content, refs)
+	case "assignment_expression":
+		addAssignmentDestructureReference(node, content, refs)
+	}
 }
 
 func addMemberReference(node *sitter.Node, content []byte, refs *[]NamespaceReference) {

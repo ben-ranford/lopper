@@ -1,0 +1,191 @@
+package js
+
+import (
+	"maps"
+	"testing"
+)
+
+func TestJSImportUsageResolvesLexicalBindings(t *testing.T) {
+	cases := []struct {
+		name   string
+		file   string
+		source string
+		counts map[string]int
+		unused int
+	}{
+		{
+			name: "named alias",
+			file: "source.js",
+			source: `import { render as paint } from "library";
+paint();
+function shadow(paint) { paint(); }
+function closure() { paint(); }
+{ const paint = fallback; paint(); }
+`,
+			counts: map[string]int{"render": 2},
+		},
+		{
+			name: "member references",
+			file: "source.js",
+			source: `import { settings } from "library";
+if (ready) { settings.active; }
+function closure() { settings["enabled"]; }
+if (ready) { const settings = fallback; settings.ignored; }
+function shadow(settings) { settings.ignored; }
+`,
+			counts: map[string]int{"settings": 2},
+		},
+		{
+			name: "TypeScript parameter and block patterns",
+			file: "source.ts",
+			source: `import { config as settings } from "library";
+function explicit({ value: settings }: {value: Config}) { settings.unrelated; }
+function retained() { return settings.port; }
+if (ready) { const { settings } = fallback; settings.unrelated; }
+`,
+			counts: map[string]int{"config": 1},
+		},
+		{
+			name: "TypeScript shadowed controls",
+			file: "source.ts",
+			source: `import { config as settings } from "library";
+function explicit({ value: settings }: {value: Config}) { settings.unrelated; }
+if (ready) { const { settings } = fallback; settings.unrelated; }
+`,
+			unused: 1,
+		},
+		{
+			name: "TypeScript unshadowed member",
+			file: "source.ts",
+			source: `import { config as settings } from "library";
+function retained() { return settings.port; }
+`,
+			counts: map[string]int{"config": 1},
+		},
+		{
+			name: "function var and block hoisting",
+			file: "source.js",
+			source: `import { draw } from "library";
+function shadow() {
+  draw();
+  if (ready) { var draw = fallback; }
+}
+if (ready) { draw(); const draw = fallback; }
+draw();
+`,
+			counts: map[string]int{"draw": 1},
+		},
+		{
+			name: "parameter initializer sees its owning scope",
+			file: "source.js",
+			source: `import { value } from "library";
+function setup(config = value) {
+  var value = local;
+  return value;
+}
+`,
+			counts: map[string]int{"value": 1},
+		},
+		{
+			name: "TypeScript parameter initializer",
+			file: "source.ts",
+			source: `import { value } from "library";
+function setup(config: string = value) {
+  var value = local;
+  return value;
+}
+`,
+			counts: map[string]int{"value": 1},
+		},
+		{
+			name: "loops, switch and catch",
+			file: "source.js",
+			source: `import { value } from "library";
+for (const { value } of values) { value.notImported; }
+for (let value = first; value; value = next) { value.notImported; }
+function shadowVar() { for (var value of values) { value.local; } value.notImported; }
+switch (value.current) { case "x": let value; value.local; break; }
+try { run(); } catch ({ message: value }) { value.notImported; }
+`,
+			counts: map[string]int{"value": 1},
+		},
+		{
+			name: "computed method name uses the outer scope",
+			file: "source.js",
+			source: `import { value } from "library";
+class Example { [value.label](value) { return value.unrelated; } }
+const Expression = class value { get result() { return value.internal; } };
+class Static { static { var value; value.internal; } }
+const arrow = value => value.unrelated;
+const generator = function* value() { yield value.unrelated; };
+`,
+			counts: map[string]int{"value": 1},
+		},
+		{
+			name: "TypeScript runtime namespaces and class declarations",
+			file: "source.ts",
+			source: `import { value } from "library";
+namespace Local { export const value = {}; value.notImported; }
+{ enum value { local }; value.local; }
+{ abstract class value {}; value.local; }
+function retained() { return value.port; }
+`,
+			counts: map[string]int{"value": 1},
+		},
+		{
+			name: "namespace and default",
+			file: "source.js",
+			source: `import def, * as tools from "library";
+function shadow(tools) { tools.unrelated(); }
+if (ready) { const def = fallback; def(); }
+function retained() { tools.build(); def(); }
+`,
+			counts: map[string]int{"build": 1, "default": 1},
+		},
+	}
+
+	parser := newSourceParser()
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			source := []byte(test.source)
+			tree, err := parser.Parse(t.Context(), test.file, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tree.Close()
+
+			file := analyzeFile(tree, source, test.file)
+			usage := collectDependencyImportUsage(ScanResult{Files: []FileScan{file}}, "library")
+			if !maps.Equal(usage.Counts, test.counts) {
+				t.Errorf("usage counts = %#v, want %#v", usage.Counts, test.counts)
+			}
+			if len(usage.UnusedImports) != test.unused {
+				t.Errorf("unexpected unused imports: %#v", usage.UnusedImports)
+			}
+			for _, entry := range usage.UsedImports {
+				for _, location := range entry.Locations {
+					if location.File != test.file || location.Line != 1 || location.Column < 8 {
+						t.Errorf("unexpected import location: %#v", location)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestJSImportUsageKeepsSameNameRequireBindingIndependent(t *testing.T) {
+	const source = `import * as api from "library";
+function local() {
+ const api = require("local-library");
+ api.fetch();
+}
+`
+	outer := collectDependencyImportUsageFromSource(t, "library", source)
+	if len(outer.UsedImports) != 0 || len(outer.UnusedImports) != 1 {
+		t.Errorf("outer scope usage = %#v, want an unused import", outer)
+	}
+	inner := collectDependencyImportUsageFromSource(t, "local-library", source)
+	if inner.Counts["fetch"] != 1 || len(inner.UnusedImports) != 0 {
+		t.Errorf("local scope usage = %#v, want exactly one fetch reference", inner)
+	}
+}

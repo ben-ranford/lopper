@@ -1,10 +1,6 @@
 package js
 
-import (
-	"testing"
-
-	"github.com/ben-ranford/lopper/internal/report"
-)
+import "testing"
 
 func TestNamedImportStaticDestructureRequiresModuleScope(t *testing.T) {
 	tests := []struct {
@@ -75,17 +71,15 @@ void columns;
 	}
 }
 
-func TestUniqueModuleNamedImportsLeavesDuplicateDeclarationsUnattributed(t *testing.T) {
-	imports := []ImportBinding{
-		{Kind: ImportNamed, LocalName: "layout", Location: report.Location{Line: 1}, moduleScope: true},
-		{Kind: ImportNamed, LocalName: "layout", Location: report.Location{Line: 2}, moduleScope: true},
-		{Kind: ImportNamed, LocalName: "theme", Location: report.Location{Line: 3}, moduleScope: true},
-	}
-	names := uniqueModuleNamedImports(imports)
-	if got := names["layout"]; got.Line != 0 {
-		t.Errorf("selected a duplicate declaration at line %d", got.Line)
-	}
-	if got := names["theme"]; got.Line != 3 {
-		t.Errorf("theme declaration line = %d, want 3", got.Line)
+func TestNamedImportScopeLeavesDuplicateDeclarationsUnattributed(t *testing.T) {
+	const source = `import { layout as shared } from "catalog";
+import { theme as shared } from "theme-kit";
+shared.value;
+`
+	for _, module := range []string{"catalog", "theme-kit"} {
+		usage := collectDependencyImportUsageFromSource(t, module, source)
+		if len(usage.UsedImports) != 0 || len(usage.UnusedImports) != 1 {
+			t.Errorf("%s duplicate declaration should remain unclaimed: %#v", module, usage)
+		}
 	}
 }
