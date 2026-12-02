@@ -786,7 +786,6 @@ async function extractTarArchive(archivePath: string, extractDir: string): Promi
   await tar.x({
     file: archivePath,
     cwd: extractDir,
-    gzip: true,
     preservePaths: false,
     strict: true,
     filter: (entryPath) => {
