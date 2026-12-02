@@ -1,9 +1,11 @@
-package report
+package domain
 
 import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 const (
@@ -18,12 +20,12 @@ const (
 	CoverageGapSwiftPackageCatalogLimit = "swift-package-catalog-truncated"
 )
 
-func StableCoverageGaps(gaps []CoverageGap) []CoverageGap {
+func StableCoverageGaps(gaps []model.CoverageGap) []model.CoverageGap {
 	if len(gaps) == 0 {
 		return nil
 	}
 
-	mergedByIdentity := make(map[string]CoverageGap, len(gaps))
+	mergedByIdentity := make(map[string]model.CoverageGap, len(gaps))
 	for _, gap := range gaps {
 		normalized := normalizeCoverageGap(gap)
 		identity := coverageGapIdentity(normalized)
@@ -35,7 +37,7 @@ func StableCoverageGaps(gaps []CoverageGap) []CoverageGap {
 		mergedByIdentity[identity] = normalized
 	}
 
-	stable := make([]CoverageGap, 0, len(mergedByIdentity))
+	stable := make([]model.CoverageGap, 0, len(mergedByIdentity))
 	for _, gap := range mergedByIdentity {
 		stable = append(stable, gap)
 	}
@@ -45,7 +47,7 @@ func StableCoverageGaps(gaps []CoverageGap) []CoverageGap {
 	return stable
 }
 
-func newCoverageGaps(current, baseline []CoverageGap) []CoverageGap {
+func NewCoverageGaps(current, baseline []model.CoverageGap) []model.CoverageGap {
 	stableCurrent := StableCoverageGaps(current)
 	if len(stableCurrent) == 0 {
 		return nil
@@ -57,7 +59,7 @@ func newCoverageGaps(current, baseline []CoverageGap) []CoverageGap {
 		baselineIdentities[coverageGapIdentity(gap)] = struct{}{}
 	}
 
-	differential := make([]CoverageGap, 0, len(stableCurrent))
+	differential := make([]model.CoverageGap, 0, len(stableCurrent))
 	for _, gap := range stableCurrent {
 		if _, ok := baselineIdentities[coverageGapIdentity(gap)]; ok {
 			continue
@@ -70,8 +72,8 @@ func newCoverageGaps(current, baseline []CoverageGap) []CoverageGap {
 	return differential
 }
 
-func normalizeCoverageGap(gap CoverageGap) CoverageGap {
-	return CoverageGap{
+func normalizeCoverageGap(gap model.CoverageGap) model.CoverageGap {
+	return model.CoverageGap{
 		Code:     strings.TrimSpace(gap.Code),
 		Language: strings.TrimSpace(gap.Language),
 		Path:     normalizeCoverageGapPath(gap.Path),
@@ -83,10 +85,10 @@ func normalizeCoverageGapPath(path string) string {
 	return filepath.ToSlash(path)
 }
 
-func coverageGapIdentity(gap CoverageGap) string {
+func coverageGapIdentity(gap model.CoverageGap) string {
 	return gap.Code + "\x00" + gap.Language + "\x00" + gap.Path
 }
 
-func coverageGapSortKey(gap CoverageGap) string {
+func coverageGapSortKey(gap model.CoverageGap) string {
 	return coverageGapIdentity(gap) + "\x00" + strings.Join(gap.Evidence, "\x00")
 }
