@@ -15,7 +15,7 @@ func TestComputeSummaryOmitsUnspecifiedAdvisorySources(t *testing.T) {
 	summary := ComputeSummary([]model.DependencyReport{{
 		Name: "package", Vulnerabilities: []model.VulnerabilityFinding{{AdvisoryID: "fixture", Severity: "low"}},
 	}})
-	if summary.Vulnerabilities == nil || summary.Vulnerabilities.TotalFindings != 1 || summary.Vulnerabilities.Sources != nil {
+	if summary.Vulnerabilities == nil || summary.Vulnerabilities.TotalFindings != 1 || len(summary.Vulnerabilities.Sources) != 0 {
 		t.Fatalf("expected one finding without unspecified sources, got %#v", summary)
 	}
 }
