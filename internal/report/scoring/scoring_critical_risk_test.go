@@ -1,10 +1,14 @@
-package report
+package scoring
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
+)
 
 func TestCriticalRiskCueConfidence(t *testing.T) {
 	for _, severity := range []string{"critical", " CRITICAL ", "Critical"} {
-		for _, cues := range [][]RiskCue{
+		for _, cues := range [][]model.RiskCue{
 			{{Severity: severity}},
 			{{Severity: "high"}, {Severity: severity}, {Severity: "medium"}, {Severity: "low"}},
 		} {
@@ -26,7 +30,7 @@ func TestRiskCueConfidenceSeverityCompatibility(t *testing.T) {
 	}{
 		{"high", "risk-high", 40}, {"medium", "risk-medium", 65}, {"low", "risk-low", 85}, {"unknown", "no-risk-cues", 100},
 	} {
-		got := riskSeverityConfidenceSignal([]RiskCue{{Severity: tc.severity}}).signal
+		got := riskSeverityConfidenceSignal([]model.RiskCue{{Severity: tc.severity}}).signal
 		if got.Code != tc.code || got.Score != tc.score {
 			t.Errorf("severity %q: got %+v", tc.severity, got)
 		}
