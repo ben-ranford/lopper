@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ben-ranford/lopper/internal/gitexec"
@@ -54,6 +56,12 @@ func MustInstallBytes(t *testing.T, path string, content []byte, perm os.FileMod
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatalf(mkdirErr, path, err)
+	}
+	// A child forked while the temp file is open can retain its writable inode
+	// until exec, even after the parent closes and renames it.
+	if runtime.GOOS == "linux" && perm.Perm()&0o111 != 0 {
+		syscall.ForkLock.RLock()
+		defer syscall.ForkLock.RUnlock()
 	}
 	temp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
 	if err != nil {
