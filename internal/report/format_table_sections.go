@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"text/template"
+
+	reportbaseline "github.com/ben-ranford/lopper/internal/report/baseline"
 )
 
 var tableWarningReplacer = strings.NewReplacer("\r\n", "\\n", "\r", "\\n", "\n", "\\n", "\t", "\\t")
@@ -379,7 +381,7 @@ func topVulnerabilityDeltas(deltas []VulnerabilityDelta, limit int) []Vulnerabil
 		return make([]VulnerabilityDelta, 0)
 	}
 	copied := append([]VulnerabilityDelta(nil), deltas...)
-	sortReachableVulnerabilityDeltas(copied)
+	reportbaseline.SortReachableVulnerabilityDeltas(copied)
 	if len(copied) < limit {
 		return copied
 	}

@@ -39,7 +39,3 @@ func FilterFindingsByConfidence(dependencies []DependencyReport, minConfidence f
 func AnnotateReachabilityConfidence(reportData *Report) {
 	scoring.AnnotateReachabilityConfidence(reportData)
 }
-
-func runtimeUsageCorrelation(usage *RuntimeUsage) RuntimeCorrelation {
-	return scoring.RuntimeUsageCorrelation(usage)
-}
