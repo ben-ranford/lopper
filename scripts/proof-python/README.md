@@ -6,7 +6,7 @@ qualify a runner. The shipping workflows and regressionproof sanitizer are
 unchanged. A later, separately reviewed W change must pin a real O commit.
 
 The accepted candidate is setup-python v7 at
-`5fda3b95a4ea91299a34e894583c3862153e4b97`, ordinary CPython 3.13.16 x64,
+`5fda3b95a4ea91299a34e894583c3862153e4b97`, ordinary CPython 3.15.2 x64,
 `update-environment: false`. Before that action, trusted W must prove the
 completed interpreter cache is present under the canonical official tool cache
 and that `AGENT_TOOLSDIRECTORY` does not select another root. A miss stops before

@@ -16,7 +16,7 @@ func cachedPython(runner, agent string) (string, error) {
 	if agent != "" && agent != runner {
 		return "", errors.New("effective tool cache differs from independent runner cache")
 	}
-	root := filepath.Join(runner, "Python", "3.13.16", "x64")
+	root := filepath.Join(runner, "Python", "3.15.2", "x64")
 	if err := canonicalDirectory(root); err != nil {
 		return "", err
 	}
