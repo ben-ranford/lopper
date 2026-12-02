@@ -13,7 +13,7 @@ import (
 	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
-type BaselineSnapshotMetadata struct {
+type SnapshotMetadata struct {
 	Key                   string        `json:"key"`
 	KeyType               string        `json:"keyType"`
 	Label                 string        `json:"label,omitempty"`
@@ -26,29 +26,29 @@ type BaselineSnapshotMetadata struct {
 	File                  string        `json:"file"`
 }
 
-type BaselineStoreDiagnostic struct {
+type StoreDiagnostic struct {
 	File  string `json:"file"`
 	Error string `json:"error"`
 }
 
-type BaselineCatalog struct {
-	Store       string                     `json:"store"`
-	Snapshots   []BaselineSnapshotMetadata `json:"snapshots"`
-	Diagnostics []BaselineStoreDiagnostic  `json:"diagnostics"`
+type Catalog struct {
+	Store       string             `json:"store"`
+	Snapshots   []SnapshotMetadata `json:"snapshots"`
+	Diagnostics []StoreDiagnostic  `json:"diagnostics"`
 }
 
-func ListBaselineSnapshots(dir string, limit int) (BaselineCatalog, error) {
+func List(dir string, limit int) (Catalog, error) {
 	if limit <= 0 {
-		return BaselineCatalog{}, fmt.Errorf("baseline list limit must be greater than zero")
+		return Catalog{}, fmt.Errorf("baseline list limit must be greater than zero")
 	}
-	catalog := BaselineCatalog{
+	catalog := Catalog{
 		Store:       strings.TrimSpace(dir),
-		Snapshots:   []BaselineSnapshotMetadata{},
-		Diagnostics: []BaselineStoreDiagnostic{},
+		Snapshots:   []SnapshotMetadata{},
+		Diagnostics: []StoreDiagnostic{},
 	}
 	names, err := baselineutil.ListStoreEntries(dir)
 	if err != nil {
-		return BaselineCatalog{}, err
+		return Catalog{}, err
 	}
 	for _, name := range names {
 		if !strings.EqualFold(filepath.Ext(name), ".json") {
@@ -82,54 +82,54 @@ func ListBaselineSnapshots(dir string, limit int) (BaselineCatalog, error) {
 	return catalog, nil
 }
 
-func InspectBaselineSnapshot(dir, key string) (BaselineSnapshotMetadata, error) {
+func Inspect(dir, key string) (SnapshotMetadata, error) {
 	trimmedKey := strings.TrimSpace(key)
-	path := ResolveBaselineSnapshotPath(dir, trimmedKey)
+	path := ResolveSnapshotPath(dir, trimmedKey)
 	name := filepath.Base(path)
 	data, err := baselineutil.ReadStoreEntry(dir, name, baselineutil.MaxSnapshotBytes)
 	if err != nil {
-		return BaselineSnapshotMetadata{}, err
+		return SnapshotMetadata{}, err
 	}
 	metadata, err := decodeBaselineSnapshotMetadata(name, data)
 	if err != nil {
-		return BaselineSnapshotMetadata{}, err
+		return SnapshotMetadata{}, err
 	}
-	if err := ValidateBaselineSnapshotKey(trimmedKey, metadata.Key); err != nil {
-		return BaselineSnapshotMetadata{}, err
+	if err := ValidateSnapshotKey(trimmedKey, metadata.Key); err != nil {
+		return SnapshotMetadata{}, err
 	}
 	return metadata, nil
 }
 
-func decodeBaselineSnapshotMetadata(name string, data []byte) (BaselineSnapshotMetadata, error) {
-	var snapshot BaselineSnapshot
+func decodeBaselineSnapshotMetadata(name string, data []byte) (SnapshotMetadata, error) {
+	var snapshot Snapshot
 	if err := json.Unmarshal(data, &snapshot); err != nil {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("decode baseline snapshot: %w", err)
+		return SnapshotMetadata{}, fmt.Errorf("decode baseline snapshot: %w", err)
 	}
 	if snapshot.BaselineSchemaVersion == "" {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("missing baseline schema version")
+		return SnapshotMetadata{}, fmt.Errorf("missing baseline schema version")
 	}
-	if snapshot.BaselineSchemaVersion != BaselineSnapshotSchemaVersion {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("unsupported baseline schema version: %s", snapshot.BaselineSchemaVersion)
+	if snapshot.BaselineSchemaVersion != SnapshotSchemaVersion {
+		return SnapshotMetadata{}, fmt.Errorf("unsupported baseline schema version: %s", snapshot.BaselineSchemaVersion)
 	}
 	key := strings.TrimSpace(snapshot.Key)
 	if key == "" {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("missing baseline snapshot key")
+		return SnapshotMetadata{}, fmt.Errorf("missing baseline snapshot key")
 	}
 	if name != baselineutil.SnapshotFileName(key) && name != baselineutil.LegacySnapshotFileName(key) {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("snapshot filename does not match embedded key %q", key)
+		return SnapshotMetadata{}, fmt.Errorf("snapshot filename does not match embedded key %q", key)
 	}
 	if snapshot.SavedAt.IsZero() {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("missing baseline creation time")
+		return SnapshotMetadata{}, fmt.Errorf("missing baseline creation time")
 	}
 	if strings.TrimSpace(snapshot.Report.SchemaVersion) == "" {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("missing baseline report schema version")
+		return SnapshotMetadata{}, fmt.Errorf("missing baseline report schema version")
 	}
 	if snapshot.Report.GeneratedAt.IsZero() {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("missing baseline report generation time")
+		return SnapshotMetadata{}, fmt.Errorf("missing baseline report generation time")
 	}
 	repoIdentity := strings.TrimSpace(snapshot.Report.RepoPath)
 	if repoIdentity == "" {
-		return BaselineSnapshotMetadata{}, fmt.Errorf("missing baseline repository identity")
+		return SnapshotMetadata{}, fmt.Errorf("missing baseline repository identity")
 	}
 	reportData := normalizeSnapshotReport(snapshot.Report)
 	summary := reportData.Summary
@@ -137,7 +137,7 @@ func decodeBaselineSnapshotMetadata(name string, data []byte) (BaselineSnapshotM
 		summary = &model.Summary{}
 	}
 	keyType, value := baselineKeyType(key)
-	metadata := BaselineSnapshotMetadata{
+	metadata := SnapshotMetadata{
 		Key:                   key,
 		KeyType:               keyType,
 		CreatedAt:             snapshot.SavedAt.UTC(),
@@ -169,6 +169,6 @@ func baselineKeyType(key string) (string, string) {
 	return "custom", key
 }
 
-func baselineDiagnostic(name string, err error) BaselineStoreDiagnostic {
-	return BaselineStoreDiagnostic{File: name, Error: err.Error()}
+func baselineDiagnostic(name string, err error) StoreDiagnostic {
+	return StoreDiagnostic{File: name, Error: err.Error()}
 }
