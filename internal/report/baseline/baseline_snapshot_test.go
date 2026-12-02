@@ -75,7 +75,7 @@ func TestSaveSnapshotAndLoadWithKey(t *testing.T) {
 	}
 
 	_, err = SaveSnapshot(dir, snapshotKey, model.Report{RepoPath: "."}, now)
-	if err == nil || !strings.Contains(err.Error(), ErrBaselineAlreadyExists.Error()) {
+	if err == nil || !strings.Contains(err.Error(), ErrAlreadyExists.Error()) {
 		t.Fatalf("expected immutable snapshot exists error, got %v", err)
 	}
 }
@@ -95,7 +95,7 @@ func TestSaveSnapshotRemovesPartialFileOnEncodeError(t *testing.T) {
 		t.Fatalf("expected json encoder NaN error, got %v", err)
 	}
 
-	path := BaselineSnapshotPath(dir, snapshotKey)
+	path := SnapshotPath(dir, snapshotKey)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("expected no snapshot file after failed encode, stat err=%v", err)
 	}
@@ -232,7 +232,7 @@ func TestSaveSnapshotValidationErrors(t *testing.T) {
 }
 
 func TestBaselineSnapshotPathSanitizesKey(t *testing.T) {
-	path := BaselineSnapshotPath("/tmp/baselines", " label:release candidate/1 ")
+	path := SnapshotPath("/tmp/baselines", " label:release candidate/1 ")
 	if filepath.Base(path) != baselineutil.SnapshotFileName("label:release candidate/1") {
 		t.Fatalf("expected sanitized snapshot path, got %q", path)
 	}
@@ -312,7 +312,7 @@ func TestSaveSnapshotCanonicalizesReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read snapshot: %v", err)
 	}
-	var snapshot BaselineSnapshot
+	var snapshot Snapshot
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		t.Fatalf("unmarshal snapshot: %v", err)
 	}
@@ -380,7 +380,7 @@ func TestSaveSnapshotRejectsIncompleteUsageCoverage(t *testing.T) {
 			if path != "" {
 				t.Fatalf("SaveSnapshot() path = %q, want empty path on rejected save", path)
 			}
-			if _, _, err := LoadWithKey(BaselineSnapshotPath(dir, "label:partial")); !errors.Is(err, os.ErrNotExist) {
+			if _, _, err := LoadWithKey(SnapshotPath(dir, "label:partial")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("LoadWithKey() after rejected save error = %v, want os.ErrNotExist", err)
 			}
 		})

@@ -7,38 +7,38 @@ import (
 )
 
 type (
-	BaselineSnapshotMetadata = reportbaseline.BaselineSnapshotMetadata
-	BaselineStoreDiagnostic  = reportbaseline.BaselineStoreDiagnostic
-	BaselineCatalog          = reportbaseline.BaselineCatalog
+	BaselineSnapshotMetadata = reportbaseline.SnapshotMetadata
+	BaselineStoreDiagnostic  = reportbaseline.StoreDiagnostic
+	BaselineCatalog          = reportbaseline.Catalog
 )
 
 func ListBaselineSnapshots(dir string, limit int) (BaselineCatalog, error) {
-	return reportbaseline.ListBaselineSnapshots(dir, limit)
+	return reportbaseline.List(dir, limit)
 }
 
 func InspectBaselineSnapshot(dir, key string) (BaselineSnapshotMetadata, error) {
-	return reportbaseline.InspectBaselineSnapshot(dir, key)
+	return reportbaseline.Inspect(dir, key)
 }
 
 var (
-	ErrBaselineMissing                 = reportbaseline.ErrBaselineMissing
-	ErrBaselineAmbiguousIdentityBridge = reportbaseline.ErrBaselineAmbiguousIdentityBridge
+	ErrBaselineMissing                 = reportbaseline.ErrMissing
+	ErrBaselineAmbiguousIdentityBridge = reportbaseline.ErrAmbiguousIdentityBridge
 )
 
 func ApplyBaseline(current, baseline Report) (Report, error) {
-	return reportbaseline.ApplyBaseline(current, baseline)
+	return reportbaseline.Apply(current, baseline)
 }
 
 func ApplyBaselineWithKeys(current, baseline Report, baselineKey, currentKey string) (Report, error) {
-	return reportbaseline.ApplyBaselineWithKeys(current, baseline, baselineKey, currentKey)
+	return reportbaseline.ApplyWithKeys(current, baseline, baselineKey, currentKey)
 }
 
 func ComputeBaselineComparisonChecked(current, baseline Report) (BaselineComparison, error) {
-	return reportbaseline.ComputeBaselineComparisonChecked(current, baseline)
+	return reportbaseline.CompareChecked(current, baseline)
 }
 
 func ComputeBaselineComparison(current, baseline Report) BaselineComparison {
-	return reportbaseline.ComputeBaselineComparison(current, baseline)
+	return reportbaseline.Compare(current, baseline)
 }
 
 type DependencyInstancePair = reportbaseline.DependencyInstancePair
@@ -60,22 +60,22 @@ func DependencyPairingOrderKey(dep DependencyReport) string {
 }
 
 func BaselineRuntimeDeltasForDependencies(dependencies []DependencyReport, comparison *BaselineComparison) []*RuntimeDelta {
-	return reportbaseline.BaselineRuntimeDeltasForDependencies(dependencies, comparison)
+	return reportbaseline.RuntimeDeltasForDependencies(dependencies, comparison)
 }
 
 func WastePercent(summary *Summary) (float64, bool) {
 	return reportbaseline.WastePercent(summary)
 }
 
-const BaselineSnapshotSchemaVersion = reportbaseline.BaselineSnapshotSchemaVersion
+const BaselineSnapshotSchemaVersion = reportbaseline.SnapshotSchemaVersion
 
 var (
-	ErrBaselineAlreadyExists   = reportbaseline.ErrBaselineAlreadyExists
-	ErrBaselineKeyMismatch     = reportbaseline.ErrBaselineKeyMismatch
+	ErrBaselineAlreadyExists   = reportbaseline.ErrAlreadyExists
+	ErrBaselineKeyMismatch     = reportbaseline.ErrKeyMismatch
 	ErrIncompleteUsageCoverage = reportbaseline.ErrIncompleteUsageCoverage
 )
 
-type BaselineSnapshot = reportbaseline.BaselineSnapshot
+type BaselineSnapshot = reportbaseline.Snapshot
 
 func Load(path string) (Report, error) {
 	return reportbaseline.Load(path)
@@ -90,7 +90,7 @@ func LoadSnapshot(dir, key string) (Report, string, string, error) {
 }
 
 func ValidateBaselineSnapshotKey(requestedKey, storedKey string) error {
-	return reportbaseline.ValidateBaselineSnapshotKey(requestedKey, storedKey)
+	return reportbaseline.ValidateSnapshotKey(requestedKey, storedKey)
 }
 
 func SaveSnapshot(dir, key string, rep Report, now time.Time) (string, error) {
@@ -98,9 +98,9 @@ func SaveSnapshot(dir, key string, rep Report, now time.Time) (string, error) {
 }
 
 func BaselineSnapshotPath(dir, key string) string {
-	return reportbaseline.BaselineSnapshotPath(dir, key)
+	return reportbaseline.SnapshotPath(dir, key)
 }
 
 func ResolveBaselineSnapshotPath(dir, key string) string {
-	return reportbaseline.ResolveBaselineSnapshotPath(dir, key)
+	return reportbaseline.ResolveSnapshotPath(dir, key)
 }
