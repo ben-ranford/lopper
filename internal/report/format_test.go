@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 const (
@@ -380,7 +382,7 @@ func TestFormatPRCommentSanitizesAdvisoryMarkdownFields(t *testing.T) {
 					Name:          "example.com/lib",
 					AdvisoryID:    "GHSA-1234\n[click](https://example.com)",
 					Severity:      "high<script>alert(1)</script>",
-					VersionStatus: vulnerabilityVersionUnknown,
+					VersionStatus: domain.VulnerabilityVersionUnknown,
 					FixedVersion:  "1.2.3\t![badge](https://example.com/badge.svg)",
 					Source:        "repo<details>boom</details>\x1f",
 					Priority:      "critical",
