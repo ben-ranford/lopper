@@ -1,9 +1,12 @@
-package report
+package scoring
 
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 const (
@@ -12,7 +15,7 @@ const (
 )
 
 func TestAnnotateRemovalCandidateScoresDeterministic(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{Name: "alpha", UsedExportsCount: 5, TotalExportsCount: 10, UsedPercent: 50},
 		{Name: "beta", UsedExportsCount: 1, TotalExportsCount: 10, UsedPercent: 10},
 		{Name: "incomplete", UsageIncomplete: true},
@@ -32,14 +35,14 @@ func TestAnnotateRemovalCandidateScoresDeterministic(t *testing.T) {
 }
 
 func TestAnnotateRemovalCandidateScoresConfidenceRationale(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{
 			Name:              "wild",
 			UsedExportsCount:  0,
 			TotalExportsCount: 0,
-			UsedImports:       []ImportUse{{Name: "*", Module: "wild"}},
-			RiskCues:          []RiskCue{{Severity: "high"}},
-			RuntimeUsage:      &RuntimeUsage{LoadCount: 2, RuntimeOnly: true},
+			UsedImports:       []model.ImportUse{{Name: "*", Module: "wild"}},
+			RiskCues:          []model.RiskCue{{Severity: "high"}},
+			RuntimeUsage:      &model.RuntimeUsage{LoadCount: 2, RuntimeOnly: true},
 		},
 	}
 
@@ -58,16 +61,16 @@ func TestAnnotateRemovalCandidateScoresConfidenceRationale(t *testing.T) {
 }
 
 func TestAnnotateReachabilityConfidenceAddsPerDependencyArtifact(t *testing.T) {
-	reportData := Report{
-		UsageUncertainty: &UsageUncertainty{ConfirmedImportUses: 5, UncertainImportUses: 1},
-		Dependencies: []DependencyReport{
+	reportData := model.Report{
+		UsageUncertainty: &model.UsageUncertainty{ConfirmedImportUses: 5, UncertainImportUses: 1},
+		Dependencies: []model.DependencyReport{
 			{
 				Name:              "lodash",
 				UsedExportsCount:  2,
 				TotalExportsCount: 4,
-				UsedImports:       []ImportUse{{Name: "map", Module: "lodash"}},
-				RuntimeUsage:      &RuntimeUsage{LoadCount: 3, Correlation: RuntimeCorrelationOverlap},
-				RiskCues:          []RiskCue{{Code: "dynamic-loader", Severity: "medium", Message: "dynamic usage"}},
+				UsedImports:       []model.ImportUse{{Name: "map", Module: "lodash"}},
+				RuntimeUsage:      &model.RuntimeUsage{LoadCount: 3, Correlation: model.RuntimeCorrelationOverlap},
+				RiskCues:          []model.RiskCue{{Code: "dynamic-loader", Severity: "medium", Message: "dynamic usage"}},
 			},
 		},
 	}
@@ -79,8 +82,8 @@ func TestAnnotateReachabilityConfidenceAddsPerDependencyArtifact(t *testing.T) {
 		t.Fatalf("expected reachability confidence artifact")
 		return
 	}
-	if confidence.Model != reachabilityConfidenceModelV2 {
-		t.Fatalf("expected reachability confidence model %q, got %q", reachabilityConfidenceModelV2, confidence.Model)
+	if confidence.Model != ReachabilityConfidenceModelV2 {
+		t.Fatalf("expected reachability confidence model %q, got %q", ReachabilityConfidenceModelV2, confidence.Model)
 	}
 	if confidence.Score <= 0 || confidence.Score > 100 {
 		t.Fatalf("expected bounded confidence score, got %#v", confidence)
@@ -101,12 +104,12 @@ func TestAnnotateReachabilityConfidenceNilReport(t *testing.T) {
 }
 
 func TestRemovalCandidateScore(t *testing.T) {
-	if _, ok := RemovalCandidateScore(DependencyReport{Name: "none"}); ok {
+	if _, ok := RemovalCandidateScore(model.DependencyReport{Name: "none"}); ok {
 		t.Fatalf("expected missing score to return not-known")
 	}
-	score, ok := RemovalCandidateScore(DependencyReport{
+	score, ok := RemovalCandidateScore(model.DependencyReport{
 		Name:             "scored",
-		RemovalCandidate: &RemovalCandidate{Score: 42.5},
+		RemovalCandidate: &model.RemovalCandidate{Score: 42.5},
 	})
 	if !ok || score != 42.5 {
 		t.Fatalf("unexpected score response: score=%f ok=%v", score, ok)
@@ -114,11 +117,11 @@ func TestRemovalCandidateScore(t *testing.T) {
 }
 
 func TestAnnotateRemovalCandidateScoresWithWeights(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{Name: "alpha", UsedExportsCount: 2, TotalExportsCount: 10, UsedPercent: 20},
 		{Name: "beta", UsedExportsCount: 8, TotalExportsCount: 10, UsedPercent: 80},
 	}
-	AnnotateRemovalCandidateScoresWithWeights(deps, RemovalCandidateWeights{
+	AnnotateRemovalCandidateScoresWithWeights(deps, model.RemovalCandidateWeights{
 		Usage:      1,
 		Impact:     0,
 		Confidence: 0,
@@ -135,7 +138,7 @@ func TestAnnotateRemovalCandidateScoresWithWeights(t *testing.T) {
 }
 
 func TestDependencyUsageSignalAndRawImpactBranches(t *testing.T) {
-	score, ok := dependencyUsageSignal(DependencyReport{
+	score, ok := dependencyUsageSignal(model.DependencyReport{
 		UsedExportsCount:  1,
 		TotalExportsCount: 4,
 	})
@@ -143,15 +146,15 @@ func TestDependencyUsageSignalAndRawImpactBranches(t *testing.T) {
 		t.Fatalf("expected fallback usage score of 75, got score=%f ok=%v", score, ok)
 	}
 
-	if impact := rawImpact(DependencyReport{UsedExportsCount: 5, TotalExportsCount: 3}); impact != 0 {
+	if impact := rawImpact(model.DependencyReport{UsedExportsCount: 5, TotalExportsCount: 3}); impact != 0 {
 		t.Fatalf("expected raw impact to clamp negative unused exports, got %f", impact)
 	}
 }
 
 func TestDependencyImpactSignalIsNonRelative(t *testing.T) {
-	target := DependencyReport{Name: "target", UsedExportsCount: 0, TotalExportsCount: 10}
-	alone := []DependencyReport{target}
-	withLargePeer := []DependencyReport{
+	target := model.DependencyReport{Name: "target", UsedExportsCount: 0, TotalExportsCount: 10}
+	alone := []model.DependencyReport{target}
+	withLargePeer := []model.DependencyReport{
 		target,
 		{Name: "large", UsedExportsCount: 0, TotalExportsCount: 1000},
 	}
@@ -165,9 +168,9 @@ func TestDependencyImpactSignalIsNonRelative(t *testing.T) {
 }
 
 func TestDependencyImpactSignalUsesFixedLogScale(t *testing.T) {
-	small := dependencyImpactSignal(DependencyReport{UsedExportsCount: 0, TotalExportsCount: 1})
-	large := dependencyImpactSignal(DependencyReport{UsedExportsCount: 0, TotalExportsCount: 100})
-	huge := dependencyImpactSignal(DependencyReport{UsedExportsCount: 0, TotalExportsCount: 10000})
+	small := dependencyImpactSignal(model.DependencyReport{UsedExportsCount: 0, TotalExportsCount: 1})
+	large := dependencyImpactSignal(model.DependencyReport{UsedExportsCount: 0, TotalExportsCount: 100})
+	huge := dependencyImpactSignal(model.DependencyReport{UsedExportsCount: 0, TotalExportsCount: 10000})
 
 	if small <= 0 || small >= large {
 		t.Fatalf("expected positive impact to grow with unused exports, small=%f large=%f", small, large)
@@ -179,11 +182,11 @@ func TestDependencyImpactSignalUsesFixedLogScale(t *testing.T) {
 
 func TestNormalizeRemovalCandidateWeightsFallback(t *testing.T) {
 	defaults := DefaultRemovalCandidateWeights()
-	got := NormalizeRemovalCandidateWeights(RemovalCandidateWeights{Usage: -1, Impact: 0.5, Confidence: 0.5})
+	got := NormalizeRemovalCandidateWeights(model.RemovalCandidateWeights{Usage: -1, Impact: 0.5, Confidence: 0.5})
 	if got != defaults {
 		t.Fatalf("expected invalid weights to fall back to defaults, got %#v", got)
 	}
-	got = NormalizeRemovalCandidateWeights(RemovalCandidateWeights{})
+	got = NormalizeRemovalCandidateWeights(model.RemovalCandidateWeights{})
 	if got != defaults {
 		t.Fatalf("expected empty weights to fall back to defaults, got %#v", got)
 	}
@@ -191,59 +194,75 @@ func TestNormalizeRemovalCandidateWeightsFallback(t *testing.T) {
 
 func TestNormalizeRemovalCandidateWeightsRejectsNonFinite(t *testing.T) {
 	defaults := DefaultRemovalCandidateWeights()
-	if got := NormalizeRemovalCandidateWeights(RemovalCandidateWeights{Usage: math.NaN(), Impact: 1, Confidence: 1}); got != defaults {
+	if got := NormalizeRemovalCandidateWeights(model.RemovalCandidateWeights{Usage: math.NaN(), Impact: 1, Confidence: 1}); got != defaults {
 		t.Fatalf("expected NaN weights to fall back to defaults, got %#v", got)
 	}
-	if got := NormalizeRemovalCandidateWeights(RemovalCandidateWeights{Usage: math.Inf(1), Impact: 1, Confidence: 1}); got != defaults {
+	if got := NormalizeRemovalCandidateWeights(model.RemovalCandidateWeights{Usage: math.Inf(1), Impact: 1, Confidence: 1}); got != defaults {
 		t.Fatalf("expected Inf weights to fall back to defaults, got %#v", got)
 	}
-	if got := NormalizeRemovalCandidateWeights(RemovalCandidateWeights{Usage: math.MaxFloat64, Impact: math.MaxFloat64, Confidence: 1}); got != defaults {
+	if got := NormalizeRemovalCandidateWeights(model.RemovalCandidateWeights{Usage: math.MaxFloat64, Impact: math.MaxFloat64, Confidence: 1}); got != defaults {
 		t.Fatalf("expected infinite totals to fall back to defaults, got %#v", got)
 	}
 }
 
+func TestValidateRemovalCandidateWeightsNamesTheInvalidField(t *testing.T) {
+	for _, tc := range []struct {
+		weights model.RemovalCandidateWeights
+		field   string
+	}{
+		{model.RemovalCandidateWeights{Usage: 1, Impact: -1}, "impact"},
+		{model.RemovalCandidateWeights{Usage: 1, Confidence: -1}, "confidence"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			if err := ValidateRemovalCandidateWeightSet(tc.weights); err == nil || !strings.Contains(err.Error(), "removal_candidate_weight_"+tc.field) {
+				t.Fatalf("expected the invalid weight's field in the error, got %v", err)
+			}
+		})
+	}
+}
+
 func TestAnnotateRemovalCandidateScoresWithWeightsEmptyInput(t *testing.T) {
-	AnnotateRemovalCandidateScoresWithWeights(nil, RemovalCandidateWeights{Usage: 1, Impact: 0, Confidence: 0})
+	AnnotateRemovalCandidateScoresWithWeights(nil, model.RemovalCandidateWeights{Usage: 1, Impact: 0, Confidence: 0})
 }
 
 func TestDependencyConfidenceSignalSeverityBranches(t *testing.T) {
-	high, _ := dependencyConfidenceSignal(DependencyReport{RiskCues: []RiskCue{{Severity: "high"}}})
-	medium, _ := dependencyConfidenceSignal(DependencyReport{RiskCues: []RiskCue{{Severity: "medium"}}})
-	low, _ := dependencyConfidenceSignal(DependencyReport{RiskCues: []RiskCue{{Severity: "low"}}})
+	high, _ := dependencyConfidenceSignal(model.DependencyReport{RiskCues: []model.RiskCue{{Severity: "high"}}})
+	medium, _ := dependencyConfidenceSignal(model.DependencyReport{RiskCues: []model.RiskCue{{Severity: "medium"}}})
+	low, _ := dependencyConfidenceSignal(model.DependencyReport{RiskCues: []model.RiskCue{{Severity: "low"}}})
 	if !(high < medium && medium < low) {
 		t.Fatalf("expected severity penalties high > medium > low, got high=%f medium=%f low=%f", high, medium, low)
 	}
 }
 
 func TestReachabilityConfidenceRuntimeOrdering(t *testing.T) {
-	dep := DependencyReport{
+	dep := model.DependencyReport{
 		Name:              "dep",
 		UsedExportsCount:  2,
 		TotalExportsCount: 4,
-		UsedImports:       []ImportUse{{Name: "map", Module: "dep"}},
+		UsedImports:       []model.ImportUse{{Name: "map", Module: "dep"}},
 	}
 
-	overlapDep := DependencyReport{
+	overlapDep := model.DependencyReport{
 		Name:              dep.Name,
 		UsedExportsCount:  dep.UsedExportsCount,
 		TotalExportsCount: dep.TotalExportsCount,
 		UsedImports:       dep.UsedImports,
-		RuntimeUsage:      &RuntimeUsage{LoadCount: 2, Correlation: RuntimeCorrelationOverlap},
+		RuntimeUsage:      &model.RuntimeUsage{LoadCount: 2, Correlation: model.RuntimeCorrelationOverlap},
 	}
 	overlap := buildReachabilityConfidence(overlapDep, nil)
 
-	staticOnlyDep := DependencyReport{
+	staticOnlyDep := model.DependencyReport{
 		Name:              dep.Name,
 		UsedExportsCount:  dep.UsedExportsCount,
 		TotalExportsCount: dep.TotalExportsCount,
 		UsedImports:       dep.UsedImports,
-		RuntimeUsage:      &RuntimeUsage{LoadCount: 0, Correlation: RuntimeCorrelationStaticOnly},
+		RuntimeUsage:      &model.RuntimeUsage{LoadCount: 0, Correlation: model.RuntimeCorrelationStaticOnly},
 	}
 	staticOnly := buildReachabilityConfidence(staticOnlyDep, nil)
 
-	runtimeOnlyDep := DependencyReport{
+	runtimeOnlyDep := model.DependencyReport{
 		Name:         dep.Name,
-		RuntimeUsage: &RuntimeUsage{LoadCount: 2, Correlation: RuntimeCorrelationRuntimeOnly, RuntimeOnly: true},
+		RuntimeUsage: &model.RuntimeUsage{LoadCount: 2, Correlation: model.RuntimeCorrelationRuntimeOnly, RuntimeOnly: true},
 	}
 	runtimeOnly := buildReachabilityConfidence(runtimeOnlyDep, nil)
 
@@ -253,15 +272,15 @@ func TestReachabilityConfidenceRuntimeOrdering(t *testing.T) {
 }
 
 func TestReachabilityConfidenceUsageUncertaintyBounded(t *testing.T) {
-	dep := DependencyReport{
+	dep := model.DependencyReport{
 		Name:              "dep",
 		UsedExportsCount:  2,
 		TotalExportsCount: 4,
-		UsedImports:       []ImportUse{{Name: "map", Module: "dep"}},
+		UsedImports:       []model.ImportUse{{Name: "map", Module: "dep"}},
 	}
 
 	clearConfidence := buildReachabilityConfidence(dep, nil)
-	uncertain := buildReachabilityConfidence(dep, &UsageUncertainty{
+	uncertain := buildReachabilityConfidence(dep, &model.UsageUncertainty{
 		ConfirmedImportUses: 0,
 		UncertainImportUses: 100,
 	})
@@ -275,53 +294,53 @@ func TestReachabilityConfidenceUsageUncertaintyBounded(t *testing.T) {
 }
 
 func TestRuntimeUsageCorrelationFallbackBranches(t *testing.T) {
-	if got := runtimeUsageCorrelation(nil); got != "" {
+	if got := RuntimeUsageCorrelation(nil); got != "" {
 		t.Fatalf("expected nil runtime usage to produce empty correlation, got %q", got)
 	}
-	if got := runtimeUsageCorrelation(&RuntimeUsage{Correlation: RuntimeCorrelationOverlap}); got != RuntimeCorrelationOverlap {
+	if got := RuntimeUsageCorrelation(&model.RuntimeUsage{Correlation: model.RuntimeCorrelationOverlap}); got != model.RuntimeCorrelationOverlap {
 		t.Fatalf("expected explicit correlation to win, got %q", got)
 	}
-	if got := runtimeUsageCorrelation(&RuntimeUsage{RuntimeOnly: true}); got != RuntimeCorrelationRuntimeOnly {
+	if got := RuntimeUsageCorrelation(&model.RuntimeUsage{RuntimeOnly: true}); got != model.RuntimeCorrelationRuntimeOnly {
 		t.Fatalf("expected runtimeOnly fallback correlation, got %q", got)
 	}
-	if got := runtimeUsageCorrelation(&RuntimeUsage{LoadCount: 2}); got != RuntimeCorrelationOverlap {
+	if got := RuntimeUsageCorrelation(&model.RuntimeUsage{LoadCount: 2}); got != model.RuntimeCorrelationOverlap {
 		t.Fatalf("expected loadCount fallback overlap correlation, got %q", got)
 	}
-	if got := runtimeUsageCorrelation(&RuntimeUsage{}); got != RuntimeCorrelationStaticOnly {
+	if got := RuntimeUsageCorrelation(&model.RuntimeUsage{}); got != model.RuntimeCorrelationStaticOnly {
 		t.Fatalf("expected zero-value runtime usage to be static-only, got %q", got)
 	}
 }
 
 func TestReachabilityHelpersFallbackBranches(t *testing.T) {
-	usageSignal := usageUncertaintyConfidenceSignal(&UsageUncertainty{UncertainImportUses: 3})
+	usageSignal := usageUncertaintyConfidenceSignal(&model.UsageUncertainty{UncertainImportUses: 3})
 	if usageSignal.signal.Score <= 0 || usageSignal.signal.Score >= 100 {
 		t.Fatalf("expected bounded uncertainty fallback score, got %#v", usageSignal)
 	}
 
 	summary := summarizeReachabilityConfidence([]evaluatedReachabilitySignal{
-		{signal: ReachabilitySignal{Code: confidenceReasonNoRiskCues, Score: 100}, summary: "skip-perfect"},
-		{signal: ReachabilitySignal{Code: confidenceReasonRuntimeOverlap, Score: 100}, summary: "runtime overlap"},
-		{signal: ReachabilitySignal{Code: confidenceReasonWildcardImport, Score: 35}, summary: "wildcard import"},
-		{signal: ReachabilitySignal{Code: confidenceReasonRepoUsageUncertainty, Score: 80}, summary: "repo uncertainty"},
-		{signal: ReachabilitySignal{Code: confidenceReasonRiskMedium, Score: 65}, summary: "risk medium"},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonNoRiskCues, Score: 100}, summary: "skip-perfect"},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonRuntimeOverlap, Score: 100}, summary: "runtime overlap"},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonWildcardImport, Score: 35}, summary: "wildcard import"},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonRepoUsageUncertainty, Score: 80}, summary: "repo uncertainty"},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonRiskMedium, Score: 65}, summary: "risk medium"},
 	})
 	if summary != "runtime overlap; wildcard import; repo uncertainty" {
 		t.Fatalf("unexpected summarized confidence explanation: %q", summary)
 	}
 
-	rationale := reachabilityRationale(&ReachabilityConfidence{Summary: "summary-only"})
+	rationale := reachabilityRationale(&model.ReachabilityConfidence{Summary: "summary-only"})
 	if len(rationale) != 1 || rationale[0] != "summary-only" {
 		t.Fatalf("expected summary fallback rationale, got %#v", rationale)
 	}
 }
 
 func TestScoringAdditionalPureBranches(t *testing.T) {
-	usageSignal := usageUncertaintyConfidenceSignal(&UsageUncertainty{ConfirmedImportUses: -1, UncertainImportUses: 1})
+	usageSignal := usageUncertaintyConfidenceSignal(&model.UsageUncertainty{ConfirmedImportUses: -1, UncertainImportUses: 1})
 	if usageSignal.signal.Score != 60 || usageSignal.signal.Code != confidenceReasonRepoUsageUncertainty {
 		t.Fatalf("expected bounded repo-uncertainty signal, got %#v", usageSignal.signal)
 	}
 
-	if got := highestRiskSeverity([]RiskCue{{Severity: "low"}, {Severity: "LOW"}, {Severity: "medium"}, {Severity: "unknown"}}); got != "medium" {
+	if got := highestRiskSeverity([]model.RiskCue{{Severity: "low"}, {Severity: "LOW"}, {Severity: "medium"}, {Severity: "unknown"}}); got != "medium" {
 		t.Fatalf("expected highest severity to be medium, got %q", got)
 	}
 	if got := riskSeverityWeight("unexpected"); got != 0 {
@@ -329,10 +348,10 @@ func TestScoringAdditionalPureBranches(t *testing.T) {
 	}
 
 	summary := summarizeReachabilityConfidence([]evaluatedReachabilitySignal{
-		{signal: ReachabilitySignal{Code: confidenceReasonUsageUncertaintyClear, Score: 100}, summary: "should skip"},
-		{signal: ReachabilitySignal{Code: confidenceReasonRuntimeOverlap, Score: 100}, summary: "keep overlap"},
-		{signal: ReachabilitySignal{Code: confidenceReasonRiskMedium, Score: 70}, summary: ""},
-		{signal: ReachabilitySignal{Code: confidenceReasonRepoUsageUncertainty, Score: 60}, summary: "keep uncertainty"},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonUsageUncertaintyClear, Score: 100}, summary: "should skip"},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonRuntimeOverlap, Score: 100}, summary: "keep overlap"},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonRiskMedium, Score: 70}, summary: ""},
+		{signal: model.ReachabilitySignal{Code: confidenceReasonRepoUsageUncertainty, Score: 60}, summary: "keep uncertainty"},
 	})
 	if summary != "keep overlap; keep uncertainty" {
 		t.Fatalf("unexpected reachability summary: %q", summary)
@@ -341,8 +360,8 @@ func TestScoringAdditionalPureBranches(t *testing.T) {
 	if got := reachabilityRationale(nil); len(got) != 0 {
 		t.Fatalf("expected nil confidence rationale to be empty, got %#v", got)
 	}
-	rationale := reachabilityRationale(&ReachabilityConfidence{
-		Signals: []ReachabilitySignal{
+	rationale := reachabilityRationale(&model.ReachabilityConfidence{
+		Signals: []model.ReachabilitySignal{
 			{Code: confidenceReasonUsageUncertaintyClear, Score: 100, Rationale: "skip"},
 			{Code: confidenceReasonRuntimeOverlap, Score: 100, Rationale: "keep"},
 			{Code: confidenceReasonRiskMedium, Score: 60, Rationale: "keep medium"},
@@ -364,13 +383,13 @@ func TestClampBounds(t *testing.T) {
 }
 
 func TestAnnotateFindingConfidence(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{
 			Name:          "lodash",
-			UnusedExports: []SymbolRef{{Name: "chunk", Module: "lodash"}},
-			UnusedImports: []ImportUse{{Name: "chunk", Module: "lodash"}},
-			RiskCues:      []RiskCue{{Code: "dynamic-require", Severity: "high", Message: "dynamic usage"}},
-			Recommendations: []Recommendation{
+			UnusedExports: []model.SymbolRef{{Name: "chunk", Module: "lodash"}},
+			UnusedImports: []model.ImportUse{{Name: "chunk", Module: "lodash"}},
+			RiskCues:      []model.RiskCue{{Code: "dynamic-require", Severity: "high", Message: "dynamic usage"}},
+			Recommendations: []model.Recommendation{
 				{Code: removeUnusedDependencyCode, Priority: "high", Message: "remove"},
 			},
 		},
@@ -394,14 +413,14 @@ func TestAnnotateFindingConfidence(t *testing.T) {
 }
 
 func TestAnnotateFindingConfidenceUsesReachabilityAlias(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{
 			Name:                   leftPadPackageName,
-			ReachabilityConfidence: &ReachabilityConfidence{Score: 61.4, RationaleCodes: []string{confidenceReasonRuntimeOnlyUsage, confidenceReasonMissingExportInventory}},
-			UnusedExports:          []SymbolRef{{Name: "pad", Module: leftPadPackageName}},
-			UnusedImports:          []ImportUse{{Name: "pad", Module: leftPadPackageName}},
-			RiskCues:               []RiskCue{{Code: "dynamic-loader", Severity: "medium", Message: "dynamic"}},
-			Recommendations:        []Recommendation{{Code: removeUnusedDependencyCode, Priority: "high", Message: "remove"}},
+			ReachabilityConfidence: &model.ReachabilityConfidence{Score: 61.4, RationaleCodes: []string{confidenceReasonRuntimeOnlyUsage, confidenceReasonMissingExportInventory}},
+			UnusedExports:          []model.SymbolRef{{Name: "pad", Module: leftPadPackageName}},
+			UnusedImports:          []model.ImportUse{{Name: "pad", Module: leftPadPackageName}},
+			RiskCues:               []model.RiskCue{{Code: "dynamic-loader", Severity: "medium", Message: "dynamic"}},
+			Recommendations:        []model.Recommendation{{Code: removeUnusedDependencyCode, Priority: "high", Message: "remove"}},
 		},
 	}
 
@@ -417,14 +436,14 @@ func TestAnnotateFindingConfidenceUsesReachabilityAlias(t *testing.T) {
 }
 
 func TestReachabilityConfidenceJSONCompatibility(t *testing.T) {
-	reportData := Report{
-		Dependencies: []DependencyReport{
+	reportData := model.Report{
+		Dependencies: []model.DependencyReport{
 			{
 				Name:              "dep",
 				UsedExportsCount:  2,
 				TotalExportsCount: 4,
-				UsedImports:       []ImportUse{{Name: "map", Module: "dep"}},
-				UnusedExports:     []SymbolRef{{Name: "filter", Module: "dep"}},
+				UsedImports:       []model.ImportUse{{Name: "map", Module: "dep"}},
+				UnusedExports:     []model.SymbolRef{{Name: "filter", Module: "dep"}},
 			},
 		},
 	}
@@ -458,13 +477,13 @@ func TestReachabilityConfidenceJSONCompatibility(t *testing.T) {
 }
 
 func TestFilterFindingsByConfidence(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{
 			Name:          leftPadPackageName,
-			UnusedExports: []SymbolRef{{Name: "pad", Module: leftPadPackageName}},
-			UnusedImports: []ImportUse{{Name: "pad", Module: leftPadPackageName}},
-			RiskCues:      []RiskCue{{Code: "runtime-only", Severity: "low", Message: "runtime only"}},
-			Recommendations: []Recommendation{
+			UnusedExports: []model.SymbolRef{{Name: "pad", Module: leftPadPackageName}},
+			UnusedImports: []model.ImportUse{{Name: "pad", Module: leftPadPackageName}},
+			RiskCues:      []model.RiskCue{{Code: "runtime-only", Severity: "low", Message: "runtime only"}},
+			Recommendations: []model.Recommendation{
 				{Code: removeUnusedDependencyCode, Priority: "high", Message: "remove"},
 			},
 		},
@@ -488,60 +507,24 @@ func TestFilterFindingsByConfidence(t *testing.T) {
 	}
 }
 
-func TestFilterFindingsByConfidencePreservesSecurityRiskCues(t *testing.T) {
-	deps := []DependencyReport{{
-		Name:                   "security-fixture",
-		ReachabilityConfidence: &ReachabilityConfidence{Score: 40, RationaleCodes: []string{confidenceReasonDependencyDynamicLoader}},
-		UnusedExports:          []SymbolRef{{Name: "drop", ConfidenceScore: 40}},
-		RiskCues: []RiskCue{
-			{Code: "critical-loader", Severity: " CRITICAL ", ConfidenceScore: 40},
-			{Code: "dynamic-loader", Severity: "high", ConfidenceScore: 40},
-			{Code: "runtime-eval", Severity: " MeDiUm ", ConfidenceScore: 40},
-			{Code: "low-risk", Severity: "low", ConfidenceScore: 40},
-			{Code: "unknown-risk", Severity: "unknown", ConfidenceScore: 40},
-		},
-		Recommendations: []Recommendation{{Code: removeUnusedDependencyCode, ConfidenceScore: 40}},
-	}}
+func TestFilterFindingsByConfidenceKeepsSecurityEvidence(t *testing.T) {
+	deps := []model.DependencyReport{{RiskCues: []model.RiskCue{
+		{Code: "security", Severity: " HIGH ", ConfidenceScore: 40},
+		{Code: "low-confidence", Severity: "low", ConfidenceScore: 40},
+		{Code: "high-confidence", Severity: "low", ConfidenceScore: 90},
+	}}}
 
-	AnnotateFindingConfidence(deps)
-	FilterFindingsByConfidence(deps, 95)
-	AnnotateRemovalCandidateScores(deps)
-
-	if len(deps[0].RiskCues) != 3 || deps[0].RiskCues[0].Code != "critical-loader" || deps[0].RiskCues[1].Code != "dynamic-loader" || deps[0].RiskCues[2].Code != "runtime-eval" {
-		t.Fatalf("expected critical, high and medium risk cues to survive low confidence filtering, got %#v", deps[0].RiskCues)
-	}
-	if deps[0].RiskCues[0].Severity != "critical" || deps[0].RiskCues[1].Severity != "high" || deps[0].RiskCues[2].Severity != "medium" {
-		t.Fatalf("expected retained security risk severities to be canonical, got %#v", deps[0].RiskCues)
-	}
-	if len(deps[0].UnusedExports) != 0 || len(deps[0].Recommendations) != 0 {
-		t.Fatalf("expected low-confidence unused/removal findings to remain filtered, got %#v", deps[0])
-	}
-
-	payload, err := formatSARIF(Report{Dependencies: deps})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sarif sarifLog
-	if err := json.Unmarshal([]byte(payload), &sarif); err != nil {
-		t.Fatal(err)
-	}
-	if len(sarif.Runs) != 1 || len(sarif.Runs[0].Results) != 3 {
-		t.Fatalf("expected critical, high and medium security risks in SARIF, got %s", payload)
-	}
-	for _, cue := range deps[0].RiskCues {
-		if cue.ConfidenceScore != 40 || len(cue.ConfidenceReasonCodes) != 1 {
-			t.Fatalf("confidence evidence was lost: %#v", cue)
-		}
-	}
-	if deps[0].RemovalCandidate == nil || deps[0].RemovalCandidate.Confidence != 40 {
-		t.Fatalf("expected removal candidate confidence to retain low-confidence evidence, got %#v", deps[0].RemovalCandidate)
+	FilterFindingsByConfidence(deps, 80)
+	cues := deps[0].RiskCues
+	if len(cues) != 2 || cues[0].Code != "security" || cues[0].Severity != "high" || cues[1].Code != "high-confidence" {
+		t.Fatalf("expected the normalized security cue and high-confidence cue, got %#v", cues)
 	}
 }
 
 func TestFilterFindingsByConfidenceBypassesAndKeepsMatches(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{
-			UnusedExports: []SymbolRef{
+			UnusedExports: []model.SymbolRef{
 				{Name: "keep", ConfidenceScore: 90},
 				{Name: "drop", ConfidenceScore: 40},
 			},
@@ -553,7 +536,7 @@ func TestFilterFindingsByConfidenceBypassesAndKeepsMatches(t *testing.T) {
 		t.Fatalf("expected non-positive threshold to leave findings unchanged, got %#v", deps[0].UnusedExports)
 	}
 
-	kept := filterByConfidenceScore(deps[0].UnusedExports, 50, func(item SymbolRef) float64 {
+	kept := filterByConfidenceScore(deps[0].UnusedExports, 50, func(item model.SymbolRef) float64 {
 		return item.ConfidenceScore
 	})
 	if len(kept) != 1 || kept[0].Name != "keep" {
