@@ -2,6 +2,13 @@
 
 Unreleased feature-flag migration guidance is maintained in the [v2 stable alias migration](docs/feature-flags.md#v2-stable-alias-migration) documentation so generated release entries remain chronological.
 
+## [1.8.13](https://github.com/ben-ranford/lopper/compare/v1.8.12...v1.8.13) (2026-12-02)
+
+
+### Code Refactoring
+
+* **quality:** clear Sonar findings blocking stable publication ([#1999](https://github.com/ben-ranford/lopper/issues/1999)) ([dc0f849](https://github.com/ben-ranford/lopper/commit/dc0f849262d65dfdb2023f3f011d49753399f135))
+
 ## [1.8.12](https://github.com/ben-ranford/lopper/compare/v1.8.11...v1.8.12) (2026-12-02)
 
 

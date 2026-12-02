@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.13 (2026-12-02)
+
+- No user-visible VS Code extension changes.
+
 ## 1.8.12 (2026-12-02)
 
 - Updated VS Code behavior: centralize workspace path handling
