@@ -695,6 +695,8 @@ func resolveThresholds(repoPath string, args analysisToolArguments) (thresholds.
 		LicenseIncludeRegistryProvenance:  args.LicenseProvenanceRegistry,
 		ReachableVulnerabilityPriority:    args.ReachableVulnerabilityPriority,
 	}
+	// Capture argument presence before validation normalizes the deny list.
+	updates := overrides.PolicyTrace("mcp")
 	if err := overrides.Validate(); err != nil {
 		return thresholds.LoadResult{}, thresholds.Values{}, nil, nil, err
 	}
@@ -702,90 +704,11 @@ func resolveThresholds(repoPath string, args analysisToolArguments) (thresholds.
 	if err := resolved.Validate(); err != nil {
 		return thresholds.LoadResult{}, thresholds.Values{}, nil, nil, err
 	}
-	policySources := append([]string{}, loadResult.PolicySources...)
-	policyTrace := append([]report.PolicyMergeTrace{}, loadResult.PolicyTrace...)
-	if hasMCPPolicyOverrides(args) {
-		policySources = prependPolicySource("mcp", policySources)
-		policyTrace = mergeMCPPolicyTrace(policyTrace, args)
-	}
-	return loadResult, resolved, policySources, policyTrace, nil
-}
-
-func hasMCPPolicyOverrides(args analysisToolArguments) bool {
-	return args.LowConfidenceWarningPercent != nil ||
-		args.MinUsagePercentForRecommendations != nil ||
-		args.MaxUncertainImportCount != nil ||
-		args.ScoreWeightUsage != nil ||
-		args.ScoreWeightImpact != nil ||
-		args.ScoreWeightConfidence != nil ||
-		len(args.LicenseDeny) > 0 ||
-		args.LicenseFailOnDeny != nil ||
-		args.LicenseProvenanceRegistry != nil ||
-		args.ReachableVulnerabilityPriority != nil ||
-		strings.TrimSpace(args.AdvisorySourcePath) != ""
-}
-
-func prependPolicySource(source string, sources []string) []string {
-	return thresholds.PrependPolicySource(source, sources)
-}
-
-func mergeMCPPolicyTrace(trace []report.PolicyMergeTrace, args analysisToolArguments) []report.PolicyMergeTrace {
-	updates := mcpPolicyTrace(args)
-	if len(updates) == 0 {
-		return append([]report.PolicyMergeTrace{}, trace...)
-	}
-	out := append([]report.PolicyMergeTrace{}, trace...)
-	index := make(map[string]int, len(out))
-	for i, item := range out {
-		index[item.Field] = i
-	}
-	for _, item := range updates {
-		if existing, ok := index[item.Field]; ok {
-			out[existing].Source = item.Source
-			continue
-		}
-		index[item.Field] = len(out)
-		out = append(out, item)
-	}
-	return out
-}
-
-func mcpPolicyTrace(args analysisToolArguments) []report.PolicyMergeTrace {
-	trace := make([]report.PolicyMergeTrace, 0, 9)
-	if args.LowConfidenceWarningPercent != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.low_confidence_warning_percent", Source: "mcp"})
-	}
-	if args.MinUsagePercentForRecommendations != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.min_usage_percent_for_recommendations", Source: "mcp"})
-	}
-	if args.MaxUncertainImportCount != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.max_uncertain_import_count", Source: "mcp"})
-	}
-	if args.ReachableVulnerabilityPriority != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.reachable_vulnerability_priority", Source: "mcp"})
-	}
-	if args.ScoreWeightUsage != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "removal_candidate_weights.usage", Source: "mcp"})
-	}
-	if args.ScoreWeightImpact != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "removal_candidate_weights.impact", Source: "mcp"})
-	}
-	if args.ScoreWeightConfidence != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "removal_candidate_weights.confidence", Source: "mcp"})
-	}
-	if len(args.LicenseDeny) > 0 {
-		trace = append(trace, report.PolicyMergeTrace{Field: "license.deny", Source: "mcp"})
-	}
-	if args.LicenseFailOnDeny != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "license.fail_on_deny", Source: "mcp"})
-	}
-	if args.LicenseProvenanceRegistry != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "license.include_registry_provenance", Source: "mcp"})
-	}
 	if strings.TrimSpace(args.AdvisorySourcePath) != "" {
-		trace = append(trace, report.PolicyMergeTrace{Field: "advisories.source", Source: "mcp"})
+		updates = append(updates, report.PolicyMergeTrace{Field: "advisories.source", Source: "mcp"})
 	}
-	return trace
+	policySources, policyTrace := loadResult.PolicyProvenance("mcp", updates)
+	return loadResult, resolved, policySources, policyTrace, nil
 }
 
 func resolveAdvisorySource(loadResult thresholds.LoadResult, args analysisToolArguments) (string, string) {

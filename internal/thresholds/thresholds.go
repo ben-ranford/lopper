@@ -123,6 +123,10 @@ func (o *Overrides) HasLicenseDenyListOverride() bool {
 	return o.licenseDenyListSet
 }
 
+func (o *Overrides) suppliesLicenseDenyList() bool {
+	return o.HasLicenseDenyListOverride() || len(o.LicenseDenyList) > 0
+}
+
 func RemovalCandidateWeights(v Values) report.RemovalCandidateWeights {
 	return report.RemovalCandidateWeights{
 		Usage:      v.RemovalCandidateWeightUsage,
@@ -190,7 +194,7 @@ func (o *Overrides) Apply(base Values) Values {
 	if o.LockfileDriftPolicy != nil {
 		resolved.LockfileDriftPolicy = *o.LockfileDriftPolicy
 	}
-	if o.licenseDenyListSet || len(o.LicenseDenyList) > 0 {
+	if o.suppliesLicenseDenyList() {
 		resolved.LicenseDenyList = append(make([]string, 0, len(o.LicenseDenyList)), o.LicenseDenyList...)
 	}
 	if o.LicenseFailOnDeny != nil {

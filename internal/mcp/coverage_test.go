@@ -207,6 +207,20 @@ func TestRunAnalysisToolErrorBranches(t *testing.T) {
 	}
 }
 
+func TestRunAnalysisRejectsMalformedPolicyAdvisorySource(t *testing.T) {
+	repo := t.TempDir()
+	source := filepath.Join(repo, "advisories.yml")
+	if err := os.WriteFile(source, []byte("advisories: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(Options{Analyzer: &fakeAnalyser{report: sampleReport(repo)}})
+	args := mustJSON(t, analysisToolArguments{RepoPath: repo, AdvisorySourcePath: source, EnableFeatures: []string{report.ReachabilityVulnerabilityPrioritizationPreviewFeature}})
+	result := server.runAnalysisTool(context.Background(), args, analysisToolKindTop)
+	if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, "parse advisory source") {
+		t.Fatalf("expected an advisory load error before publishing effective policy: %+v", result)
+	}
+}
+
 func TestRunAnalysisToolAppliesLocalAdvisories(t *testing.T) {
 	repo := t.TempDir()
 	advisoryPath := filepath.Join(repo, "advisories.yml")
@@ -422,7 +436,6 @@ func TestThresholdAndPolicyHelpers(t *testing.T) {
 	assertResolveThresholdsErrors(t, repo)
 	assertResolvedThresholdPolicyValues(t, repo)
 	assertAdvisorySourceResolution(t, repo)
-	assertMCPPolicyTraceHelpers(t)
 }
 
 func TestResolveAnalysisRequestAdvisoryTrustBoundaries(t *testing.T) {
@@ -666,19 +679,6 @@ func assertAdvisorySourceResolution(t *testing.T, repo string) {
 	}
 }
 
-func assertMCPPolicyTraceHelpers(t *testing.T) {
-	t.Helper()
-	if got := prependPolicySource("mcp", []string{"mcp", "defaults"}); !slicesEqual(got, []string{"mcp", "defaults"}) {
-		t.Fatalf("unexpected deduped sources: %#v", got)
-	}
-	if got := mergeMCPPolicyTrace([]report.PolicyMergeTrace{{Field: "existing", Source: "defaults"}}, analysisToolArguments{}); len(got) != 1 || got[0].Source != "defaults" {
-		t.Fatalf("unexpected no-op trace merge: %#v", got)
-	}
-	if got := mergeMCPPolicyTrace(nil, analysisToolArguments{LowConfidenceWarningPercent: intPtr(35)}); len(got) != 1 || got[0].Source != "mcp" {
-		t.Fatalf("unexpected appended trace merge: %#v", got)
-	}
-}
-
 func writeAdvisoryFixture(t *testing.T, dir, name string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -816,4 +816,24 @@ func withCurrentVersion(t *testing.T, info version.Info) {
 	t.Cleanup(func() {
 		currentVersion = previous
 	})
+}
+
+func TestMCPDenyListProvenanceBeforeNormalization(t *testing.T) {
+	repo := t.TempDir()
+	config := filepath.Join(repo, ".lopper.yml")
+	if err := os.WriteFile(config, []byte("thresholds:\n  license_deny: [MIT]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input  []string
+		source string
+	}{{nil, config}, {[]string{}, config}, {[]string{" "}, "mcp"}} {
+		_, values, _, trace, err := resolveThresholds(repo, analysisToolArguments{LicenseDeny: tc.input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(values.LicenseDenyList) != 1 || values.LicenseDenyList[0] != "MIT" || policyTraceSource(trace, "license.deny") != tc.source {
+			t.Errorf("input %#v: deny = %v, trace = %v", tc.input, values.LicenseDenyList, trace)
+		}
+	}
 }
