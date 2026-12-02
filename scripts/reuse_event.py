@@ -457,7 +457,7 @@ def fork_ci_reference(run, repository, repository_id):
         raise EventError("CI producer has no unique pull request association")
     reference = references[0]
     ref = reference.get("ref")
-    match = re.fullmatch(r"refs/pull/([1-9][0-9]{0,15})/merge", ref) if isinstance(ref, str) else None
+    match = re.fullmatch(r"refs/pull/([1-9]\d{0,15})/merge", ref, flags=re.ASCII) if isinstance(ref, str) else None
     if not match:
         raise EventError("CI reusable workflow is not bound to a pull request merge ref")
     merge = policy.immutable_sha(reference.get("sha"))

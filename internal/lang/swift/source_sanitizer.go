@@ -197,8 +197,10 @@ func swiftBareRegexEnd(content []byte, start int) int {
 	if first >= len(content) || swiftHorizontalSpace(content[first]) || !swiftBareRegexPosition(content, start) {
 		return start
 	}
-	groups, classes := 0, 0
-	for pos := first; pos < len(content); pos++ {
+
+	depth := swiftRegexBracketDepth{}
+	pos := first
+	for ; pos < len(content) && content[pos] != '/'; pos++ {
 		switch content[pos] {
 		case '\n', '\r':
 			return start
@@ -207,31 +209,45 @@ func swiftBareRegexEnd(content []byte, start int) int {
 				return start
 			}
 			pos++
-		case '[':
-			classes++
-		case ']':
-			if classes > 0 {
-				classes--
-			}
-		case '(':
-			if classes == 0 {
-				groups++
-			}
-		case ')':
-			if classes == 0 {
-				if groups == 0 {
-					return start
-				}
-				groups--
-			}
-		case '/':
-			if pos == first || groups != 0 || classes != 0 || swiftHorizontalSpace(content[pos-1]) {
+		default:
+			if !depth.consumeBracket(content[pos]) {
 				return start
 			}
-			return pos + 1
 		}
 	}
+	if pos < len(content) && pos > first && depth.groups == 0 && depth.classes == 0 && !swiftHorizontalSpace(content[pos-1]) {
+		return pos + 1
+	}
 	return start
+}
+
+type swiftRegexBracketDepth struct {
+	groups  int
+	classes int
+}
+
+// Parentheses inside character classes do not affect group depth.
+func (d *swiftRegexBracketDepth) consumeBracket(ch byte) bool {
+	switch ch {
+	case '[':
+		d.classes++
+	case ']':
+		if d.classes > 0 {
+			d.classes--
+		}
+	case '(':
+		if d.classes == 0 {
+			d.groups++
+		}
+	case ')':
+		if d.classes == 0 {
+			if d.groups == 0 {
+				return false
+			}
+			d.groups--
+		}
+	}
+	return true
 }
 
 // Swift's extended regex delimiters use matching runs of pound signs, even across lines.
