@@ -2,8 +2,6 @@ package report
 
 import "github.com/ben-ranford/lopper/internal/report/scoring"
 
-const reachabilityConfidenceModelV2 = scoring.ReachabilityConfidenceModelV2
-
 func AnnotateRemovalCandidateScores(dependencies []DependencyReport) {
 	scoring.AnnotateRemovalCandidateScores(dependencies)
 }
