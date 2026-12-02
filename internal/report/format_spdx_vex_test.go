@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 func TestFormatSPDXJSONIncludesIdentityAndLicense(t *testing.T) {
@@ -425,7 +427,7 @@ func TestFormatCycloneDXVEXJSONTreatsUnevaluableMatchesAsInTriage(t *testing.T) 
 				Priority:      "critical",
 				PriorityScore: 95,
 				Reachable:     true,
-				VersionStatus: vulnerabilityVersionUnknown,
+				VersionStatus: domain.VulnerabilityVersionUnknown,
 			}},
 		}},
 	})
@@ -467,7 +469,7 @@ func TestFormatCycloneDXVEXJSONTreatsUnevaluableMatchesAsInTriage(t *testing.T) 
 	if got.Analysis.Detail != "reachable=true; version_status=unevaluable" {
 		t.Fatalf("unexpected unevaluable VEX detail: %#v", got)
 	}
-	requireCycloneDXProperty(t, got.Properties, "lopper:vulnerability:version-status", vulnerabilityVersionUnknown)
+	requireCycloneDXProperty(t, got.Properties, "lopper:vulnerability:version-status", domain.VulnerabilityVersionUnknown)
 }
 
 func TestFormatCycloneDXVEXJSONValidatesAgainstPinnedSchema(t *testing.T) {
