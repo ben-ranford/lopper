@@ -18,7 +18,6 @@ import (
 )
 
 func TestSwiftCarthageOversizedDiscoveryIsInconclusiveAcrossCreationOrders(t *testing.T) {
-	ctx := context.Background()
 	paths := []string{carthageManifestName, "zz-application.swift"}
 	for index := range maxRootCarthageSourceTraversalEntries + 3 {
 		paths = append(paths, fmt.Sprintf("file-%04d.txt", index))
@@ -26,32 +25,39 @@ func TestSwiftCarthageOversizedDiscoveryIsInconclusiveAcrossCreationOrders(t *te
 	for _, reverse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reverse=%v", reverse), func(t *testing.T) {
 			repo := t.TempDir()
+			ordered := slices.Clone(paths)
 			if reverse {
-				slices.Reverse(paths)
+				slices.Reverse(ordered)
 			}
-			for _, name := range paths {
+			for _, name := range ordered {
 				testutil.MustWriteFile(t, filepath.Join(repo, name), "fixture\n")
 			}
-			adapter := NewAdapter()
-			detection, err := adapter.DetectWithConfidence(ctx, repo)
-			if err != nil || detection.Matched || detection.Confidence != 0 || len(detection.Roots) != 0 || !detection.Incomplete {
-				t.Fatalf("detection = %#v, %v, want incomplete without an inferred Carthage match", detection, err)
-			}
-			registry := language.NewRegistry()
-			if err := registry.Register(adapter); err != nil {
-				t.Fatal(err)
-			}
-			for _, mode := range []string{language.Auto, language.All} {
-				_, err := registry.Resolve(ctx, repo, mode)
-				if !errors.Is(err, language.ErrNoMatch) || !strings.Contains(err.Error(), "incomplete source discovery: swift") {
-					t.Fatalf("%s selection = %v, want incomplete no-match evidence", mode, err)
-				}
-			}
-			candidates, err := registry.Resolve(ctx, repo, adapter.ID())
-			if err != nil || len(candidates) != 1 || !candidates[0].Detection.Incomplete {
-				t.Fatalf("explicit Swift selection = %#v, %v", candidates, err)
-			}
+			assertIncompleteCarthageSelection(t, repo)
 		})
+	}
+}
+
+func assertIncompleteCarthageSelection(t *testing.T, repo string) {
+	t.Helper()
+	ctx := context.Background()
+	adapter := NewAdapter()
+	detection, err := adapter.DetectWithConfidence(ctx, repo)
+	if err != nil || detection.Matched || detection.Confidence != 0 || len(detection.Roots) != 0 || !detection.Incomplete {
+		t.Fatalf("detection = %#v, %v, want incomplete without an inferred Carthage match", detection, err)
+	}
+	registry := language.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{language.Auto, language.All} {
+		_, err := registry.Resolve(ctx, repo, mode)
+		if !errors.Is(err, language.ErrNoMatch) || !strings.Contains(err.Error(), "incomplete source discovery: swift") {
+			t.Fatalf("%s selection = %v, want incomplete no-match evidence", mode, err)
+		}
+	}
+	candidates, err := registry.Resolve(ctx, repo, adapter.ID())
+	if err != nil || len(candidates) != 1 || !candidates[0].Detection.Incomplete {
+		t.Fatalf("explicit Swift selection = %#v, %v", candidates, err)
 	}
 }
 

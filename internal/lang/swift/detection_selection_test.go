@@ -43,14 +43,23 @@ func TestSwiftCarthageSelectionDoesNotUseIncompleteDirectoryPrefix(t *testing.T)
 				if reverse {
 					slices.Reverse(ordered)
 				}
-				directory := &swiftOrderedReadDirFile{swiftInfoReadDirFile: swiftInfoReadDirFile{info: directoryInfo}, remaining: ordered}
-				root := &swiftEMFILEProbeRoot{info: directoryInfo, directory: directory}
-				found, seen, err := probeSwiftSourceWithinTrustedRoot(context.Background(), root, ".", test.budget)
-				if (test.found && err != nil) || found != test.found || seen != min(test.budget, len(entries)) || !directory.closed {
-					t.Errorf("reverse=%v: found=%v, entries=%d, closed=%v, error=%v", reverse, found, seen, directory.closed, err)
-				}
+				assertCarthagePrefixProbe(t, directoryInfo, ordered, test.budget, test.found)
 			}
 		})
+	}
+}
+
+func assertCarthagePrefixProbe(t *testing.T, info fs.FileInfo, entries []fs.DirEntry, budget int, wantFound bool) {
+	t.Helper()
+	directory := &swiftOrderedReadDirFile{swiftInfoReadDirFile: swiftInfoReadDirFile{info: info}, remaining: entries}
+	root := &swiftEMFILEProbeRoot{info: info, directory: directory}
+	found, seen, err := probeSwiftSourceWithinTrustedRoot(context.Background(), root, ".", budget)
+	validError := err == nil
+	if !wantFound {
+		validError = swiftProbeIncomplete(err)
+	}
+	if !validError || found != wantFound || seen != min(budget, len(entries)) || !directory.closed {
+		t.Errorf("entries %v: found=%v, seen=%d, closed=%v, error=%v", entries, found, seen, directory.closed, err)
 	}
 }
 
