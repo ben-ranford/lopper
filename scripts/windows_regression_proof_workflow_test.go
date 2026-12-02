@@ -181,7 +181,7 @@ func assertTrustedWindowsProviderJob(t *testing.T, workflow workflowConfig, job 
 		t.Fatal("trusted bootstrap Go must be fixed independently of candidate go.mod")
 	}
 	trustedCheckout := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Checkout trusted Python provider O")
-	if trustedCheckout.With["ref"] != "02bcee54bb45a1b7a37bd85c7682191a32b6e6d2" || trustedCheckout.With["persist-credentials"] != "false" {
+	if trustedCheckout.With["ref"] != "4f72fdfa761b3818554c19d4ca258417dd3fd5b5" || trustedCheckout.With["persist-credentials"] != "false" {
 		t.Fatal("provider checkout must bind the reviewed trusted O commit without persisted credentials")
 	}
 	setupPython := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Setup trusted cached Python")

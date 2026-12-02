@@ -1285,7 +1285,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
-          ref: 02bcee54bb45a1b7a37bd85c7682191a32b6e6d2
+          ref: 4f72fdfa761b3818554c19d4ca258417dd3fd5b5
           path: .trusted-provider-o
           persist-credentials: false
 
@@ -1310,8 +1310,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $trusted = Join-Path $env:GITHUB_WORKSPACE '.trusted-provider-o'
-          $expectedCommit = '02bcee54bb45a1b7a37bd85c7682191a32b6e6d2'
-          $expectedTree = '55a9734e818d25a246127075edd59ded409cd9e2'
+          $expectedCommit = '4f72fdfa761b3818554c19d4ca258417dd3fd5b5'
+          $expectedTree = 'd74a3ca86981a65497dc6fd3fe9dd659f169b995'
           $bootstrap = Join-Path $trusted 'scripts/proof-python/provision.ps1'
           $verify = Join-Path $trusted 'scripts/proof-python/verify.ps1'
           $bootstrapSha256 = 'b74f65b784b648ddcd6dfa23836d77b6231a3c6272b0b972577d4d878b895391'
@@ -1412,8 +1412,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $trusted = Join-Path $env:GITHUB_WORKSPACE '.trusted-provider-o'
-          $expectedCommit = '02bcee54bb45a1b7a37bd85c7682191a32b6e6d2'
-          $expectedTree = '55a9734e818d25a246127075edd59ded409cd9e2'
+          $expectedCommit = '4f72fdfa761b3818554c19d4ca258417dd3fd5b5'
+          $expectedTree = 'd74a3ca86981a65497dc6fd3fe9dd659f169b995'
           $expectedBootstrap = Join-Path $trusted 'scripts/proof-python/provision.ps1'
           $expectedVerify = Join-Path $trusted 'scripts/proof-python/verify.ps1'
           function Assert-TrustedProviderSource {
@@ -1503,8 +1503,8 @@ jobs:
           $releaseToken = Join-Path $env:TEMP 'lopper-release-lookup-token'
           [System.IO.File]::WriteAllText($releaseToken, $env:LOPPER_GITHUB_TOKEN)
           $trusted = Join-Path $env:GITHUB_WORKSPACE '.trusted-provider-o'
-          $expectedCommit = '02bcee54bb45a1b7a37bd85c7682191a32b6e6d2'
-          $expectedTree = '55a9734e818d25a246127075edd59ded409cd9e2'
+          $expectedCommit = '4f72fdfa761b3818554c19d4ca258417dd3fd5b5'
+          $expectedTree = 'd74a3ca86981a65497dc6fd3fe9dd659f169b995'
           $bootstrap = Join-Path $trusted 'scripts/proof-python/provision.ps1'
           $verify = Join-Path $trusted 'scripts/proof-python/verify.ps1'
           function Assert-TrustedProviderInvocation {
@@ -1584,8 +1584,8 @@ jobs:
           $proofArgs = @('run', './tools/regressionproof', '--repo', '.', '--body-file', $env:PR_ACTION_BODY_FILE, '--title', $env:PR_TITLE, '--base-sha', $env:PR_BASE_SHA, '--regression-exempt-label', $env:PR_REGRESSION_EXEMPT_LABEL, '--target-os', 'windows')
           $ErrorActionPreference = 'Stop'
           $trusted = Join-Path $env:GITHUB_WORKSPACE '.trusted-provider-o'
-          $expectedCommit = '02bcee54bb45a1b7a37bd85c7682191a32b6e6d2'
-          $expectedTree = '55a9734e818d25a246127075edd59ded409cd9e2'
+          $expectedCommit = '4f72fdfa761b3818554c19d4ca258417dd3fd5b5'
+          $expectedTree = 'd74a3ca86981a65497dc6fd3fe9dd659f169b995'
           $bootstrap = Join-Path $trusted 'scripts/proof-python/provision.ps1'
           $verify = Join-Path $trusted 'scripts/proof-python/verify.ps1'
           function Assert-TrustedProviderInvocation {
