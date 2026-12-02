@@ -22,7 +22,7 @@ func TestApplyBaselineComputesDelta(t *testing.T) {
 		},
 	}
 
-	updated, err := ApplyBaseline(current, baseline)
+	updated, err := Apply(current, baseline)
 	if err != nil {
 		t.Fatalf("apply baseline: %v", err)
 	}
@@ -44,22 +44,22 @@ func TestWastePercentNoSummary(t *testing.T) {
 }
 
 func TestApplyBaselineMissingAndZeroTotalsErrors(t *testing.T) {
-	_, err := ApplyBaseline(model.Report{}, model.Report{})
+	_, err := Apply(model.Report{}, model.Report{})
 	if err == nil {
 		t.Fatalf("expected missing baseline summary error")
 	}
-	if !errors.Is(err, ErrBaselineMissing) {
-		t.Fatalf("expected ErrBaselineMissing, got %v", err)
+	if !errors.Is(err, ErrMissing) {
+		t.Fatalf("expected ErrMissing, got %v", err)
 	}
 
-	_, err = ApplyBaseline(model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 2}}}, model.Report{Summary: &model.Summary{DependencyCount: 1, UsedExportsCount: 0, TotalExportsCount: 0, UsedPercent: 0}})
+	_, err = Apply(model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 2}}}, model.Report{Summary: &model.Summary{DependencyCount: 1, UsedExportsCount: 0, TotalExportsCount: 0, UsedPercent: 0}})
 	if err == nil || !strings.Contains(err.Error(), "baseline total exports count is zero") {
 		t.Fatalf("expected baseline zero-total error, got %v", err)
 	}
 }
 
 func TestApplyBaselineCurrentWithoutTotalsError(t *testing.T) {
-	_, err := ApplyBaseline(model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 0, TotalExportsCount: 0}}}, model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 1}}})
+	_, err := Apply(model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 0, TotalExportsCount: 0}}}, model.Report{Dependencies: []model.DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 1}}})
 	if err == nil || !strings.Contains(err.Error(), "current report has no export totals") {
 		t.Fatalf("expected current report totals error, got %v", err)
 	}
@@ -122,7 +122,7 @@ func TestComputeBaselineComparisonDeterministic(t *testing.T) {
 		},
 	}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	gotOrder := make([]string, 0, len(comparison.Dependencies))
 	for _, dep := range comparison.Dependencies {
 		gotOrder = append(gotOrder, dep.Language+"/"+dep.Name)
@@ -155,7 +155,7 @@ func TestComputeBaselineComparisonPreservesDuplicateDependencyDeltas(t *testing.
 		{Language: "js-ts", Name: "duplicate", UsedExportsCount: 2, TotalExportsCount: 12},
 	}}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.Dependencies) != 2 {
 		t.Fatalf("expected both duplicate dependency deltas, got %#v", comparison.Dependencies)
 	}
@@ -174,10 +174,10 @@ func TestComputeBaselineComparisonDuplicatePairingIsOrderIndependent(t *testing.
 		{Language: "js-ts", Name: "duplicate", UsedExportsCount: 2, TotalExportsCount: 12},
 	}
 
-	first := ComputeBaselineComparison(model.Report{Dependencies: current}, model.Report{Dependencies: baseline})
+	first := Compare(model.Report{Dependencies: current}, model.Report{Dependencies: baseline})
 	reversedCurrent := model.Report{Dependencies: []model.DependencyReport{current[1], current[0]}}
 	reversedBaseline := model.Report{Dependencies: []model.DependencyReport{baseline[1], baseline[0]}}
-	second := ComputeBaselineComparison(reversedCurrent, reversedBaseline)
+	second := Compare(reversedCurrent, reversedBaseline)
 
 	if !slices.Equal(first.Dependencies, second.Dependencies) {
 		t.Fatalf("expected duplicate delta pairing to ignore input order, got %#v vs %#v", first.Dependencies, second.Dependencies)
@@ -204,7 +204,7 @@ func TestComputeBaselineComparisonUsesVersionlessPURLIdentity(t *testing.T) {
 		License:           &model.DependencyLicense{SPDX: "MIT"},
 	}}}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.Added) != 0 || len(comparison.NewDeniedLicenses) != 1 {
 		t.Fatalf("expected same package across versions to compare in-place, got %#v", comparison)
 	}
@@ -227,7 +227,7 @@ func TestComputeBaselineComparisonBridgesLegacyBaseline(t *testing.T) {
 		UsedPercent:       50,
 	}}}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.Added) != 0 || len(comparison.Removed) != 0 {
 		t.Fatalf("expected legacy anonymous baseline dependency to bridge to stable identity, got %#v", comparison)
 	}
@@ -261,8 +261,8 @@ func TestComputeBaselineComparisonBridgesLegacyCurrentDeterministically(t *testi
 		Identity:          &model.DependencyIdentity{PURL: "pkg:npm/lib@1.0.0"},
 	}}}
 
-	first := ComputeBaselineComparison(current, baseline)
-	second := ComputeBaselineComparison(model.Report{Dependencies: []model.DependencyReport{current.Dependencies[0]}}, model.Report{Dependencies: []model.DependencyReport{baseline.Dependencies[0]}})
+	first := Compare(current, baseline)
+	second := Compare(model.Report{Dependencies: []model.DependencyReport{current.Dependencies[0]}}, model.Report{Dependencies: []model.DependencyReport{baseline.Dependencies[0]}})
 	if len(first.Added) != 0 || len(first.Removed) != 0 || len(first.Dependencies) != 1 {
 		t.Fatalf("expected one bridged changed dependency without churn, got %#v", first)
 	}
@@ -298,8 +298,8 @@ func TestComputeBaselineComparisonCheckedRejectsAmbiguousLegacyIdentityBridge(t 
 		UsedPercent:       50,
 	}}}
 
-	_, err := ComputeBaselineComparisonChecked(current, baseline)
-	if !errors.Is(err, ErrBaselineAmbiguousIdentityBridge) {
+	_, err := CompareChecked(current, baseline)
+	if !errors.Is(err, ErrAmbiguousIdentityBridge) {
 		t.Fatalf("expected ambiguous identity bridge error, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "regenerate the baseline") {
@@ -323,7 +323,7 @@ func TestComputeBaselineComparisonCheckedTreatsDefaultUnknownIdentityAsAnonymous
 		{Name: "lib", Language: "js-ts"},
 	}}
 
-	comparison, err := ComputeBaselineComparisonChecked(current, baseline)
+	comparison, err := CompareChecked(current, baseline)
 	if err != nil {
 		t.Fatalf("expected default unknown identities to bridge as anonymous rows: %v", err)
 	}
@@ -345,8 +345,8 @@ func TestApplyBaselineWithKeysRejectsAmbiguousLegacyIdentityBridge(t *testing.T)
 		},
 	}
 
-	_, err := ApplyBaselineWithKeys(current, baseline, "label:baseline", "commit:head")
-	if !errors.Is(err, ErrBaselineAmbiguousIdentityBridge) {
+	_, err := ApplyWithKeys(current, baseline, "label:baseline", "commit:head")
+	if !errors.Is(err, ErrAmbiguousIdentityBridge) {
 		t.Fatalf("expected ambiguous identity bridge error, got %v", err)
 	}
 }
@@ -425,7 +425,7 @@ func TestComputeBaselineComparisonCheckedBridgeSafety(t *testing.T) {
 			UsedPercent:       100,
 		}}}
 
-		comparison, err := ComputeBaselineComparisonChecked(current, baseline)
+		comparison, err := CompareChecked(current, baseline)
 		if err != nil {
 			t.Fatalf("checked baseline comparison: %v", err)
 		}
@@ -452,7 +452,7 @@ func TestComputeBaselineComparisonCheckedBridgeSafety(t *testing.T) {
 			Identity:          &model.DependencyIdentity{PURL: "pkg:gem/lib@1.0.0"},
 		}}}
 
-		comparison, err := ComputeBaselineComparisonChecked(current, baseline)
+		comparison, err := CompareChecked(current, baseline)
 		if err != nil {
 			t.Fatalf("checked baseline comparison: %v", err)
 		}
@@ -493,7 +493,7 @@ func TestComputeBaselineComparisonPairsDuplicateVersionChangesAgainstUnmatchedRo
 		t.Fatalf("expected changed duplicate versions to pair after the exact match, got %#v", pairs)
 	}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.Dependencies) != 1 || comparison.Dependencies[0].Kind != model.DependencyDeltaChanged {
 		t.Fatalf("expected one changed duplicate-version delta, got %#v", comparison.Dependencies)
 	}
@@ -572,7 +572,7 @@ func TestComputeBaselineComparisonKeepsAliasEquivalentDependenciesStable(t *test
 				},
 			}
 
-			comparison := ComputeBaselineComparison(current, baseline)
+			comparison := Compare(current, baseline)
 			if len(comparison.Added) != 0 || len(comparison.Removed) != 0 || len(comparison.Dependencies) != 0 {
 				t.Fatalf("expected alias-equivalent dependencies to avoid baseline churn for current=%q baseline=%q, got %#v", currentComposerPURL, baselineComposerPURL, comparison)
 			}
@@ -644,7 +644,7 @@ func TestComputeBaselineComparisonPairsAliasEquivalentVersionChangesWithoutChurn
 			Identity:          &model.DependencyIdentity{PURL: tc.baselinePURL, Ecosystem: tc.baselineEco, Name: tc.baselineName, Version: "1.0.0"},
 		}}}
 
-		comparison := ComputeBaselineComparison(current, baseline)
+		comparison := Compare(current, baseline)
 		if len(comparison.Added) != 0 || len(comparison.Removed) != 0 {
 			t.Fatalf("%s: expected zero added/removed churn, got %#v", tc.name, comparison)
 		}
@@ -702,7 +702,7 @@ func TestComputeBaselineComparisonPairsPypiPEP503AliasesAndFallbackIdentities(t 
 		},
 	}}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.Added) != 0 || len(comparison.Removed) != 0 {
 		t.Fatalf("expected PEP 503 equivalent identities to pair without churn, got %#v", comparison)
 	}
@@ -764,7 +764,7 @@ func TestComputeBaselineComparisonPreservesRuntimeOnlyDuplicatePairing(t *testin
 		},
 	}}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.Dependencies) != 1 {
 		t.Fatalf("expected only the runtime-changed duplicate instance to emit a delta, got %#v", comparison.Dependencies)
 	}
@@ -1171,12 +1171,16 @@ func TestInstanceAggregatorsPreservePerPairDeniedAndReachableFindings(t *testing
 		},
 	}
 
-	denied := newlyDeniedLicensesByInstances(currentByKey, baselineByKey)
+	comparison := Compare(
+		model.Report{Dependencies: slices.Concat(currentByKey[key], currentByKey[otherKey])},
+		model.Report{Dependencies: slices.Concat(baselineByKey[key], baselineByKey[otherKey])},
+	)
+	denied := comparison.NewDeniedLicenses
 	if len(denied) != 1 || denied[0].SPDX != "GPL-3.0-only" || denied[0].Name != "lib" {
 		t.Fatalf("expected one newly denied duplicate instance, got %#v", denied)
 	}
 
-	reachable := newlyReachableVulnerabilitiesByInstances(currentByKey, baselineByKey)
+	reachable := comparison.NewReachableVulnerabilities
 	if len(reachable) != 1 || reachable[0].AdvisoryID != "GHSA-new" || reachable[0].CurrentOrdinal < 0 || reachable[0].DependencyKey != key {
 		t.Fatalf("expected one newly reachable duplicate instance with pairing metadata, got %#v", reachable)
 	}
@@ -1215,7 +1219,7 @@ func TestComputeBaselineComparisonTracksDuplicateVersionlessPoliciesAndVulnerabi
 
 	currentReport := model.Report{Dependencies: []model.DependencyReport{headReachable, headDenied}}
 	baselineReport := model.Report{Dependencies: []model.DependencyReport{baseSecond, baseFirst}}
-	comparison := ComputeBaselineComparison(currentReport, baselineReport)
+	comparison := Compare(currentReport, baselineReport)
 	if len(comparison.NewDeniedLicenses) != 1 || comparison.NewDeniedLicenses[0].SPDX != "GPL-3.0-only" {
 		t.Fatalf("expected one denied duplicate instance, got %#v", comparison.NewDeniedLicenses)
 	}
@@ -1225,7 +1229,7 @@ func TestComputeBaselineComparisonTracksDuplicateVersionlessPoliciesAndVulnerabi
 
 	reversedCurrent := model.Report{Dependencies: []model.DependencyReport{headDenied, headReachable}}
 	reversedBaseline := model.Report{Dependencies: []model.DependencyReport{baseFirst, baseSecond}}
-	reversed := ComputeBaselineComparison(reversedCurrent, reversedBaseline)
+	reversed := Compare(reversedCurrent, reversedBaseline)
 	if !slices.Equal(comparison.NewDeniedLicenses, reversed.NewDeniedLicenses) {
 		t.Fatalf("expected denied duplicate pairing to be order-independent, got %#v vs %#v", comparison.NewDeniedLicenses, reversed.NewDeniedLicenses)
 	}
@@ -1340,7 +1344,7 @@ func TestComputeBaselineComparisonTracksNewDeniedLicenses(t *testing.T) {
 		},
 	}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.NewDeniedLicenses) != 1 {
 		t.Fatalf("expected one new denied license, got %#v", comparison.NewDeniedLicenses)
 	}
@@ -1370,7 +1374,7 @@ func TestComputeBaselineComparisonSortsNewPolicyDeltas(t *testing.T) {
 		{Name: "license", Language: "go", UsedExportsCount: 1, TotalExportsCount: 1, UsedPercent: 100},
 	}}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.NewReachableVulnerabilities) != 2 || comparison.NewReachableVulnerabilities[0].Name != "a-vuln" || comparison.NewReachableVulnerabilities[1].Name != "z-vuln" {
 		t.Fatalf("unexpected reachable vulnerability ordering: %#v", comparison.NewReachableVulnerabilities)
 	}
@@ -1403,7 +1407,7 @@ func TestComputeBaselineComparisonRuntimeMissingBaselineDataIsNotZeroLoads(t *te
 		}},
 	}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.RuntimeRegressions) != 0 {
 		t.Fatalf("missing baseline runtime data must not create runtime regressions: %#v", comparison.RuntimeRegressions)
 	}
@@ -1447,7 +1451,7 @@ func TestComputeBaselineComparisonRuntimeOnlyChangesDoNotPolluteAddedRemovedDepe
 		}},
 	}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.Added) != 1 || comparison.Added[0].RuntimeDelta != nil {
 		t.Fatalf("added dependencies should not produce runtime baseline deltas: %#v", comparison.Added)
 	}
@@ -1520,7 +1524,7 @@ func TestComputeBaselineComparisonRuntimeCorrelationTransitions(t *testing.T) {
 		},
 	}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if len(comparison.RuntimeRegressions) != 1 || comparison.RuntimeRegressions[0].Name != "regression" {
 		t.Fatalf("expected one runtime regression, got %#v", comparison.RuntimeRegressions)
 	}
@@ -1559,7 +1563,7 @@ func TestBaselineDiffAdditionalBranches(t *testing.T) {
 		},
 	}
 
-	comparison := ComputeBaselineComparison(current, baseline)
+	comparison := Compare(current, baseline)
 	if comparison.UnchangedRows != 1 {
 		t.Fatalf("expected one unchanged row, got %d", comparison.UnchangedRows)
 	}
@@ -1596,7 +1600,10 @@ func TestBaselineDiffAdditionalBranches(t *testing.T) {
 		},
 	}
 
-	denied := newlyDeniedLicenses(currentDenied, baselineDenied)
+	denied := Compare(
+		model.Report{Dependencies: []model.DependencyReport{currentDenied["go/alpha"], currentDenied["js/beta"], currentDenied["py/gamma"]}},
+		model.Report{Dependencies: []model.DependencyReport{baselineDenied["js/beta"]}},
+	).NewDeniedLicenses
 	if len(denied) != 1 {
 		t.Fatalf("expected only newly denied licenses, got %#v", denied)
 	}
@@ -1641,7 +1648,7 @@ func TestBaselineRuntimeDeltasForDependenciesAlignsByInstance(t *testing.T) {
 		},
 	}
 
-	aligned := BaselineRuntimeDeltasForDependencies(dependencies, comparison)
+	aligned := RuntimeDeltasForDependencies(dependencies, comparison)
 	if len(aligned) != 2 || aligned[0] == nil || aligned[1] == nil {
 		t.Fatalf("expected aligned runtime deltas for duplicate dependencies, got %#v", aligned)
 	}
@@ -1667,7 +1674,7 @@ func TestComputeBaselineComparisonTracksOnlyNewCoverageGaps(t *testing.T) {
 		Evidence: []string{"head evidence", "head evidence"},
 	}
 
-	comparison := ComputeBaselineComparison(
+	comparison := Compare(
 		model.Report{CoverageGaps: []model.CoverageGap{introduced, unchanged, {Code: unchanged.Code, Language: unchanged.Language, Path: unchanged.Path, Evidence: []string{"head warning changed"}}}},
 		model.Report{CoverageGaps: []model.CoverageGap{unchanged}},
 	)

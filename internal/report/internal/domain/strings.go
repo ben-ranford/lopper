@@ -1,8 +1,9 @@
 package domain
 
 import (
-	"sort"
-	"strings"
+	"slices"
+
+	"github.com/ben-ranford/lopper/internal/collections"
 )
 
 // SortedUniqueTrimmedStrings normalizes report text collections by trimming
@@ -13,19 +14,7 @@ func SortedUniqueTrimmedStrings(values []string) []string {
 	if len(values) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(values))
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	sort.Strings(out)
+	out := collections.UniqueTrimmedStrings(values)
+	slices.Sort(out)
 	return out
 }
