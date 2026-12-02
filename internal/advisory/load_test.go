@@ -111,6 +111,47 @@ func TestLoadJSONRequiresOneDocumentWithOptionalTrailingWhitespace(t *testing.T)
 	}
 }
 
+func TestLoadYAMLRequiresOneCompleteDocument(t *testing.T) {
+	const single = `# Local advisories
+advisories:
+  - id: LOCAL-1
+    package: example.com/library
+    ecosystem: Go # retain a valid inline comment
+...
+`
+	for _, testCase := range []struct {
+		name    string
+		trailer string
+		wantErr string
+	}{
+		{name: "trailing whitespace and comments", trailer: "\n  \n# End of file\n"},
+		{name: "second document", trailer: "---\nadvisories:\n  - id: LOCAL-2\n    package: example.com/other\n    ecosystem: Go\n", wantErr: "multiple YAML documents"},
+		{name: "empty second document", trailer: "---\n# No entries\n", wantErr: "multiple YAML documents"},
+		{name: "malformed second document", trailer: "---\nadvisories: [\n", wantErr: "read trailing YAML data"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "advisories.yaml")
+			if err := os.WriteFile(path, []byte(single+testCase.trailer), 0o600); err != nil {
+				t.Fatalf("write advisory fixture: %v", err)
+			}
+
+			advisories, err := Load(path)
+			if testCase.wantErr == "" {
+				if err != nil || len(advisories) != 1 || advisories[0].ID != "LOCAL-1" {
+					t.Fatalf("expected one advisory, advisories=%#v err=%v", advisories, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "invalid YAML advisory source: "+testCase.wantErr) {
+				t.Fatalf("expected YAML source error containing %q, got %v", testCase.wantErr, err)
+			}
+			if len(advisories) != 0 {
+				t.Fatalf("expected no advisories from a rejected file, got %#v", advisories)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsDocumentWithoutAdvisories(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "empty.yml")
 	if err := os.WriteFile(path, []byte("advisories: []\n"), 0o600); err != nil {
