@@ -58,7 +58,7 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (report.Res
 	dependencies, warnings := buildRequestedPythonDependencies(analysisReq, scanResult)
 	result.Dependencies = dependencies
 	result.Warnings = append(result.Warnings, warnings...)
-	result.Summary = report.ComputeSummary(result.Dependencies)
+	result.Summary = req.AdapterSummary(result.Dependencies)
 
 	return result, nil
 }
