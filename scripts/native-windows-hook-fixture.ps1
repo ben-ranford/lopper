@@ -992,4 +992,11 @@ try {
     Initialize-DirectoryIdentity
     $script:identityInitialized=$true; Assert-Custody $false $false
     if ($Mode -eq 'setup') { Setup-Allocation } else { Remove-Allocation }
-} catch { [Console]::Error.WriteLine("RETENTION: $($_.Exception.Message)");exit 1 }
+} catch {
+    if ($Mode -eq 'setup' -and $null -ne $_.InvocationInfo) {
+        [Console]::Error.WriteLine("RETENTION: setup helper line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)")
+    } else {
+        [Console]::Error.WriteLine("RETENTION: $($_.Exception.Message)")
+    }
+    exit 1
+}
