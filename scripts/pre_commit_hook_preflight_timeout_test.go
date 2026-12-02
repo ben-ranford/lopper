@@ -63,7 +63,7 @@ func assertHookMutationTimeout(t *testing.T, target string) {
 	observePreflightFault(t, marker, "blocking configuration mutation")
 	mutationPattern := `"config --local core.hooksPath "*|"config --local --add core.hooksPath "*`
 	if target == "hooks-uninstall" {
-		mutationPattern = `"config --local --unset core.hooksPath"|"config --local --fixed-value --unset-all core.hooksPath "*`
+		mutationPattern = `"config --local --unset-all core.hooksPath "*`
 	}
 	writeFile(t, shimPath, fmt.Sprintf(`#!/bin/sh
 marker=%s
@@ -466,16 +466,244 @@ marker=%s
 destination=
 for argument do destination=$argument; done
 if [ "$destination" = %s ] && [ ! -f "$marker" ]; then
- printf '#!/bin/sh\n# concurrent hook\nexit 0\n' >"$destination" || exit "$?"
- chmod 755 "$destination" || exit "$?"
+ printf '#!/bin/sh\n# concurrent hook\nexit 0\n' >"$destination/pre-commit" || exit "$?"
+ chmod 755 "$destination/pre-commit" || exit "$?"
  printf '%%s\n' "mv $*" >"$marker" || exit "$?"
 fi
 exec /bin/mv "$@"
-`, shellQuote(marker), shellQuote(fixture.managedHook)), 0o755)
+`, shellQuote(marker), shellQuote(filepath.Dir(fixture.managedHook))), 0o755)
 	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-install", "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err == nil {
 		t.Fatalf("publication collision = %v\n%s", err, output)
 	}
+}
+
+func TestHooksInstallRejectsReplacementDuringRefresh(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"directory", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			assertHookRefreshRejectsReplacement(t, kind)
+		})
+	}
+}
+
+func assertHookRefreshRejectsReplacement(t *testing.T, kind string) {
+	t.Helper()
+	fixture := newPreflightTimeoutFixture(t, "hooks-uninstall")
+	shimDir := t.TempDir()
+	savedHook := filepath.Join(fixture.repoDir, "saved-pre-commit")
+	sentinel := fixture.managedHook
+	mkdir := ""
+	if kind == "directory" {
+		sentinel = filepath.Join(sentinel, "unrelated")
+		mkdir = "mkdir " + shellQuote(fixture.managedHook) + " || exit \"$?\""
+	}
+	writeFileMode(t, filepath.Join(shimDir, "cp"), fmt.Sprintf(`#!/bin/sh
+/bin/cp "$@" || exit "$?"
+if [ "$1" = .githooks/pre-commit ]; then
+	/bin/mv %s %s || exit "$?"
+	%s
+	printf 'untouched' >%s || exit "$?"
+	chmod 755 %s || exit "$?"
+fi
+`, shellQuote(fixture.managedHook), shellQuote(savedHook), mkdir, shellQuote(sentinel), shellQuote(sentinel)), 0o755)
+
+	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-install", "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	assertPreflightFileEquals(t, savedHook, fixture.hookBefore)
+	assertPreflightFileEquals(t, sentinel, []byte("untouched"))
+	assertPreflightFileEquals(t, fixture.configPath, fixture.configBefore)
+	if kind == "directory" {
+		entries, readErr := os.ReadDir(fixture.managedHook)
+		if readErr != nil || len(entries) != 1 || entries[0].Name() != "unrelated" {
+			t.Fatalf("refresh changed the replacement directory: %v, %v", entries, readErr)
+		}
+	}
+	entries, readErr := os.ReadDir(filepath.Dir(fixture.managedHook))
+	if readErr != nil || len(entries) != 1 || entries[0].Name() != "pre-commit" {
+		t.Fatalf("refresh left staging entries: %v, %v", entries, readErr)
+	}
+	if err == nil || strings.Contains(string(output), "Installed full-CI pre-commit hook") {
+		t.Fatalf("refresh reported installation after replacement: %v\n%s", err, output)
+	}
+}
+
+func TestHooksCleanupPreservesSnapshotReplacedDuringInspection(t *testing.T) {
+	fixture := newPreflightTimeoutFixture(t, "hooks-uninstall")
+	shimDir := t.TempDir()
+	savedHook := filepath.Join(fixture.repoDir, "saved-pre-commit")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := exec.Command("bash", "-c", "unset HOME; printf '%s' ~").Output()
+	if err != nil {
+		t.Fatalf("resolve account home: %v", err)
+	}
+	writeFileMode(t, filepath.Join(shimDir, "git"), fmt.Sprintf(`#!/bin/sh
+if [ "$*" = "worktree list --porcelain -z" ]; then
+	/bin/mv %s %s || exit "$?"
+	printf 'untouched' >%s || exit "$?"
+fi
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec %s "$@"
+`, shellQuote(fixture.managedHook), shellQuote(savedHook), shellQuote(fixture.managedHook), shellQuote(realGit)), 0o755)
+
+	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-uninstall", "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"), "HOME="+string(home), "XDG_CONFIG_HOME=")
+	if err != nil {
+		t.Fatalf("uninstall with a replaced snapshot: %v\n%s", err, output)
+	}
+	assertPreflightFileEquals(t, savedHook, fixture.hookBefore)
+	assertPreflightFileEquals(t, fixture.managedHook, []byte("untouched"))
+}
+
+func TestHooksCleanupAllocationFailureRemovesEarlierTemps(t *testing.T) {
+	fixture := newPreflightTimeoutFixture(t, "hooks-uninstall")
+	shimDir := t.TempDir()
+	tmpDir := t.TempDir()
+	countPath := filepath.Join(shimDir, "allocations")
+	realMktemp, err := exec.LookPath("mktemp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := exec.Command("bash", "-c", "unset HOME; printf '%s' ~").Output()
+	if err != nil {
+		t.Fatalf("resolve account home: %v", err)
+	}
+	writeFileMode(t, filepath.Join(shimDir, "mktemp"), fmt.Sprintf(`#!/bin/sh
+if [ "$#" -eq 0 ]; then
+	count=0
+	if [ -f %s ]; then read -r count <%s; fi
+	count=$((count + 1))
+	printf '%%s\n' "$count" >%s || exit "$?"
+	[ "$count" -lt 4 ] || exit 1
+	set -- "$TMPDIR/temp.XXXXXXXXXX"
+fi
+exec %s "$@"
+`, shellQuote(countPath), shellQuote(countPath), shellQuote(countPath), shellQuote(realMktemp)), 0o755)
+
+	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-uninstall", "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+tmpDir, "HOME="+string(home), "XDG_CONFIG_HOME=")
+	if err != nil {
+		t.Fatalf("uninstall with incomplete snapshot inspection: %v\n%s", err, output)
+	}
+	assertPreflightFileEquals(t, countPath, []byte("4\n"))
+	assertPreflightFileEquals(t, fixture.managedHook, fixture.hookBefore)
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("snapshot inventory allocation left temporary files: %v, %v", entries, err)
+	}
+	if testutil.GitOutput(t, fixture.repoDir, "config", "--local", "--get", "maintenance.autoDetach") != "false" {
+		t.Fatal("uninstall changed unrelated local configuration")
+	}
+	result := exec.Command("git", "-C", fixture.repoDir, "config", "--local", "--get", "core.hooksPath")
+	result.Env = withoutGitEnv()
+	if output, err := result.CombinedOutput(); err == nil || len(output) != 0 {
+		t.Fatalf("uninstall did not remove the owned hooksPath: %q (%v)", output, err)
+	}
+}
+
+func TestHooksTempAllocationCleansAfterGroupInterrupt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, target, fixtureTarget string
+	}{
+		{"install-output", "hooks-install", "hooks-install"},
+		{"install-config", "hooks-install", "hooks-install"},
+		{"install-stage", "hooks-install", "hooks-install"},
+		{"refresh-stage", "hooks-install", "hooks-uninstall"},
+		{"uninstall-inventory", "hooks-uninstall", "hooks-uninstall"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			assertHookAllocationInterrupt(t, test.name, test.target, test.fixtureTarget)
+		})
+	}
+}
+
+func assertHookAllocationInterrupt(t *testing.T, site, target, fixtureTarget string) {
+	t.Helper()
+	fixture := newPreflightTimeoutFixture(t, fixtureTarget)
+	shimDir, tmpDir := t.TempDir(), t.TempDir()
+	witness := filepath.Join(shimDir, "allocated")
+	countPath := filepath.Join(shimDir, "config-allocations")
+	realMktemp, err := exec.LookPath("mktemp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := exec.Command("bash", "-c", "unset HOME; printf '%s' ~").Output()
+	if err != nil {
+		t.Fatalf("resolve account home: %v", err)
+	}
+	writeFileMode(t, filepath.Join(shimDir, "mktemp"), fmt.Sprintf(`#!/bin/sh
+site=$HOOK_INTERRUPT_SITE:$#:$*
+if [ "$#" -eq 0 ]; then
+	count=0
+	if [ -f "$HOOK_COUNT" ]; then read -r count <"$HOOK_COUNT"; fi
+	count=$((count + 1))
+	printf '%%s\n' "$count" >"$HOOK_COUNT" || exit "$?"
+	site=$site:$count
+	set -- "$TMPDIR/temp.XXXXXXXXXX"
+fi
+case "$site" in
+	install-output:1:"$TMPDIR"/lopper-hooks-preflight.*|install-config:0::1|uninstall-inventory:0::3|*-stage:*:"-d "*/lopper-hooks/pre-commit.*|*-stage:1:*/lopper-hooks/pre-commit.*)
+		path=$(%s "$@") || exit "$?"
+		printf '%%s\n' "$path" >"$HOOK_WITNESS" || exit "$?"
+		kill -TERM 0
+		printf '%%s\n' "$path"
+		exit 0
+		;;
+esac
+exec %s "$@"
+`, shellQuote(realMktemp), shellQuote(realMktemp)), 0o755)
+
+	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, target, "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+tmpDir, "HOME="+string(home), "XDG_CONFIG_HOME=", "HOOK_COUNT="+countPath, "HOOK_WITNESS="+witness, "HOOK_INTERRUPT_SITE="+site)
+	if err == nil {
+		t.Fatalf("%s succeeded after group interruption: %s", target, output)
+	}
+	temp := strings.TrimSuffix(string(readPreflightFile(t, witness)), "\n")
+	if _, err := os.Lstat(temp); !os.IsNotExist(err) {
+		t.Fatalf("%s left the interrupted allocation at %q: %v\n%s", target, temp, err, output)
+	}
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("%s left temporary files: %v, %v\n%s", target, entries, err, output)
+	}
+	assertPreflightHookUnchanged(t, fixture, fixtureTarget)
+	if target == "hooks-install" {
+		assertPreflightFileEquals(t, fixture.configPath, fixture.configBefore)
+	}
+}
+
+func TestHooksUninstallFailedConfigWritePreservesManagedPaths(t *testing.T) {
+	fixture := newPreflightTimeoutFixture(t, "hooks-uninstall")
+	runCommand(t, fixture.repoDir, "git", "config", "--local", "--add", "core.hooksPath", "/unrelated/hooks")
+	runCommand(t, fixture.repoDir, "git", "config", "--local", "--add", "core.hooksPath", ".githooks")
+	runCommand(t, fixture.repoDir, "git", "config", "--local", "--add", "core.hooksPath", filepath.Dir(fixture.managedHook))
+	configBefore := readPreflightFile(t, fixture.configPath)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shimDir := t.TempDir()
+	writeFileMode(t, filepath.Join(shimDir, "git"), fmt.Sprintf(`#!/bin/sh
+if [ "$1" = config ] && [ "$2" = --local ]; then
+	case "$*" in
+		*--unset-all*core.hooksPath*.githooks*)
+			echo 'injected Git config write failure' >&2
+			exit 4
+			;;
+	esac
+fi
+exec %s "$@"
+`, shellQuote(realGit)), 0o755)
+	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-uninstall", "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err == nil || !strings.Contains(string(output), "injected Git config write failure") {
+		t.Fatalf("expected the Git config write to fail: %v\n%s", err, output)
+	}
+	if strings.Contains(string(output), "Removed managed core.hooksPath") {
+		t.Fatalf("uninstall reported removal despite a failed config write: %s", output)
+	}
+	assertPreflightFileEquals(t, fixture.configPath, configBefore)
+	assertPreflightFileEquals(t, fixture.managedHook, fixture.hookBefore)
 }
 
 func TestHooksInstallFailedCopyPreservesConcurrentHook(t *testing.T) {
