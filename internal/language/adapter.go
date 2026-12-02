@@ -35,6 +35,9 @@ type Detection struct {
 	Matched    bool
 	Confidence int
 	Roots      []string
+	// Incomplete indicates that some optional discovery work could not finish.
+	// Matched, Confidence, and Roots describe the evidence that was confirmed.
+	Incomplete bool
 }
 
 var errDetectLifecycleUnconfigured = errors.New("adapter detect lifecycle is not configured")

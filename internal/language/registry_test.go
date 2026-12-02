@@ -185,6 +185,31 @@ func TestSelectAndResolveErrors(t *testing.T) {
 	}
 }
 
+func TestResolveKeepsIncompleteDetectionSeparateFromConfirmedMatches(t *testing.T) {
+	registry := registryWithTestAdapters(t,
+		&testAdapter{id: "swift", detection: Detection{Incomplete: true}},
+		&testAdapter{id: "other", detection: Detection{Incomplete: true}},
+	)
+	ctx := t.Context()
+	for _, mode := range []string{Auto, All} {
+		_, err := registry.Resolve(ctx, ".", mode)
+		if !errors.Is(err, ErrNoMatch) || err.Error() != "no language adapter matched (incomplete source discovery: other, swift)" {
+			t.Fatalf("resolve %s = %v, want sorted incomplete evidence", mode, err)
+		}
+	}
+	explicit, err := registry.Resolve(ctx, ".", "swift")
+	if err != nil || len(explicit) != 1 || !explicit[0].Detection.Incomplete {
+		t.Fatalf("explicit result = %#v, %v, want incomplete status retained", explicit, err)
+	}
+	if err := registry.Register(&testAdapter{id: "python", detection: Detection{Matched: true, Confidence: 50}}); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := registry.Resolve(ctx, ".", Auto)
+	if err != nil || len(matches) != 1 || matches[0].Adapter.ID() != "python" {
+		t.Fatalf("auto selection = %#v, %v, want confirmed Python adapter", matches, err)
+	}
+}
+
 func TestResolveAdapterErrorBubbles(t *testing.T) {
 	registry := NewRegistry()
 	expected := errors.New("detect failed")
