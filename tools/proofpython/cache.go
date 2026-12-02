@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 )
 
+const requiredPythonVersion = "3.15.2"
+
 func cachedPython(runner, agent string) (string, error) {
 	if runner == "" {
 		return "", errors.New("runner tool cache is required")
@@ -16,7 +18,7 @@ func cachedPython(runner, agent string) (string, error) {
 	if agent != "" && agent != runner {
 		return "", errors.New("effective tool cache differs from independent runner cache")
 	}
-	root := filepath.Join(runner, "Python", "3.15.2", "x64")
+	root := filepath.Join(runner, "Python", requiredPythonVersion, "x64")
 	if err := canonicalDirectory(root); err != nil {
 		return "", err
 	}

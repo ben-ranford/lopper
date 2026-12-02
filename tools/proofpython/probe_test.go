@@ -8,7 +8,7 @@ import (
 
 func readyFixture(t *testing.T) []byte {
 	t.Helper()
-	value := probeReady{Kind: "READY", Nonce: "nonce", Executable: "/private/python.exe", Prefix: "/private", Version: []int{3, 13, 16}, Origins: map[string]*string{"json": nil, "re": nil, "encodings": nil, "_json": nil, "_sre": nil}}
+	value := probeReady{Kind: "READY", Nonce: "nonce", Executable: "/private/python.exe", Prefix: "/private", Version: []int{3, 15, 2}, Origins: map[string]*string{"json": nil, "re": nil, "encodings": nil, "_json": nil, "_sre": nil}}
 	data, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -21,9 +21,22 @@ func TestProbeRejectsMissingExtraAndWrongNonce(t *testing.T) {
 	if _, err := decodeReady(data, "nonce", "/private", "/private/python.exe"); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range [][]byte{nil, data[:len(data)-1], append(append([]byte{}, data...), data...), []byte(strings.Replace(string(data), "3,13,16", "3,13,15", 1))} {
+	for _, bad := range [][]byte{nil, data[:len(data)-1], append(append([]byte{}, data...), data...), []byte(strings.Replace(string(data), "3,15,2", "3,15,1", 1))} {
 		if _, err := decodeReady(bad, "nonce", "/private", "/private/python.exe"); err == nil {
 			t.Fatal("invalid probe frame accepted")
+		}
+	}
+}
+
+func TestReadyRequiresPinnedCacheVersion(t *testing.T) {
+	data := readyFixture(t)
+	if _, err := decodeReady(data, "nonce", "/private", "/private/python.exe"); err != nil {
+		t.Fatalf("current CPython cache identity: %v", err)
+	}
+	for _, version := range []string{"3,13,16", "3,15,1", "3,15", "3,15,2,0"} {
+		previous := strings.Replace(string(data), "3,15,2", version, 1)
+		if _, err := decodeReady([]byte(previous), "nonce", "/private", "/private/python.exe"); err == nil || err.Error() != "unexpected Python version" {
+			t.Fatalf("invalid version [%s] returned %v", version, err)
 		}
 	}
 }
