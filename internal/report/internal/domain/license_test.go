@@ -1,16 +1,18 @@
-package report
+package domain
 
 import (
 	"strings"
 	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 const reportTestGPL30OnlyLower = "GPL-3.0-only"
 
 func TestNormalizeDependencyLicenses(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{Name: "a"},
-		{Name: "b", License: &DependencyLicense{SPDX: "MIT", Source: "package.json"}},
+		{Name: "b", License: &model.DependencyLicense{SPDX: "MIT", Source: "package.json"}},
 	}
 	NormalizeDependencyLicenses(deps)
 	if deps[0].License == nil || !deps[0].License.Unknown || deps[0].License.Source != "unknown" {
@@ -22,10 +24,10 @@ func TestNormalizeDependencyLicenses(t *testing.T) {
 }
 
 func TestApplyLicensePolicyAndCountDenied(t *testing.T) {
-	deps := []DependencyReport{
-		{Name: "a", License: &DependencyLicense{SPDX: "MIT OR Apache-2.0"}},
-		{Name: "b", License: &DependencyLicense{SPDX: reportTestGPL30OnlyLower}},
-		{Name: "c", License: &DependencyLicense{SPDX: "AGPL-3.0-only WITH GCC-exception-3.1"}},
+	deps := []model.DependencyReport{
+		{Name: "a", License: &model.DependencyLicense{SPDX: "MIT OR Apache-2.0"}},
+		{Name: "b", License: &model.DependencyLicense{SPDX: reportTestGPL30OnlyLower}},
+		{Name: "c", License: &model.DependencyLicense{SPDX: "AGPL-3.0-only WITH GCC-exception-3.1"}},
 	}
 
 	ApplyLicensePolicy(deps, []string{reportTestGPL30OnlyLower, "agpl-3.0-only"})
@@ -41,9 +43,9 @@ func TestApplyLicensePolicyAndCountDenied(t *testing.T) {
 }
 
 func TestApplyLicensePolicyPreservesDeniedWhenNoDenyList(t *testing.T) {
-	deps := []DependencyReport{
-		{Name: "x", License: &DependencyLicense{SPDX: reportTestGPL30OnlyLower, Denied: true}},
-		{Name: "y", License: &DependencyLicense{SPDX: "MIT", Denied: false}},
+	deps := []model.DependencyReport{
+		{Name: "x", License: &model.DependencyLicense{SPDX: reportTestGPL30OnlyLower, Denied: true}},
+		{Name: "y", License: &model.DependencyLicense{SPDX: "MIT", Denied: false}},
 		{Name: "z", License: nil},
 	}
 	ApplyLicensePolicy(deps, nil)
@@ -81,9 +83,9 @@ func TestSPDXExpressionContainsDeniedTokens(t *testing.T) {
 }
 
 func TestLicenseAdditionalBranches(t *testing.T) {
-	deps := []DependencyReport{
+	deps := []model.DependencyReport{
 		{Name: "nil-license"},
-		{Name: "set", License: &DependencyLicense{Denied: true}},
+		{Name: "set", License: &model.DependencyLicense{Denied: true}},
 	}
 	ApplyLicensePolicy(deps, nil)
 	if !deps[1].License.Denied {

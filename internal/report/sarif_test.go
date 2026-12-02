@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 const (
@@ -201,7 +203,7 @@ func TestFormatSARIFIncludesVulnerabilityFindings(t *testing.T) {
 						AdvisoryID:    "GHSA-1234",
 						Package:       "reachable-lib",
 						Severity:      "high",
-						VersionStatus: vulnerabilityVersionUnknown,
+						VersionStatus: domain.VulnerabilityVersionUnknown,
 						FixedVersion:  "1.2.3",
 						Source:        "security-team",
 						Priority:      VulnerabilityPriorityCritical,
@@ -245,7 +247,7 @@ func TestFormatSARIFIncludesVulnerabilityFindings(t *testing.T) {
 	if !strings.Contains(finding.Message.Text, "reachability-weighted priority") || strings.Contains(strings.ToLower(finding.Message.Text), "exploit") {
 		t.Fatalf("unexpected vulnerability SARIF message: %q", finding.Message.Text)
 	}
-	if finding.Properties["advisoryId"] != "GHSA-1234" || finding.Properties["fixedVersion"] != "1.2.3" || finding.Properties["priority"] != VulnerabilityPriorityCritical || finding.Properties["reachable"] != true || finding.Properties["versionStatus"] != vulnerabilityVersionUnknown {
+	if finding.Properties["advisoryId"] != "GHSA-1234" || finding.Properties["fixedVersion"] != "1.2.3" || finding.Properties["priority"] != VulnerabilityPriorityCritical || finding.Properties["reachable"] != true || finding.Properties["versionStatus"] != domain.VulnerabilityVersionUnknown {
 		t.Fatalf("expected vulnerability properties, got %#v", finding.Properties)
 	}
 }

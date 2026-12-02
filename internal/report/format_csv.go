@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 var analyseCSVHeader = []string{
@@ -252,7 +254,7 @@ func formatDependencyIdentityCSVRow(identity *DependencyIdentity) []string {
 func normalizedDependencyLicenseCSV(license *DependencyLicense) DependencyLicense {
 	if license == nil {
 		return DependencyLicense{
-			Source:     licenseSourceUnknown,
+			Source:     domain.LicenseSourceUnknown,
 			Confidence: "low",
 			Unknown:    true,
 		}
@@ -260,7 +262,7 @@ func normalizedDependencyLicenseCSV(license *DependencyLicense) DependencyLicens
 
 	copyLicense := *license
 	if strings.TrimSpace(copyLicense.Source) == "" {
-		copyLicense.Source = licenseSourceUnknown
+		copyLicense.Source = domain.LicenseSourceUnknown
 	}
 	if strings.TrimSpace(copyLicense.Confidence) == "" {
 		copyLicense.Confidence = "low"
@@ -447,7 +449,7 @@ func formatCSVVulnerabilities(findings []VulnerabilityFinding) string {
 			sorted = append(sorted, finding)
 		}
 	}
-	sortVulnerabilityFindings(sorted)
+	domain.SortVulnerabilityFindings(sorted)
 	items := make([]string, 0, len(sorted))
 	for _, finding := range sorted {
 		parts := []string{
@@ -480,7 +482,7 @@ func formatCSVHighestVulnerabilityPriority(findings []VulnerabilityFinding) stri
 		if FindingSuppressedByException(finding) {
 			continue
 		}
-		if priorityRank(finding.Priority) > priorityRank(highest) {
+		if domain.PriorityRank(finding.Priority) > domain.PriorityRank(highest) {
 			highest = finding.Priority
 		}
 	}
