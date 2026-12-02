@@ -34,14 +34,21 @@ func read(path string) { _, _ = safeio.ReadFileLimit(path, limit) }
 `,
 				})
 				paths := []string{filepath.Join(root, names[0]), filepath.Join(root, names[1]), filepath.Join(root, names[2])}
-				for range 2 {
-					refs, err := parsePackageFiles(root, paths)
-					if err != nil || (len(refs) > 0) != tt.review {
-						t.Fatalf("tags %t, paths %v: refs = %v, want review %t, err = %v", tags, paths, refs, tt.review, err)
-					}
-					slices.Reverse(paths)
-				}
+				assertBuildVariantOrder(t, root, paths, tt.review)
+				slices.Reverse(paths)
+				assertBuildVariantOrder(t, root, paths, tt.review)
 			}
 		})
+	}
+}
+
+func assertBuildVariantOrder(t *testing.T, root string, paths []string, wantReview bool) {
+	t.Helper()
+	refs, err := parsePackageFiles(root, paths)
+	if err != nil {
+		t.Fatalf("parse %v: %v", paths, err)
+	}
+	if (len(refs) > 0) != wantReview {
+		t.Fatalf("paths %v: refs = %v, want review %t", paths, refs, wantReview)
 	}
 }
