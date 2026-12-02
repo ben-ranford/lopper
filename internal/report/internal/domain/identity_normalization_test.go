@@ -1,6 +1,31 @@
-package report
+package domain
 
 import "testing"
+
+func TestValidNPMPackageNameDistinguishesScopedCoordinates(t *testing.T) {
+	for _, name := range []string{"simple", "@scope/package"} {
+		if !ValidNPMPackageName(name) {
+			t.Errorf("valid npm coordinate rejected: %q", name)
+		}
+	}
+	for _, name := range []string{"@scope", "scope/package"} {
+		if ValidNPMPackageName(name) {
+			t.Errorf("invalid npm coordinate accepted: %q", name)
+		}
+	}
+}
+
+func TestVersionlessCanonicalPURLPreservesPlainIdentity(t *testing.T) {
+	if got := VersionlessCanonicalPURL("sample-dep"); got != "sample-dep" {
+		t.Fatalf("expected the existing plain identity fallback, got %q", got)
+	}
+}
+
+func TestCompareSemanticVersionsRequiresBothVersions(t *testing.T) {
+	if _, ok := CompareSemanticVersions("", "1.2.3"); ok {
+		t.Fatal("an absent version has no semantic ordering")
+	}
+}
 
 func TestBuildCanonicalPURL(t *testing.T) {
 	for _, testCase := range []struct {

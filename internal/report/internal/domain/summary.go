@@ -1,8 +1,11 @@
-package report
+package domain
 
 import (
 	"sort"
 	"strings"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
+	"github.com/ben-ranford/lopper/internal/report/scoring"
 )
 
 type confidenceRollupStats struct {
@@ -15,7 +18,7 @@ type confidenceRollupStats struct {
 // FinalizeDerivedState refreshes report fields that are derived from dependency
 // state. Call it once after a sequence of dependency mutations and before the
 // report is serialized or compared.
-func FinalizeDerivedState(rep *Report) {
+func FinalizeDerivedState(rep *model.Report) {
 	if rep == nil {
 		return
 	}
@@ -23,12 +26,12 @@ func FinalizeDerivedState(rep *Report) {
 	rep.LanguageBreakdown = ComputeLanguageBreakdown(rep.Dependencies)
 }
 
-func ComputeSummary(dependencies []DependencyReport) *Summary {
+func ComputeSummary(dependencies []model.DependencyReport) *model.Summary {
 	if len(dependencies) == 0 {
 		return nil
 	}
 
-	summary := Summary{DependencyCount: len(dependencies)}
+	summary := model.Summary{DependencyCount: len(dependencies)}
 	var confidenceStats confidenceRollupStats
 	vulnerabilitySummary := newVulnerabilitySummaryBuilder()
 	for _, dep := range dependencies {
@@ -47,7 +50,7 @@ func ComputeSummary(dependencies []DependencyReport) *Summary {
 	return &summary
 }
 
-func updateLicenseSummary(summary *Summary, license *DependencyLicense) {
+func updateLicenseSummary(summary *model.Summary, license *model.DependencyLicense) {
 	if license != nil && license.Denied {
 		summary.DeniedLicenseCount++
 		return
@@ -60,7 +63,7 @@ func updateLicenseSummary(summary *Summary, license *DependencyLicense) {
 	summary.KnownLicenseCount++
 }
 
-func updateConfidenceRollupStats(stats *confidenceRollupStats, confidence *ReachabilityConfidence) {
+func updateConfidenceRollupStats(stats *confidenceRollupStats, confidence *model.ReachabilityConfidence) {
 	if confidence == nil {
 		return
 	}
@@ -76,16 +79,16 @@ func updateConfidenceRollupStats(stats *confidenceRollupStats, confidence *Reach
 	stats.count++
 }
 
-func buildConfidenceRollup(stats confidenceRollupStats) *ReachabilityRollup {
+func buildConfidenceRollup(stats confidenceRollupStats) *model.ReachabilityRollup {
 	if stats.count == 0 {
 		return nil
 	}
 
-	return &ReachabilityRollup{
-		Model:        reachabilityConfidenceModelV2,
-		AverageScore: roundTo(stats.total/float64(stats.count), 1),
-		LowestScore:  roundTo(stats.lowest, 1),
-		HighestScore: roundTo(stats.highest, 1),
+	return &model.ReachabilityRollup{
+		Model:        scoring.ReachabilityConfidenceModelV2,
+		AverageScore: scoring.RoundTo(stats.total/float64(stats.count), 1),
+		LowestScore:  scoring.RoundTo(stats.lowest, 1),
+		HighestScore: scoring.RoundTo(stats.highest, 1),
 	}
 }
 
@@ -107,10 +110,10 @@ func newVulnerabilitySummaryBuilder() *vulnerabilitySummaryBuilder {
 	}
 }
 
-func (b *vulnerabilitySummaryBuilder) add(findings []VulnerabilityFinding) {
+func (b *vulnerabilitySummaryBuilder) add(findings []model.VulnerabilityFinding) {
 	for _, finding := range findings {
 		b.totalFindings++
-		severity := normalizeSeverity(finding.Severity)
+		severity := NormalizeSeverity(finding.Severity)
 		priority := NormalizeVulnerabilityPriorityThreshold(finding.Priority)
 		b.bySeverity[severity]++
 		b.byPriority[priority]++
@@ -120,7 +123,7 @@ func (b *vulnerabilitySummaryBuilder) add(findings []VulnerabilityFinding) {
 		if severityRank(severity) > severityRank(b.highestSeverity) {
 			b.highestSeverity = severity
 		}
-		if priorityRank(priority) > priorityRank(b.highestPriority) {
+		if PriorityRank(priority) > PriorityRank(b.highestPriority) {
 			b.highestPriority = priority
 		}
 		if source := strings.TrimSpace(finding.Source); source != "" {
@@ -129,11 +132,11 @@ func (b *vulnerabilitySummaryBuilder) add(findings []VulnerabilityFinding) {
 	}
 }
 
-func (b *vulnerabilitySummaryBuilder) summary() *VulnerabilitySummary {
+func (b *vulnerabilitySummaryBuilder) summary() *model.VulnerabilitySummary {
 	if b.totalFindings == 0 {
 		return nil
 	}
-	return &VulnerabilitySummary{
+	return &model.VulnerabilitySummary{
 		TotalFindings:     b.totalFindings,
 		ReachableFindings: b.reachableFindings,
 		HighestSeverity:   b.highestSeverity,
@@ -173,12 +176,12 @@ func sortedSourceSet(sources map[string]struct{}) []string {
 	return items
 }
 
-func ComputeLanguageBreakdown(dependencies []DependencyReport) []LanguageSummary {
+func ComputeLanguageBreakdown(dependencies []model.DependencyReport) []model.LanguageSummary {
 	if len(dependencies) == 0 {
 		return nil
 	}
 
-	byLanguage := make(map[string]*LanguageSummary)
+	byLanguage := make(map[string]*model.LanguageSummary)
 	for _, dep := range dependencies {
 		languageID := dep.Language
 		if languageID == "" {
@@ -186,7 +189,7 @@ func ComputeLanguageBreakdown(dependencies []DependencyReport) []LanguageSummary
 		}
 		current, ok := byLanguage[languageID]
 		if !ok {
-			current = &LanguageSummary{Language: languageID}
+			current = &model.LanguageSummary{Language: languageID}
 			byLanguage[languageID] = current
 		}
 		current.DependencyCount++
@@ -194,7 +197,7 @@ func ComputeLanguageBreakdown(dependencies []DependencyReport) []LanguageSummary
 		current.TotalExportsCount += dep.TotalExportsCount
 	}
 
-	breakdown := make([]LanguageSummary, 0, len(byLanguage))
+	breakdown := make([]model.LanguageSummary, 0, len(byLanguage))
 	if len(byLanguage) == 0 {
 		return nil
 	}

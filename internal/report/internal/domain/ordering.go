@@ -1,6 +1,10 @@
-package report
+package domain
 
-import "sort"
+import (
+	"sort"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
+)
 
 // SortByStringKeys sorts items in place by the supplied keys in priority order.
 // Keys are compared literally, without normalization. Equal keys have no stable
@@ -20,7 +24,7 @@ func SortByStringKeys[T any](items []T, keys ...func(T) string) {
 // TopRuntimeSymbols sorts items in place by descending count and retains the
 // first five. lessTie defines the caller's name order for equal counts. The
 // returned slice shares items' backing array and preserves nil versus empty.
-func TopRuntimeSymbols(items []RuntimeSymbolUsage, lessTie func(left, right RuntimeSymbolUsage) bool) []RuntimeSymbolUsage {
+func TopRuntimeSymbols(items []model.RuntimeSymbolUsage, lessTie func(left, right model.RuntimeSymbolUsage) bool) []model.RuntimeSymbolUsage {
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Count != items[j].Count {
 			return items[i].Count > items[j].Count

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/ben-ranford/lopper/internal/references"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 const (
@@ -257,7 +259,7 @@ func appendCycloneDXVulnerabilityProperties(props *[]cycloneDXProperty, findings
 		return
 	}
 	sorted := append([]VulnerabilityFinding{}, findings...)
-	sortVulnerabilityFindings(sorted)
+	domain.SortVulnerabilityFindings(sorted)
 	appendCycloneDXProperty(props, "lopper:vulnerabilities:count", strconv.Itoa(len(sorted)))
 	appendCycloneDXProperty(props, "lopper:vulnerabilities:reachable-count", strconv.Itoa(countReachableCSVVulnerabilities(sorted)))
 	appendCycloneDXJSONProperty(props, "lopper:vulnerabilities", sorted)
