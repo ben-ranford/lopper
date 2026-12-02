@@ -1,17 +1,19 @@
-package report
+package scoring
 
 import (
 	"slices"
 	"strings"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
-func AnnotateFindingConfidence(dependencies []DependencyReport) {
+func AnnotateFindingConfidence(dependencies []model.DependencyReport) {
 	for depIndex := range dependencies {
 		confidence := resolveReachabilityConfidence(dependencies[depIndex])
 		if confidence == nil {
 			continue
 		}
-		score := roundTo(confidence.Score, 1)
+		score := RoundTo(confidence.Score, 1)
 		reasonCodes := orderedConfidenceReasonCodes(confidence.RationaleCodes)
 
 		for findingIndex := range dependencies[depIndex].UnusedExports {
@@ -33,26 +35,26 @@ func AnnotateFindingConfidence(dependencies []DependencyReport) {
 	}
 }
 
-func FilterFindingsByConfidence(dependencies []DependencyReport, minConfidence float64) {
+func FilterFindingsByConfidence(dependencies []model.DependencyReport, minConfidence float64) {
 	if minConfidence <= 0 {
 		return
 	}
 	for depIndex := range dependencies {
-		dependencies[depIndex].UnusedExports = filterByConfidenceScore(dependencies[depIndex].UnusedExports, minConfidence, func(item SymbolRef) float64 {
+		dependencies[depIndex].UnusedExports = filterByConfidenceScore(dependencies[depIndex].UnusedExports, minConfidence, func(item model.SymbolRef) float64 {
 			return item.ConfidenceScore
 		})
-		dependencies[depIndex].UnusedImports = filterByConfidenceScore(dependencies[depIndex].UnusedImports, minConfidence, func(item ImportUse) float64 {
+		dependencies[depIndex].UnusedImports = filterByConfidenceScore(dependencies[depIndex].UnusedImports, minConfidence, func(item model.ImportUse) float64 {
 			return item.ConfidenceScore
 		})
-		dependencies[depIndex].Recommendations = filterByConfidenceScore(dependencies[depIndex].Recommendations, minConfidence, func(item Recommendation) float64 {
+		dependencies[depIndex].Recommendations = filterByConfidenceScore(dependencies[depIndex].Recommendations, minConfidence, func(item model.Recommendation) float64 {
 			return item.ConfidenceScore
 		})
 		dependencies[depIndex].RiskCues = filterRiskCuesByConfidence(dependencies[depIndex].RiskCues, minConfidence)
 	}
 }
 
-func filterRiskCuesByConfidence(values []RiskCue, minConfidence float64) []RiskCue {
-	filtered := make([]RiskCue, 0, len(values))
+func filterRiskCuesByConfidence(values []model.RiskCue, minConfidence float64) []model.RiskCue {
+	filtered := make([]model.RiskCue, 0, len(values))
 	for _, value := range values {
 		severity := strings.ToLower(strings.TrimSpace(value.Severity))
 		securityRisk := riskSeverityWeight(severity) >= riskSeverityWeight("medium")
