@@ -36,7 +36,7 @@ The CycloneDX `specVersion` and Adaptive Card `version` remain unchanged.
 
 ```sh
 go test ./scripts -run 'Test(SchemaIdentifiersRemainCompatibleWithoutNetwork|AdaptiveCardSchemaFixtureChecksum)'
-go test ./internal/report -run TestCycloneDXSchema
+go test ./internal/report/render -run TestCycloneDXSchema
 ```
 
 `TestSchemaIdentifiersRemainCompatibleWithoutNetwork` checks that all three

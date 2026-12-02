@@ -12,22 +12,22 @@ import (
 	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
-const BaselineSnapshotSchemaVersion = baselineutil.SnapshotSchemaVersion
+const SnapshotSchemaVersion = baselineutil.SnapshotSchemaVersion
 
-var ErrBaselineAlreadyExists = errors.New("baseline snapshot already exists")
+var ErrAlreadyExists = errors.New("baseline snapshot already exists")
 
-var ErrBaselineKeyMismatch = errors.New("baseline snapshot key does not match requested key")
+var ErrKeyMismatch = errors.New("baseline snapshot key does not match requested key")
 
 var ErrIncompleteUsageCoverage = errors.New("baseline snapshot cannot be saved from incomplete usage coverage")
 
-type BaselineSnapshot = baselineutil.Snapshot[model.Report]
+type Snapshot = baselineutil.Snapshot[model.Report]
 
 var baselineSnapshots = baselineutil.SnapshotStore[model.Report]{
 	Repair:            repairSnapshotReport,
 	Normalize:         normalizeSnapshotReport,
 	UnsupportedSchema: unsupportedBaselineSnapshotSchemaError,
-	ValidateKey:       ValidateBaselineSnapshotKey,
-	ExistsErr:         ErrBaselineAlreadyExists,
+	ValidateKey:       ValidateSnapshotKey,
+	ExistsErr:         ErrAlreadyExists,
 }
 
 func Load(path string) (model.Report, error) {
@@ -46,8 +46,8 @@ func LoadSnapshot(dir, key string) (model.Report, string, string, error) {
 	return baselineutil.LoadConfiguredStoreSnapshot(dir, key, baselineutil.MaxSnapshotBytes, baselineSnapshots)
 }
 
-func ValidateBaselineSnapshotKey(requestedKey, storedKey string) error {
-	return baselineutil.ValidateSnapshotKey(requestedKey, storedKey, ErrBaselineKeyMismatch)
+func ValidateSnapshotKey(requestedKey, storedKey string) error {
+	return baselineutil.ValidateSnapshotKey(requestedKey, storedKey, ErrKeyMismatch)
 }
 
 func SaveSnapshot(dir, key string, rep model.Report, now time.Time) (string, error) {
@@ -57,15 +57,15 @@ func SaveSnapshot(dir, key string, rep model.Report, now time.Time) (string, err
 	return baselineutil.SaveConfiguredSnapshot(dir, key, now, rep, baselineSnapshots)
 }
 
-func BaselineSnapshotPath(dir, key string) string {
+func SnapshotPath(dir, key string) string {
 	return baselineutil.SnapshotPath(dir, key)
 }
 
-func ResolveBaselineSnapshotPath(dir, key string) string {
+func ResolveSnapshotPath(dir, key string) string {
 	return baselineutil.ResolveSnapshotPath(dir, key)
 }
 
-func newBaselineSnapshot(key string, rep model.Report, now time.Time) BaselineSnapshot {
+func newBaselineSnapshot(key string, rep model.Report, now time.Time) Snapshot {
 	return baselineutil.NewConfiguredSnapshot(key, rep, now, baselineSnapshots)
 }
 

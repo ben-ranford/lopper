@@ -180,7 +180,7 @@ runtime-pycache-check:
 	fi
 
 cyclonedx-schema-check:
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) ./internal/report -run '^TestCycloneDXSchema'
+	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) ./internal/report/render -run '^TestCycloneDXSchema'
 
 test-leaks:
 	@pkgs=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./... | grep -Ev '/internal/app$$'); \

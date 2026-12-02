@@ -22,7 +22,7 @@ func TestNewCoverageGapsRequiresANewLocation(t *testing.T) {
 	current := []model.CoverageGap{{Code: "workspace", Language: "js-ts", Path: "packages/web", Evidence: []string{"head"}}}
 	baseline := []model.CoverageGap{{Code: "workspace", Language: "js-ts", Path: "packages/web", Evidence: []string{"base"}}}
 	for _, input := range [][]model.CoverageGap{nil, current} {
-		if got := NewCoverageGaps(input, baseline); got != nil {
+		if got := NewCoverageGaps(input, baseline); len(got) != 0 {
 			t.Fatalf("an existing location should produce no new gap, got %#v", got)
 		}
 	}

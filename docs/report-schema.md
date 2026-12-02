@@ -17,6 +17,20 @@ go run ./cmd/lopper analyse --top 20 --repo . --language all --format json > rep
 
 Validate with your JSON Schema tooling against `docs/report-schema.json`.
 
+## Go package imports
+
+Repository code can keep using the `internal/report` import. It provides the
+existing report and formatter API. New code can import the package that owns
+the operation it needs.
+
+- `internal/report/model` for report data and schema types.
+- `internal/report/render` for format selection, rendering, and export writers.
+- `internal/report/baseline` for report comparisons, dependency pairing, and snapshots.
+- `internal/report/scoring` for reachability, finding confidence, and removal scores.
+
+Add future export writers and format selection in the render package. The app
+owns the feature settings for preview formats.
+
 ## CSV export
 
 Generate CSV:
