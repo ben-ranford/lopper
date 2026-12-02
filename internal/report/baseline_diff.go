@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 var ErrBaselineMissing = errors.New("baseline report is missing summary data")
@@ -96,7 +98,7 @@ func computeBaselineComparisonFromPairs(current, baseline Report, pairs []Depend
 		},
 	}
 	appendDependencyInstanceDeltas(&comparison, pairs)
-	comparison.NewCoverageGaps = newCoverageGaps(current.CoverageGaps, baseline.CoverageGaps)
+	comparison.NewCoverageGaps = domain.NewCoverageGaps(current.CoverageGaps, baseline.CoverageGaps)
 	comparison.NewDeniedLicenses = newlyDeniedLicensesFromPairs(pairs)
 	comparison.NewReachableVulnerabilities = newlyReachableVulnerabilitiesFromPairs(pairs)
 
@@ -906,7 +908,7 @@ func dependencyVulnerabilityPairingKey(findings []VulnerabilityFinding) string {
 	keys := make([]string, 0, len(findings))
 	for _, finding := range findings {
 		parts := []string{
-			vulnerabilityFindingKey(finding),
+			domain.VulnerabilityFindingKey(finding),
 			fmt.Sprintf("%020.6f", finding.PriorityScore),
 			strings.TrimSpace(finding.Priority),
 			strings.TrimSpace(finding.Severity),
@@ -1431,8 +1433,8 @@ func sortReachableVulnerabilityDeltas(items []VulnerabilityDelta) {
 		if items[i].PriorityScore != items[j].PriorityScore {
 			return items[i].PriorityScore > items[j].PriorityScore
 		}
-		if priorityRank(items[i].Priority) != priorityRank(items[j].Priority) {
-			return priorityRank(items[i].Priority) > priorityRank(items[j].Priority)
+		if domain.PriorityRank(items[i].Priority) != domain.PriorityRank(items[j].Priority) {
+			return domain.PriorityRank(items[i].Priority) > domain.PriorityRank(items[j].Priority)
 		}
 		if items[i].Language != items[j].Language {
 			return items[i].Language < items[j].Language
@@ -1490,19 +1492,19 @@ func newReachableVulnerabilityFindings(current, baseline DependencyReport) []Vul
 		if !finding.Reachable || FindingSuppressedByException(finding) {
 			continue
 		}
-		baselineReachable[vulnerabilityFindingKey(finding)] = struct{}{}
+		baselineReachable[domain.VulnerabilityFindingKey(finding)] = struct{}{}
 	}
 	items := make([]VulnerabilityFinding, 0)
 	for _, finding := range current.Vulnerabilities {
 		if !finding.Reachable || FindingSuppressedByException(finding) {
 			continue
 		}
-		if _, ok := baselineReachable[vulnerabilityFindingKey(finding)]; ok {
+		if _, ok := baselineReachable[domain.VulnerabilityFindingKey(finding)]; ok {
 			continue
 		}
 		items = append(items, finding)
 	}
-	sortVulnerabilityFindings(items)
+	domain.SortVulnerabilityFindings(items)
 	return items
 }
 

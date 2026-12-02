@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 const testJSONEncodingModule = "encoding/json"
@@ -263,7 +265,7 @@ func TestFormatCSVIncludesVulnerabilityVersionStatusInFindings(t *testing.T) {
 					Priority:      VulnerabilityPriorityHigh,
 					PriorityScore: 80,
 					Reachable:     true,
-					VersionStatus: vulnerabilityVersionAffected,
+					VersionStatus: "affected",
 					Source:        "osv",
 				},
 				{
@@ -273,7 +275,7 @@ func TestFormatCSVIncludesVulnerabilityVersionStatusInFindings(t *testing.T) {
 					Priority:      VulnerabilityPriorityMedium,
 					PriorityScore: 60,
 					Reachable:     true,
-					VersionStatus: vulnerabilityVersionUnknown,
+					VersionStatus: domain.VulnerabilityVersionUnknown,
 					FixedVersion:  "1.2.3",
 					Source:        "osv",
 				},
@@ -381,7 +383,7 @@ func TestFormatCSVTime(t *testing.T) {
 
 func TestNormalizedDependencyLicenseCSV(t *testing.T) {
 	got := normalizedDependencyLicenseCSV(&DependencyLicense{})
-	if got.Source != licenseSourceUnknown || got.Confidence != "low" || !got.Unknown {
+	if got.Source != domain.LicenseSourceUnknown || got.Confidence != "low" || !got.Unknown {
 		t.Fatalf("expected normalized unknown license, got %#v", got)
 	}
 }
