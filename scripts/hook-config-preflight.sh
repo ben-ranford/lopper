@@ -20,8 +20,14 @@ preflight_handle_signal() {
 
 wait_preflight_child() {
 	while :; do
+		if [ "${1-}" = defer ] && [ -n "$preflight_pending_signal" ]; then
+			return "$preflight_pending_signal"
+		fi
 		preflight_wait_status=0
 		wait "$preflight_wait_pid" || preflight_wait_status=$?
+		if [ "${1-}" = defer ] && [ -n "$preflight_pending_signal" ]; then
+			break
+		fi
 		# A missing child is already reaped. Do not mistake a reused PID for
 		# ownership of the process that wait was asked to reap.
 		[ "$preflight_wait_status" -ne 127 ] || break
@@ -304,14 +310,19 @@ kill -0 -- "-$reader_group" 2>/dev/null || exit 1
 exit "$status"
 ' -- "$preflight_state_dir" "$@" &
 	preflight_runner_pid=$!
+	status=0
+	preflight_wait_pid=$preflight_runner_pid
+	# A trap running inside the wait must not start a second wait for the same
+	# child. Handle cancellation after the interrupted wait returns.
+	wait_preflight_child defer || status=$?
+	if [ "$status" -le 128 ]; then
+		preflight_runner_pid=
+	fi
 	preflight_defer_signals=0
 	if [ -n "$preflight_pending_signal" ]; then
 		preflight_signal_status=$preflight_pending_signal
 		preflight_handle_signal
 	fi
-	status=0
-	preflight_wait_pid=$preflight_runner_pid
-	wait_preflight_child || status=$?
 	preflight_runner_pid=
 	stop_preflight_watchdog
 	if [ -f "$preflight_state_dir/expired" ]; then

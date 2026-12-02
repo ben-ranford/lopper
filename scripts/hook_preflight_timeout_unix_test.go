@@ -224,7 +224,7 @@ run_preflight_git sh -c ':'`, "sh")
 	}
 	done := make(chan error, 1)
 	go func() { done <- errors.Join(cmd.Wait(), outputFile.Close()) }()
-	waitForHookPreflightCmp(t, entered, done, cmd, filepath.Join(tmp, "output"))
+	waitForHookPreflightWitness(t, entered, "ownership comparison", done, cmd, filepath.Join(tmp, "output"))
 	interruptHookPreflightPIDs(t, runnerFile, cmpPIDFile)
 	awaitHookPreflightCancellation(t, done, cmd)
 	assertHookPreflightStateRemoved(t, stateDir)
@@ -306,7 +306,7 @@ func killRecordedGroups(t *testing.T, data []byte, seen map[int]bool) {
 	}
 }
 
-func waitForHookPreflightCmp(t *testing.T, entered string, done <-chan error, cmd *exec.Cmd, outputPath string) {
+func waitForHookPreflightWitness(t *testing.T, entered, phase string, done <-chan error, cmd *exec.Cmd, outputPath string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -315,7 +315,7 @@ func waitForHookPreflightCmp(t *testing.T, entered string, done <-chan error, cm
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("preflight exited before cmp blocked: %v", err)
+			t.Fatalf("preflight exited before %s: %v", phase, err)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -330,7 +330,7 @@ func waitForHookPreflightCmp(t *testing.T, entered string, done <-chan error, cm
 	if err != nil {
 		t.Errorf("read harness output: %v", err)
 	}
-	t.Fatalf("ownership cmp did not block: %s", data)
+	t.Fatalf("preflight did not reach %s: %s", phase, data)
 }
 
 func interruptHookPreflightPIDs(t *testing.T, paths ...string) {
