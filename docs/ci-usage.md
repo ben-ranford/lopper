@@ -70,6 +70,9 @@ when the native job fails, is cancelled, or is skipped.
 If a helper fails after the subject tests finish, inspect the owner stderr in the
 receipt for the helper name. A collected nonzero exit includes up to 512 bytes
 of quoted helper stderr when available.
+
+For an explicit native Windows fixture root, choose a new directory below an existing local NTFS parent. Before allocation the Windows fixture reads the evidence directory and each existing ancestor of the proposed location by handle. It compares their volume serial numbers and file IDs. The new leaf has no file ID until it exists. Distinct siblings can share a parent. Missing identity information or different drive letters with the same volume serial stop selection before the owner writes the fixture.
+
 Before setup, its self-test exercises the allocator's fixed predicates with
 simulated SMB observations and isolated local scratch; it does not provision a
 share. Cleanup retains the allocation unless repeated share, current-user,
