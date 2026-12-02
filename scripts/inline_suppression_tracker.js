@@ -256,7 +256,11 @@ function isShellHashBoundary(content, index, expansionClosers) {
 
 function shellCurrentCommandFrame(state) {
   const frame = state.frames.at(-1);
-  return frame?.kind === 'command' || frame?.kind === 'subshell' ? frame : undefined;
+  return frame?.kind === 'command' || frame?.kind === 'subshell' || frame?.kind === 'root' ? frame : undefined;
+}
+
+function shellAtRoot(frames = []) {
+  return frames.length === 0 || (frames.length === 1 && frames[0].kind === 'root');
 }
 
 function makeShellWordIneligible(state) {
@@ -309,6 +313,9 @@ function finishShellWord(state, content, index) {
   else if (frame.word === 'in' && frame.caseMode === 'word') frame.caseMode = 'pattern';
   else if (shellWordClosesCase(frame)) endShellCase(frame);
   frame.commandStart = shellWordStartsCommand(frame);
+  // An assignment prefix permits another assignment before the command name.
+  frame.afterAssignment = frame.assignmentPrefix;
+  frame.assignmentPrefix = false;
   frame.timeOption = state.allowTimeOption && frame.commandStart && frame.word === 'time';
   frame.word = '';
   frame.wordEligible = true;
@@ -370,7 +377,7 @@ function readShellHereDocument(content, index, state, continuesInputOperator) {
   if (content[index - 1] === '<' && !shellCharacterIsEscaped(content, index - 1)) return undefined;
   const frame = state.frames.findLast((entry) => entry.kind !== 'group');
   if (frame?.kind === 'possible-subscript') state.unresolvedHereDocument = true;
-  if (frame && frame.kind !== 'command' && frame.kind !== 'subshell') return undefined;
+  if (frame && !['command', 'subshell', 'root'].includes(frame.kind)) return undefined;
   if (split) {
     state.unresolvedHereDocument = true;
     return undefined;
@@ -381,7 +388,7 @@ function readShellHereDocument(content, index, state, continuesInputOperator) {
     state.unresolvedHereDocument = true;
     return undefined;
   }
-  return { ...word, start: index, stripTabs, topLevel: state.frames.length === 0 };
+  return { ...word, start: index, stripTabs, topLevel: shellAtRoot(state.frames) };
 }
 
 function nextShellQuotedIndex(content, index, state) {
@@ -402,7 +409,7 @@ function nextShellQuotedIndex(content, index, state) {
 function shellDialect(file, firstLine) {
   const extension = typeof file === 'string' ? fileExtension(file) : '';
   if (extension !== 'sh') return extension;
-  const interpreter = /^#![ \t]*(?:\/(?:usr\/)?bin\/|\/usr\/bin\/env[ \t]+)(bash|ksh|zsh)(?:[ \t\r]|$)/.exec(firstLine);
+  const interpreter = /^#![ \t]*(?:\/(?:usr\/)?bin\/|\/usr\/bin\/env[ \t]+)(bash|dash|ksh|zsh)(?:[ \t\r]|$)/.exec(firstLine);
   return interpreter?.[1] ?? extension;
 }
 
@@ -447,7 +454,7 @@ function shellExpansionWidth(content, index, state) {
 function startsPossibleShellSubscript(content, index, state) {
   const afterIdentifier = index === 0 ? state.continuesIdentifier : /\w/.test(content[index - 1]);
   return state.recognizeHereDocuments && content[index] === '[' && !state.quote &&
-    afterIdentifier;
+    afterIdentifier && !/^\[\d+\]/.test(content.slice(index));
 }
 
 function shellContinuesIdentifier(content, lineContinues, startedInIdentifier) {
@@ -485,12 +492,19 @@ function closeShellFrame(state, frame) {
   state.quote = frame.returnQuote;
 }
 
+function resetShellCommandStart(frame) {
+  frame.commandStart = true;
+  frame.afterAssignment = false;
+  frame.timeOption = false;
+}
+
 function closeShellCommandFrame(state, frame, index, expansionClosers) {
   if (shellInCasePattern(frame)) {
     frame.caseMode = 'body';
-    frame.commandStart = true;
+    resetShellCommandStart(frame);
     return 1;
   }
+  if (frame.kind === 'root') return 1;
   closeShellFrame(state, frame);
   if (frame.kind === 'command' && !frame.standaloneCloser) expansionClosers.add(index);
   return 1;
@@ -503,15 +517,26 @@ function advanceShellCommandWord(content, index, frame, state) {
     return 1;
   }
   if (';|&'.includes(char)) {
-    frame.commandStart = true;
-    frame.timeOption = false;
+    resetShellCommandStart(frame);
     const width = frame.caseMode === 'body' ? shellCaseTerminatorWidth(content, index, state) : 0;
     if (width) {
       frame.caseMode = 'pattern';
       return width;
     }
-  } else if (!shellWordBoundary(char)) frame.word += char;
+  } else if (!shellWordBoundary(char)) {
+    frame.word += char;
+    if (char === '=' && isShellAssignment(frame)) frame.assignmentPrefix = true;
+  }
   return 1;
+}
+
+function isShellAssignment(frame) {
+  return frame && (frame.commandStart || frame.afterAssignment) && frame.wordEligible && !shellInCasePattern(frame) &&
+    /^[A-Za-z_]\w*(?:\[\d+\])?\+?=$/.test(frame.word);
+}
+
+function opensLiteralShellAssignment(state) {
+  return (state.dialect === 'bash' || state.dialect === 'sh') && isShellAssignment(shellCurrentCommandFrame(state));
 }
 
 function openShellGroup(state) {
@@ -553,12 +578,20 @@ function closeShellParenthesis(content, index, state, expansionClosers) {
     return 2;
   }
   if (shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
-  if (frame?.kind === 'group') closeShellFrame(state, frame);
+  if (frame?.kind === 'assignment') {
+    closeShellFrame(state, frame);
+    expansionClosers.add(index);
+  } else if (frame?.kind === 'group') closeShellFrame(state, frame);
   return 1;
 }
 
 function advanceShellFrame(content, index, state, expansionClosers) {
   const char = content[index];
+  if (char === '(' && opensLiteralShellAssignment(state)) {
+    finishShellWord(state);
+    enterShellExpansion(state, 'assignment');
+    return 1;
+  }
   const declaratorWidth = finishShellFrameWord(content, index, state);
   if (declaratorWidth) return declaratorWidth;
   if (char === ')') return closeShellParenthesis(content, index, state, expansionClosers);
@@ -583,10 +616,7 @@ function finishShellLine(state, lineContinues) {
   if (state.quote || lineContinues) return;
   finishShellWord(state);
   const frame = shellCurrentCommandFrame(state);
-  if (frame) {
-    frame.commandStart = true;
-    frame.timeOption = false;
-  }
+  if (frame) resetShellCommandStart(frame);
 }
 
 function isShellCommentStart(content, index, state, expansionClosers, literalHashIndices) {
@@ -689,6 +719,7 @@ function scanShellLine(content, file, initialState = {}, recognizeHereDocuments 
     continuesIdentifier: initialState.continuesIdentifier,
     recognizeHereDocuments,
   };
+  if (state.frames.length === 0 && !state.quote) enterShellExpansion(state, 'root');
   const inert = captureHereDocument ? shellHereDocumentAudit(state) : undefined;
   let firstHereDocument;
   const expansionClosers = new Set();
@@ -1981,7 +2012,7 @@ function scanHereDocumentBody(lines, document, layout, trustedData, depth) {
 }
 
 function declaresTopLevelCat(line, state, depth) {
-  if (depth !== 0 || state.quote || state.frames?.length || state.lineContinues) return false;
+  if (depth !== 0 || state.quote || !shellAtRoot(state.frames) || state.lineContinues) return false;
   return /^[ \t]*cat[ \t]*\([ \t]*\)/.test(line) ||
     /^[ \t]*function[ \t]+cat(?:[ \t]*(?:[({]|$)|[ \t]+#)/.test(line);
 }

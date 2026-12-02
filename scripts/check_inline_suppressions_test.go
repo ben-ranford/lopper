@@ -1360,7 +1360,7 @@ type namedShellBoundary struct {
 	shellBoundaryCase
 }
 
-func shellDialectBoundaryCases(t *testing.T) []namedShellBoundary {
+func readShellBoundaryCases(t *testing.T, fixturePath string) []namedShellBoundary {
 	t.Helper()
 	var fixtures []struct {
 		File        string
@@ -1370,7 +1370,7 @@ func shellDialectBoundaryCases(t *testing.T) []namedShellBoundary {
 		Suffix      string
 		WantComment bool
 	}
-	readJSONConfig(t, "scripts/testdata/shell_dialect_boundaries.json", &fixtures)
+	readJSONConfig(t, fixturePath, &fixtures)
 
 	cases := make([]namedShellBoundary, 0, len(fixtures))
 	for _, fixture := range fixtures {
@@ -1391,7 +1391,8 @@ func shellFileBoundaryCases(t *testing.T) []namedShellBoundary {
 	for _, tc := range shellBoundaryCases() {
 		cases = append(cases, namedShellBoundary{"build.sh", tc})
 	}
-	cases = append(cases, shellDialectBoundaryCases(t)...)
+	cases = append(cases, readShellBoundaryCases(t, "scripts/testdata/shell_array_boundaries.json")...)
+	cases = append(cases, readShellBoundaryCases(t, "scripts/testdata/shell_dialect_boundaries.json")...)
 	return append(cases,
 		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed case", "value=$(time case choice in\n", "choice)#", "printf selected;; esac)\n", true}},
 		namedShellBoundary{"build.ksh", shellBoundaryCase{"timed group", "value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true}},
