@@ -6,6 +6,8 @@ import (
 	"testing"
 )
 
+const codeQLActionRevision = "915412ff23e8b7659517e607487dbeae018f2934"
+
 func TestExistingWorkflowsKeepExplicitJobPermissions(t *testing.T) {
 	t.Parallel()
 
@@ -71,6 +73,12 @@ func TestCodeQLWorkflowContract(t *testing.T) {
 
 	goAnalyze := workflowStepByName(t, workflow.Jobs, "analyze-go", "Perform CodeQL analysis")
 	jsAnalyze := workflowStepByName(t, workflow.Jobs, "analyze-javascript-typescript", "Perform CodeQL analysis")
+	assertWorkflowStringValues(t, []workflowStringValue{
+		{label: "Go CodeQL init", got: goInit.Uses, want: "github/codeql-action/init@" + codeQLActionRevision},
+		{label: "JavaScript CodeQL init", got: jsInit.Uses, want: "github/codeql-action/init@" + codeQLActionRevision},
+		{label: "Go CodeQL analysis", got: goAnalyze.Uses, want: "github/codeql-action/analyze@" + codeQLActionRevision},
+		{label: "JavaScript CodeQL analysis", got: jsAnalyze.Uses, want: "github/codeql-action/analyze@" + codeQLActionRevision},
+	})
 	if goAnalyze.With["category"] != "/language:go" || jsAnalyze.With["category"] != "/language:javascript-typescript" {
 		t.Fatalf("CodeQL categories = %q, %q", goAnalyze.With["category"], jsAnalyze.With["category"])
 	}
@@ -125,7 +133,7 @@ func TestScorecardWorkflowContract(t *testing.T) {
 		t.Fatalf("Scorecard analysis inputs = %#v", analysis.With)
 	}
 	upload := workflowStepByName(t, workflow.Jobs, "analysis", "Upload SARIF to code scanning")
-	if upload.Uses != "github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934" || upload.With["sarif_file"] != "results.sarif" {
+	if upload.Uses != "github/codeql-action/upload-sarif@"+codeQLActionRevision || upload.With["sarif_file"] != "results.sarif" {
 		t.Fatalf("Scorecard SARIF upload = uses %q with %#v", upload.Uses, upload.With)
 	}
 
