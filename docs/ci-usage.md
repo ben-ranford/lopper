@@ -41,7 +41,10 @@ Stable release automation:
 ## PR verification performance
 
 PR runs share a concurrency group per workflow and PR number. New pushes, body/title
-edits, and label changes cancel superseded runs; manual dispatches run independently.
+edits, and label changes cancel superseded runs. Manual dispatches run independently.
+The verification summaries and PR report publisher stop when the workflow is cancelled.
+For an active run, each summary still requires every dependency to succeed. The queue
+and protected reuse check require evidence from the latest PR run.
 Metadata triggers remain enabled because regression proof and memory approval depend
 on the current PR title, body, and labels. See GitHub's
 [concurrency documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency).
