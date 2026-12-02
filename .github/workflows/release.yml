@@ -833,8 +833,8 @@ jobs:
 
           vsce_version="$(jq -er '.packages["node_modules/@vscode/vsce"].version' "${lockfile}")"
           vsce_integrity="$(jq -er '.packages["node_modules/@vscode/vsce"].integrity' "${lockfile}")"
-          if [ "${vsce_version}" != "4.0.0" ]; then
-            echo "Marketplace tooling lockfile must pin @vscode/vsce 4.0.0" >&2
+          if [ "${vsce_version}" != "4.1.1" ]; then
+            echo "Marketplace tooling lockfile must pin @vscode/vsce 4.1.1" >&2
             exit 1
           fi
           case "${vsce_integrity}" in
@@ -1217,8 +1217,8 @@ jobs:
             echo "Extracted Marketplace VSCE launcher resolves outside the locked package" >&2
             exit 1
           fi
-          jq -e '.packages["node_modules/@vscode/vsce"] | .version == "4.0.0" and (.integrity | startswith("sha512-"))' "${toolchain_dir}/package-lock.json" >/dev/null
-          jq -e '.version == "4.0.0"' "${toolchain_dir}/node_modules/@vscode/vsce/package.json" >/dev/null
+          jq -e '.packages["node_modules/@vscode/vsce"] | .version == "4.1.1" and (.integrity | startswith("sha512-"))' "${toolchain_dir}/package-lock.json" >/dev/null
+          jq -e '.version == "4.1.1"' "${toolchain_dir}/node_modules/@vscode/vsce/package.json" >/dev/null
           node_bin="$(command -v node)"
           test -x "${node_bin}"
 
@@ -1570,7 +1570,7 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
 
       - name: Sign release checksum manifest
         shell: /usr/bin/env -u BASH_ENV -u ENV -u PROMPT_COMMAND -u PS4 -u SHELLOPTS -u BASHOPTS /bin/bash --noprofile --norc -euo pipefail {0}
