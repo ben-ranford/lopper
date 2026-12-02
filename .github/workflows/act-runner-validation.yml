@@ -31,4 +31,6 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: act pull_request -W .github/workflows/ci.yml --job verify -s GITHUB_TOKEN
+        run: |
+          act pull_request -W .github/workflows/ci.yml --job verify-checks -s GITHUB_TOKEN
+          act pull_request -W .github/workflows/ci.yml --job verify-tests -s GITHUB_TOKEN
