@@ -124,7 +124,7 @@ func TestAllowedSourceAliasRequiresExistingInterpreter(t *testing.T) {
 
 func TestCachePresenceDoesNotReplaceInventoryLinkAdmission(t *testing.T) {
 	root := providerTestRoot(t)
-	runtime := filepath.Join(root, "Python", "3.13.16", "x64")
+	runtime := filepath.Join(root, "Python", "3.15.2", "x64")
 	if err := os.MkdirAll(runtime, 0700); err != nil {
 		t.Fatal(err)
 	}
