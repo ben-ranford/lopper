@@ -1140,7 +1140,7 @@ jobs:
           GOAUTH: 'off'
           REGRESSION_PROOF_GO_ROOT: ${{ steps.proof_runtime.outputs.go_root }}
         run: |
-          & $env:LOPPER_PROOF_GO test ./tools/regressionproof -run '^TestWindowsProof' -count=1
+          & $env:LOPPER_PROOF_GO test -tags regressionproof ./tools/regressionproof ./tools/nativecleanupowner ./scripts -run '^(TestWindowsProof|TestSubjectOutsideOwnerRoot$|TestNativeWindowsFixtureRootSelection$)' -count=1
 
       - *ci_proof_node_verify
 

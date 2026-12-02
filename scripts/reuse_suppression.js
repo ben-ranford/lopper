@@ -141,6 +141,22 @@ function requireCurrentEpoch(run, previous) {
   requireEvidence(run.id > previous.id || (run.id === previous.id && run.run_attempt >= previous.run_attempt), 'producer epoch regressed');
 }
 
+function requireSuccessfulProducer(current, selected, previous, snapshot) {
+  requireCurrentEpoch(current, selected);
+  if (previous) requireCurrentEpoch(current, previous);
+  const pending = NONTERMINAL.has(current.status) && current.conclusion === null;
+  requireEvidence(pending || (current.status === 'completed' && current.conclusion === 'success'), 'latest producer is not successful');
+  const knownSuccessful = [selected, previous].some((prior) => prior?.id === current.id &&
+    prior.run_attempt === current.run_attempt && prior.status === 'completed' && prior.conclusion === 'success');
+  requireEvidence(!(pending && knownSuccessful),
+    'successful producer became nonterminal without a new attempt');
+  if (current.run_attempt > selected.run_attempt ||
+      (previous && (current.id !== previous.id || current.run_attempt !== previous.run_attempt))) {
+    throw new CIDeferred(snapshot, 'superseded', current);
+  }
+  if (pending) throw new CIDeferred(snapshot, 'pending', current);
+}
+
 async function latestProducer(github, repo, snapshot, previous) {
   await assertLiveSnapshot(github, repo, snapshot);
   const { data: workflow } = await github.rest.actions.getWorkflow({ ...repo, workflow_id: 'ci.yml' });
@@ -178,19 +194,7 @@ async function latestProducer(github, repo, snapshot, previous) {
   } else {
     assertSelectedIdentity(current, workflow, snapshot);
   }
-  requireCurrentEpoch(current, selected);
-  if (previous) requireCurrentEpoch(current, previous);
-  const pending = NONTERMINAL.has(current.status) && current.conclusion === null;
-  requireEvidence(pending || (current.status === 'completed' && current.conclusion === 'success'), 'latest producer is not successful');
-  const knownSuccessful = [selected, previous].some((prior) => prior?.id === current.id &&
-    prior.run_attempt === current.run_attempt && prior.status === 'completed' && prior.conclusion === 'success');
-  requireEvidence(!(pending && knownSuccessful),
-    'successful producer became nonterminal without a new attempt');
-  if (current.run_attempt > selected.run_attempt ||
-      (previous && (current.id !== previous.id || current.run_attempt !== previous.run_attempt))) {
-    throw new CIDeferred(snapshot, 'superseded', current);
-  }
-  if (pending) throw new CIDeferred(snapshot, 'pending', current);
+  requireSuccessfulProducer(current, selected, previous, snapshot);
   // Keep the selected generation immutable across adapter work and rereads.
   return Object.freeze({ ...current });
 }

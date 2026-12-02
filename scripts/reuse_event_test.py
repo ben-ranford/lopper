@@ -552,6 +552,18 @@ class EventTests(unittest.TestCase):
         with self.assertRaisesRegex(event.EventError, "completed cancelled"):
             event.current_ci(api, SNAPSHOT)
 
+    def test_fork_ci_reference_uses_ascii_decimal_pull_numbers(self):
+        run = self.fork_ci_api().responses[PREFIX + "/actions/runs/41"]
+        reference = run["referenced_workflows"][0]
+        for value in ("1", "9" * 16):
+            with self.subTest(value=value):
+                reference["ref"] = f"refs/pull/{value}/merge"
+                self.assertEqual(event.fork_ci_reference(run, REPOSITORY, 10), (int(value), reference["sha"]))
+        for value in ("01", "1\N{FULLWIDTH DIGIT TWO}", "9" * 17):
+            with self.subTest(value=value), self.assertRaises(event.EventError):
+                reference["ref"] = f"refs/pull/{value}/merge"
+                event.fork_ci_reference(run, REPOSITORY, 10)
+
     def test_fork_ci_rejects_wrong_merge_or_changed_workflow(self):
         for scenario in ("wrong_ref", "wrong_head_repository", "ambiguous_reference",
                          "stale_parent", "changed_head_workflow", "changed_merge_workflow",
