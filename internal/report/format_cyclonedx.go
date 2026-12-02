@@ -13,6 +13,8 @@ import (
 	"github.com/ben-ranford/lopper/internal/references"
 
 	"github.com/ben-ranford/lopper/internal/report/internal/domain"
+
+	reportbaseline "github.com/ben-ranford/lopper/internal/report/baseline"
 )
 
 const (
@@ -216,7 +218,7 @@ func formatCycloneDXComponentProperties(dep DependencyReport, baselineDelta Depe
 	appendCycloneDXProperty(&props, "lopper:used-exports-count", strconv.Itoa(dep.UsedExportsCount))
 	appendCycloneDXProperty(&props, "lopper:total-exports-count", strconv.Itoa(dep.TotalExportsCount))
 	appendCycloneDXProperty(&props, "lopper:used-percent", formatCycloneDXFloat(dep.UsedPercent))
-	appendCycloneDXProperty(&props, "lopper:waste-percent", formatCycloneDXFloat(wasteFromDependency(dep)))
+	appendCycloneDXProperty(&props, "lopper:waste-percent", formatCycloneDXFloat(reportbaseline.WasteFromDependency(dep)))
 	appendCycloneDXProperty(&props, "lopper:estimated-unused-bytes", strconv.FormatInt(dep.EstimatedUnusedBytes, 10))
 	appendCycloneDXProperty(&props, "lopper:used-import-count", strconv.Itoa(len(dep.UsedImports)))
 	appendCycloneDXProperty(&props, "lopper:unused-import-count", strconv.Itoa(len(dep.UnusedImports)))
@@ -479,7 +481,7 @@ func cycloneDXDependencySortKey(dep DependencyReport) string {
 
 func buildCycloneDXDependencyInstances(reportData Report) []cycloneDXDependencyInstance {
 	dependencies := sortedCycloneDXDependencies(reportData.Dependencies)
-	baselineDeltas := baselineDependencyDeltasForDependencies(dependencies, reportData.BaselineComparison)
+	baselineDeltas := reportbaseline.DependencyDeltasForDependencies(dependencies, reportData.BaselineComparison)
 	instances := make([]cycloneDXDependencyInstance, 0, len(dependencies))
 	baseRefs := make([]string, 0, len(dependencies))
 	for _, dep := range dependencies {

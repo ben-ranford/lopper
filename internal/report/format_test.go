@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/ben-ranford/lopper/internal/report/internal/domain"
+
+	reportbaseline "github.com/ben-ranford/lopper/internal/report/baseline"
 )
 
 const (
@@ -263,9 +265,9 @@ func TestFormatPRComment(t *testing.T) {
 		Comparable:            true,
 		BaselinePresent:       true,
 		CurrentPresent:        true,
-		BaselineLoadCount:     intPointer(0),
-		CurrentLoadCount:      intPointer(2),
-		LoadCountDelta:        intPointer(2),
+		BaselineLoadCount:     new(0),
+		CurrentLoadCount:      new(2),
+		LoadCountDelta:        new(2),
 		BaselineCorrelation:   RuntimeCorrelationStaticOnly,
 		CurrentCorrelation:    RuntimeCorrelationRuntimeOnly,
 		NewRuntimeLoads:       true,
@@ -825,7 +827,7 @@ func TestFormatTableIncludesBaselineComparison(t *testing.T) {
 			Comparable:            true,
 			BaselinePresent:       true,
 			CurrentPresent:        true,
-			LoadCountDelta:        intPointer(2),
+			LoadCountDelta:        new(2),
 			NewRuntimeLoads:       true,
 			RuntimeOnlyRegression: true,
 		},
@@ -838,7 +840,7 @@ func TestFormatTableIncludesBaselineComparison(t *testing.T) {
 			Comparable:             true,
 			BaselinePresent:        true,
 			CurrentPresent:         true,
-			LoadCountDelta:         intPointer(-1),
+			LoadCountDelta:         new(-1),
 			RemovedRuntimeLoads:    true,
 			RuntimeOnlyImprovement: true,
 		},
@@ -972,7 +974,7 @@ func TestFormatRuntimeUsageFallbacks(t *testing.T) {
 		Comparable:          true,
 		BaselinePresent:     true,
 		CurrentPresent:      true,
-		LoadCountDelta:      intPointer(1),
+		LoadCountDelta:      new(1),
 		BaselineCorrelation: RuntimeCorrelationStaticOnly,
 		CurrentCorrelation:  RuntimeCorrelationOverlap,
 		ModulesChanged:      []RuntimeModuleDelta{{Module: "module", BaselineCount: 1, CurrentCount: 2, CountDelta: 1}},
@@ -995,7 +997,7 @@ func TestFormatRuntimeUsageFallbacks(t *testing.T) {
 	}
 }
 
-func TestRuntimeDeltaSortingAndHelperBranches(t *testing.T) {
+func TestRuntimeDeltaSortingAndFormatting(t *testing.T) {
 	if got := topRuntimeDeltas(nil, 3); len(got) != 0 {
 		t.Fatalf("expected empty top runtime deltas for nil input, got %#v", got)
 	}
@@ -1004,25 +1006,16 @@ func TestRuntimeDeltaSortingAndHelperBranches(t *testing.T) {
 	}
 
 	input := []DependencyDelta{
-		{Name: "b", Language: "go", RuntimeDelta: &RuntimeDelta{LoadCountDelta: intPointer(-5)}},
-		{Name: "a", Language: "go", RuntimeDelta: &RuntimeDelta{LoadCountDelta: intPointer(5)}},
-		{Name: "c", Language: "js-ts", RuntimeDelta: &RuntimeDelta{LoadCountDelta: intPointer(1)}},
+		{Name: "b", Language: "go", RuntimeDelta: &RuntimeDelta{LoadCountDelta: new(-5)}},
+		{Name: "a", Language: "go", RuntimeDelta: &RuntimeDelta{LoadCountDelta: new(5)}},
+		{Name: "c", Language: "js-ts", RuntimeDelta: &RuntimeDelta{LoadCountDelta: new(1)}},
 	}
 	got := topRuntimeDeltas(input, 2)
 	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "b" {
 		t.Fatalf("expected runtime delta sorting by magnitude then name, got %#v", got)
 	}
-	if got := runtimeDeltaLoadCount(nil); got != 0 {
+	if got := reportbaseline.RuntimeDeltaLoadCount(nil); got != 0 {
 		t.Fatalf("expected nil runtime delta load count to be zero, got %d", got)
-	}
-	if runtimeDeltaIsRegression(nil) || runtimeDeltaIsImprovement(&RuntimeDelta{}) {
-		t.Fatalf("nil/non-comparable runtime deltas should not classify")
-	}
-	currentModules := []RuntimeModuleUsage{{Module: "added", Count: 1}, {Module: "changed", Count: 3}}
-	baselineModules := []RuntimeModuleUsage{{Module: "removed", Count: 2}, {Module: "changed", Count: 1}}
-	added, removed, changed := compareRuntimeModuleUsage(currentModules, baselineModules)
-	if len(added) != 1 || len(removed) != 1 || len(changed) != 1 {
-		t.Fatalf("expected added/removed/changed module deltas, got added=%#v removed=%#v changed=%#v", added, removed, changed)
 	}
 }
 
