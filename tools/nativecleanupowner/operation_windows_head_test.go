@@ -20,15 +20,7 @@ func TestWindowsProofOwnerReportsSubjectPreparation(t *testing.T) {
 		{"missing Go", `{"state":"ready"}`, "start subject Go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := nativeTestDriver(t)
-			d.cfg.Subject = d.cfg.Root
-			d.goTool = filepath.Join(d.cfg.Root, "missing-go.exe")
-			d.allocationPath = filepath.Join(d.cfg.Root, "allocation.json")
-			if tc.contents != "" {
-				if err := os.WriteFile(d.allocationPath, []byte(tc.contents), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
+			d := newSubjectPreparationDriver(t, tc.contents)
 			r := d.startSubject(context.Background())
 			if r.Err == nil || !strings.HasPrefix(r.Err.Error(), "startup [subject-prepare]: "+tc.operation+": ") {
 				t.Fatalf("subject preparation error = %v", r.Err)
@@ -41,4 +33,19 @@ func TestWindowsProofOwnerReportsSubjectPreparation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newSubjectPreparationDriver(t *testing.T, contents string) *driver {
+	t.Helper()
+	d := nativeTestDriver(t)
+	d.cfg.Subject = d.cfg.Root
+	d.goTool = filepath.Join(d.cfg.Root, "missing-go.exe")
+	d.allocationPath = filepath.Join(d.cfg.Root, "allocation.json")
+	if contents == "" {
+		return d
+	}
+	if err := os.WriteFile(d.allocationPath, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
