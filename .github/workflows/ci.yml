@@ -2169,6 +2169,22 @@ jobs:
                 for (pos -= 2; pos >= 1 && substr(s, pos, 1) == "\\"; pos--) backslashes++
                 return backslashes % 2 == 0 && !(prior == ")" && shell_expansion_close == original_pos - 1)
               }
+              function shell_dialect(path, first,    ext) {
+                ext = tolower(path); sub(/^.*[.]/, "", ext)
+                if (ext != "sh" || first !~ /^#!/) return ext
+                sub(/^#![ \t]*/, "", first)
+                if (first ~ /^\/usr\/bin\/env[ \t]+/) sub(/^\/usr\/bin\/env[ \t]+/, "", first)
+                else if (first ~ /^\/(usr\/)?bin\//) sub(/^\/(usr\/)?bin\//, "", first)
+                else return ext
+                sub(/[ \t\r].*$/, "", first)
+                return first ~ /^(bash|ksh|zsh)$/ ? first : ext
+              }
+              function shell_case_terminator_width(s, i, dialect,    pair) {
+                if (substr(s, i, 3) == ";;&") return dialect == "bash" ? 3 : 0
+                pair = substr(s, i, 2)
+                if (pair == ";&") return dialect ~ /^(bash|ksh|zsh)$/ ? 2 : 0
+                return (pair == ";;" || (dialect == "zsh" && pair == ";|")) ? 2 : 0
+              }
               function shell_top_mode() { return substr(shell_modes, length(shell_frames), 1) }
               function shell_set_top_mode(mode) { shell_modes = substr(shell_modes, 1, length(shell_frames) - 1) mode }
               function shell_make_word_ineligible() { if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "n" }
@@ -2184,7 +2200,7 @@ jobs:
                 else if (shell_word == "in" && shell_top_mode() == "w") shell_set_top_mode("p")
                 else if (shell_word_closes_case()) shell_set_top_mode("n")
                 start = shell_word_starts_command() ? "y" : "n"
-                if (start == "y" && shell_word == "time" && tolower(fname) ~ /\.(bash|sh)$/) start = "t"
+                if (start == "y" && shell_word == "time" && current_shell_dialect ~ /^(bash|sh)$/) start = "t"
                 shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) start
                 shell_word = ""
                 shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "y"
@@ -2213,9 +2229,10 @@ jobs:
                   shell_push("u")
                 } else shell_push("g")
               }
-              function shell_mask_expansion_closers(s, initial_state,    i, c, n, top, arithmetic, result, line_continues) {
+              function shell_mask_expansion_closers(s, initial_state,    i, c, n, top, arithmetic, result, line_continues, width) {
                 shell_comment_index = 0
                 if (tolower(fname) !~ /\.(bash|ksh|sh|zsh)$/) { final_shell_state = ""; return s }
+                current_shell_dialect = shell_dialect(fname, full_lines[1])
                 split(initial_state, state_parts, SUBSEP)
                 shell_quote = state_parts[1]
                 shell_frames = state_parts[2]
@@ -2239,6 +2256,9 @@ jobs:
                   if (c == sprintf("%c", 39)) { shell_make_word_ineligible(); shell_quote = "s"; result = result c; i++; continue }
                   if (c == "\"") { shell_make_word_ineligible(); shell_quote = "d"; result = result c; i++; continue }
                   if (c == "`") { shell_make_word_ineligible(); shell_quote = "b"; result = result c; i++; continue }
+                  if (c ~ /^[<>]$/ && substr(s, i + 1, 1) == "(" && current_shell_dialect ~ /^(bash|ksh|zsh)$/ && substr(shell_frames, length(shell_frames), 1) != "a") {
+                    shell_make_word_ineligible(); shell_push("c"); result = result c "("; i += 2; continue
+                  }
                   if (c == "$" && substr(s, i + 1, 1) == "(") { shell_make_word_ineligible(); arithmetic = substr(s, i + 2, 1) == "("; shell_push(arithmetic ? "a" : "c"); shell_quote = ""; result = result c substr(s, i + 1, 1); if (arithmetic) result = result substr(s, i + 2, 1); i += (arithmetic ? 3 : 2); continue }
                   if (c == "$" && substr(s, i + 1, 1) == "{") { shell_make_word_ineligible(); shell_push("p"); shell_quote = ""; result = result c substr(s, i + 1, 1); i += 2; continue }
                   top = substr(shell_frames, length(shell_frames), 1)
@@ -2249,7 +2269,10 @@ jobs:
                   else if (c == ")" && top == "c") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else { shell_pop(); shell_expansion_close = i; result = result "x"; i++; continue } }
                   else if (c == ")" && top == "u") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else shell_pop() }
                   else if (c == ")" && top == "g") shell_pop()
-                  else if (c == ";" && substr(s, i + 1, 1) == ";" && top ~ /[cu]/ && shell_top_mode() == "b") shell_set_top_mode("p")
+                  else if (c == ";" && top ~ /[cu]/ && shell_top_mode() == "b" && (width = shell_case_terminator_width(s, i, current_shell_dialect))) {
+                    shell_set_top_mode("p"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y"
+                    result = result substr(s, i, width); i += width; continue
+                  }
                   else if (c == "|" && top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) shell_set_top_mode("f")
                   else if (c ~ /[;|&]/ && top ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y"
                   else if (!shell_word_boundary(c) && top ~ /[cu]/) shell_word = shell_word c
