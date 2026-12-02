@@ -3,6 +3,7 @@ package scripts
 import (
 	"archive/zip"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -421,7 +422,7 @@ func TestFeatureFlagCommentPublishersRecheckBeforeEachDuplicateDeletion(t *testi
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := runFeatureFlagPublisherFixture(t, featureFlagCommentPublisherScript(t, tt.step), map[string]any{
+			result := runFeatureFlagPublisherFixture(t, tt.step, map[string]any{
 				"env": tt.env,
 				"pullSequence": []map[string]any{
 					featureFlagPull(7, "open"),
@@ -619,7 +620,7 @@ func featureFlagMutationPublisherCases() []featureFlagPublisherCase {
 func assertFeatureFlagPublisherSkipsMutationAfterResolver(t *testing.T, state featureFlagPublisherStateCase, tt featureFlagPublisherCase) {
 	t.Helper()
 
-	result := runFeatureFlagPublisherFixture(t, featureFlagCommentPublisherScript(t, tt.step), map[string]any{
+	result := runFeatureFlagPublisherFixture(t, tt.step, map[string]any{
 		"env":          tt.env,
 		"pullSequence": state.pullSequence,
 		"comments":     []map[string]any{},
@@ -756,14 +757,6 @@ func featureFlagCommentResolverScript(t *testing.T) string {
 	return workflowStepByName(t, workflow.Jobs, "publish-comments", "Resolve triggering pull request and artifact").With["script"]
 }
 
-func featureFlagCommentPublisherScript(t *testing.T, stepName string) string {
-	t.Helper()
-
-	var workflow workflowConfig
-	readYAMLConfig(t, ".github/workflows/feature-flag-comment-publish.yml", &workflow)
-	return workflowStepByName(t, workflow.Jobs, "publish-comments", stepName).With["script"]
-}
-
 func featureFlagWorkflowRun(pulls []map[string]any) map[string]any {
 	return map[string]any{
 		"id":              100,
@@ -877,14 +870,45 @@ func boolToInt(value bool) int {
 	return 0
 }
 
-func runFeatureFlagPublisherFixture(t *testing.T, publisher string, fixture map[string]any) featureFlagPublisherFixtureResult {
-	t.Helper()
+const (
+	featureCommentEnabled = "${{ env.FEATURE_PR == 'true' || env.ENFORCEMENT_FAILED == 'true' }}"
+	releaseCommentEnabled = "${{ env.RELEASE_PR == 'true' }}"
+)
 
+func runFeatureFlagPublisherFixture(t *testing.T, stepName string, fixture map[string]any) featureFlagPublisherFixtureResult {
+	t.Helper()
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/feature-flag-comment-publish.yml", &workflow)
+	caller := workflowStepByName(t, workflow.Jobs, "publish-comments", stepName)
+	var action struct {
+		Runs struct{ Steps []workflowStepConfig }
+	}
+	readYAMLConfig(t, ".github/actions/sync-pr-comment/action.yml", &action)
+	if len(action.Runs.Steps) != 1 || caller.Uses != markedCommentAction {
+		t.Fatal("unexpected marked comment action")
+	}
+	flags := fixture["env"].(map[string]string)
+	var enabled bool
+	switch caller.With["enabled"] {
+	case featureCommentEnabled:
+		enabled = flags["FEATURE_PR"] == "true" || flags["ENFORCEMENT_FAILED"] == "true"
+	case releaseCommentEnabled:
+		enabled = flags["RELEASE_PR"] == "true"
+	default:
+		t.Fatal("unexpected publication condition")
+	}
+	bodyPath := filepath.Join(t.TempDir(), "report.md")
+	if err := os.WriteFile(bodyPath, []byte(caller.With["marker"]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture["env"] = map[string]string{
+		"COMMENT_ACTION_PATH": repoPath(t, ".github/actions/sync-pr-comment"),
+		"COMMENT_MARKER":      caller.With["marker"], "COMMENT_PULL_NUMBER": "7",
+		"COMMENT_CHECK_OPEN": caller.With["check-open"], "COMMENT_BODY_FILE": bodyPath,
+		"COMMENT_ENABLED": strconv.FormatBool(enabled),
+	}
 	return runFeatureFlagNodeFixture[featureFlagPublisherFixtureResult](t, featureFlagNodeFixtureConfig{
-		description: "feature flag comment publisher",
-		mode:        "publisher",
-		script:      publisher,
-		fixture:     fixture,
+		description: "feature flag comment publisher", mode: "publisher", script: action.Runs.Steps[0].With["script"], fixture: fixture,
 	})
 }
 
@@ -1281,23 +1305,20 @@ func assertTrustedFeatureFlagPublicationWorkflow(t *testing.T, publicationWorkfl
 	releaseComment := workflowStepByName(t, publicationWorkflow.Jobs, "publish-comments", "Sync release feature guidance comment on PR")
 	assertFeatureFlagPublicationSkipGuard(t, featureComment)
 	assertFeatureFlagPublicationSkipGuard(t, releaseComment)
-	assertWorkflowStringValues(t, []workflowStringValue{
-		{label: "feature flag comment action", got: featureComment.Uses, want: "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3"},
-		{label: "release feature comment action", got: releaseComment.Uses, want: "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3"},
-	})
-	assertWorkflowStepEnv(t, featureComment, "feature flag comment publication", map[string]string{
-		"FEATURE_COMMENT_BODY_PATH": "${{ runner.temp }}/feature-flag-comment-bodies/feature-flag-enforcement.md",
-	})
-	assertWorkflowStepEnv(t, releaseComment, "release feature comment publication", map[string]string{
-		"RELEASE_COMMENT_BODY_PATH": "${{ runner.temp }}/feature-flag-comment-bodies/release-feature-flag-comment.md",
-	})
-	assertTextContainsAll(t, featureComment.With["script"], "feature flag comment publication", []string{"process.env.PR_NUMBER", "process.env.FEATURE_COMMENT_BODY_PATH", "issue_number: prNumber"})
-	assertTextContainsAll(t, releaseComment.With["script"], "release feature comment publication", []string{"process.env.PR_NUMBER", "process.env.RELEASE_COMMENT_BODY_PATH", "issue_number: prNumber"})
-	for _, script := range []string{featureComment.With["script"], releaseComment.With["script"]} {
-		for _, forbidden := range []string{".artifacts/", "go run ./tools/featureflag", "process.env.FEATURE_SUMMARY_PATH", "process.env.RELEASE_SUMMARY_PATH"} {
-			if strings.Contains(script, forbidden) {
-				t.Fatalf("trusted feature flag comment publisher contains %q", forbidden)
-			}
+	for _, expected := range []struct {
+		step                  workflowStepConfig
+		marker, file, enabled string
+	}{
+		{featureComment, "<!-- lopper-feature-flag-enforcement -->", "feature-flag-enforcement.md", featureCommentEnabled},
+		{releaseComment, "<!-- lopper-feature-flag-release-pr -->", "release-feature-flag-comment.md", releaseCommentEnabled},
+	} {
+		want := map[string]string{
+			"pull-number": "${{ env.PR_NUMBER }}", "marker": expected.marker,
+			"body-file": "${{ runner.temp }}/feature-flag-comment-bodies/" + expected.file,
+			"enabled":   expected.enabled, "check-open": "true",
+		}
+		if expected.step.Uses != markedCommentAction || !maps.Equal(expected.step.With, want) || !expected.step.ContinueOnError {
+			t.Fatalf("invalid trusted comment publisher %s: %#v", expected.step.Name, expected.step)
 		}
 	}
 

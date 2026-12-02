@@ -254,6 +254,8 @@ Preview action modes are explicitly gated:
 
 ### Pull request comment workflow
 
+The publisher updates the first bot comment with the report marker and deletes later matches in GitHub’s listing order. Setting `enabled` to `false` removes all matching comments. The repository uses this action for memory, dependency delta, coverage, and both feature flag reports.
+
 ```yaml
 name: lopper-pr
 on:
@@ -311,7 +313,8 @@ jobs:
           advisory-source: security/lopper-advisories.yml
           threshold-reachable-vulnerability-priority: high
 
-      - name: Upsert Lopper PR comment
+      - name: Render Lopper PR comment
+        id: render_comment
         if: ${{ always() }}
         uses: actions/github-script@373c709c69115d41ff229c7e5df9f8788daa9553
         with:
@@ -324,34 +327,15 @@ jobs:
               ? `${marker}\n${fs.readFileSync(reportPath, 'utf8').trim()}`
               : `${marker}\n## Lopper\n\nLopper did not produce a PR report.`;
 
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              per_page: 100,
-            });
-            const existing = comments.find(
-              (comment) =>
-                comment.user?.type === 'Bot' &&
-                typeof comment.body === 'string' &&
-                comment.body.includes(marker),
-            );
+            fs.writeFileSync(require('node:path').join(process.env.RUNNER_TEMP, 'lopper-comment.md'), body, { flag: 'wx' });
 
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
-              });
-            }
+      - name: Sync Lopper PR comment
+        if: ${{ always() && steps.render_comment.outcome == 'success' }}
+        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@4415765d8311a8fae0ffe7edcc0866b9e32523b1
+        with:
+          pull-number: ${{ github.event.pull_request.number }}
+          marker: '<!-- lopper-pr-report -->'
+          body-file: ${{ runner.temp }}/lopper-comment.md
 
       - name: Enforce Lopper threshold
         if: ${{ steps.lopper.outcome == 'failure' }}

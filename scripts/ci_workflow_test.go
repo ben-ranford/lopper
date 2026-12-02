@@ -32,6 +32,8 @@ type pullRequestTargetTriggerWorkflow struct {
 	On pullRequestTargetWorkflowOn `yaml:"on"`
 }
 
+const markedCommentAction = "ben-ranford/lopper/.github/actions/sync-pr-comment@4415765d8311a8fae0ffe7edcc0866b9e32523b1"
+
 type workflowActionCheck struct {
 	jobName   string
 	stepName  string
@@ -59,9 +61,9 @@ func TestCIWorkflowPinsPrivilegedVerifyActions(t *testing.T) {
 		{"verify-checks", "Upload PR report inputs", "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", "verify PR report upload"},
 		{"verify-checks", "Upload binary artifact", "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", "verify binary upload"},
 		{"publish-pr-reports", "Download PR report inputs", "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", "PR report download"},
-		{"publish-pr-reports", "Comment memory benchmark report on PR", "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3", "memory benchmark comment"},
-		{"publish-pr-reports", "Comment lopper report on PR", "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3", "lopper report comment"},
-		{"publish-pr-reports", "Comment on coverage failure", "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3", "coverage failure comment"},
+		{"publish-pr-reports", "Comment memory benchmark report on PR", markedCommentAction, "memory benchmark comment"},
+		{"publish-pr-reports", "Comment lopper report on PR", markedCommentAction, "lopper report comment"},
+		{"publish-pr-reports", "Comment on coverage failure", markedCommentAction, "coverage failure comment"},
 	} {
 		step := workflowStepByName(t, workflow.Jobs, check.jobName, check.stepName)
 		if step.Uses != check.wantUses {
