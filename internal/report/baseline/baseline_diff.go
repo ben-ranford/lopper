@@ -13,14 +13,14 @@ import (
 	"github.com/ben-ranford/lopper/internal/report/scoring"
 )
 
-var ErrBaselineMissing = errors.New("baseline report is missing summary data")
-var ErrBaselineAmbiguousIdentityBridge = errors.New("baseline dependency identity bridge is ambiguous")
+var ErrMissing = errors.New("baseline report is missing summary data")
+var ErrAmbiguousIdentityBridge = errors.New("baseline dependency identity bridge is ambiguous")
 
-func ApplyBaseline(current, baseline model.Report) (model.Report, error) {
-	return ApplyBaselineWithKeys(current, baseline, "", "")
+func Apply(current, baseline model.Report) (model.Report, error) {
+	return ApplyWithKeys(current, baseline, "", "")
 }
 
-func ApplyBaselineWithKeys(current, baseline model.Report, baselineKey, currentKey string) (model.Report, error) {
+func ApplyWithKeys(current, baseline model.Report, baselineKey, currentKey string) (model.Report, error) {
 	currentSummary := current.Summary
 	if currentSummary == nil {
 		currentSummary = domain.ComputeSummary(current.Dependencies)
@@ -32,7 +32,7 @@ func ApplyBaselineWithKeys(current, baseline model.Report, baselineKey, currentK
 		baselineSummary = domain.ComputeSummary(baseline.Dependencies)
 	}
 	if baselineSummary == nil {
-		return current, ErrBaselineMissing
+		return current, ErrMissing
 	}
 	if baselineSummary.TotalExportsCount == 0 {
 		return current, fmt.Errorf("baseline total exports count is zero")
@@ -46,7 +46,7 @@ func ApplyBaselineWithKeys(current, baseline model.Report, baselineKey, currentK
 	delta := currentWaste - baselineWaste
 	current.WasteIncreasePercent = &delta
 
-	comparison, err := ComputeBaselineComparisonChecked(current, baseline)
+	comparison, err := CompareChecked(current, baseline)
 	if err != nil {
 		return current, err
 	}
@@ -57,11 +57,11 @@ func ApplyBaselineWithKeys(current, baseline model.Report, baselineKey, currentK
 	return current, nil
 }
 
-func ComputeBaselineComparisonChecked(current, baseline model.Report) (model.BaselineComparison, error) {
+func CompareChecked(current, baseline model.Report) (model.BaselineComparison, error) {
 	return computeBaselineComparison(current, baseline, PairDependencyInstancesChecked)
 }
 
-func ComputeBaselineComparison(current, baseline model.Report) model.BaselineComparison {
+func Compare(current, baseline model.Report) model.BaselineComparison {
 	return computeBaselineComparisonFromPairs(current, baseline, PairDependencyInstances(current.Dependencies, baseline.Dependencies))
 }
 
@@ -154,7 +154,7 @@ func PairDependencyInstances(current, baseline []model.DependencyReport) []Depen
 	if err == nil {
 		return pairs
 	}
-	if !errors.Is(err, ErrBaselineAmbiguousIdentityBridge) {
+	if !errors.Is(err, ErrAmbiguousIdentityBridge) {
 		return nil
 	}
 	return pairDependencyInstancesUnbridged(current, baseline)
@@ -333,7 +333,7 @@ func singleDependencyIdentityBridge(rawKey string, currentKeys []string, current
 
 func ambiguousDependencyIdentityBridgeError(rawKey string, current, baseline dependencyRawKeyGroup) error {
 	language, name, _ := strings.Cut(rawKey, "\x00")
-	return fmt.Errorf("%w for %s/%s (current anonymous=%d current stable=%d baseline anonymous=%d baseline stable=%d): regenerate the baseline with an identity-capable lopper version", ErrBaselineAmbiguousIdentityBridge, language, name, current.anonymousCount, current.stableCount, baseline.anonymousCount, baseline.stableCount)
+	return fmt.Errorf("%w for %s/%s (current anonymous=%d current stable=%d baseline anonymous=%d baseline stable=%d): regenerate the baseline with an identity-capable lopper version", ErrAmbiguousIdentityBridge, language, name, current.anonymousCount, current.stableCount, baseline.anonymousCount, baseline.stableCount)
 }
 
 func pairDependencyInstancesForKey(key string, current, baseline []model.DependencyReport) []DependencyInstancePair {
@@ -1053,7 +1053,7 @@ func alignFallbackDependencyDeltas(aligned []*model.DependencyDelta, sorted []ba
 	}
 }
 
-func BaselineRuntimeDeltasForDependencies(dependencies []model.DependencyReport, comparison *model.BaselineComparison) []*model.RuntimeDelta {
+func RuntimeDeltasForDependencies(dependencies []model.DependencyReport, comparison *model.BaselineComparison) []*model.RuntimeDelta {
 	alignedDependencyDeltas := DependencyDeltasForDependencies(dependencies, comparison)
 	alignedRuntimeDeltas := make([]*model.RuntimeDelta, len(alignedDependencyDeltas))
 	for index, delta := range alignedDependencyDeltas {
@@ -1339,15 +1339,6 @@ func WastePercent(summary *model.Summary) (float64, bool) {
 	return 100 - summary.UsedPercent, true
 }
 
-func newlyDeniedLicensesByInstances(currentByKey, baselineByKey map[string][]model.DependencyReport) []model.DeniedLicenseDelta {
-	items := make([]model.DeniedLicenseDelta, 0)
-	for _, key := range sortedDependencyInstanceKeys(currentByKey, baselineByKey) {
-		appendNewlyDeniedLicenseDeltas(&items, pairDependencyInstancesForKey(key, currentByKey[key], baselineByKey[key]))
-	}
-	sortDeniedLicenseDeltas(items)
-	return items
-}
-
 func newlyDeniedLicensesFromPairs(pairs []DependencyInstancePair) []model.DeniedLicenseDelta {
 	items := make([]model.DeniedLicenseDelta, 0)
 	appendNewlyDeniedLicenseDeltas(&items, pairs)
@@ -1389,10 +1380,6 @@ func deniedLicenseSPDX(dep model.DependencyReport) string {
 	return dep.License.SPDX
 }
 
-func newlyDeniedLicenses(currentByKey, baselineByKey map[string]model.DependencyReport) []model.DeniedLicenseDelta {
-	return newlyDeniedLicensesByInstances(singletonDependencyInstances(currentByKey), singletonDependencyInstances(baselineByKey))
-}
-
 func isDenied(dep model.DependencyReport) bool {
 	return dep.License != nil && dep.License.Denied
 }
@@ -1416,15 +1403,6 @@ func reachableVulnerabilityCount(dep model.DependencyReport) int {
 
 func hasNewReachableVulnerabilities(current, baseline model.DependencyReport) bool {
 	return len(newReachableVulnerabilityFindings(current, baseline)) > 0
-}
-
-func newlyReachableVulnerabilitiesByInstances(currentByKey, baselineByKey map[string][]model.DependencyReport) []model.VulnerabilityDelta {
-	items := make([]model.VulnerabilityDelta, 0)
-	for _, key := range sortedDependencyInstanceKeys(currentByKey, baselineByKey) {
-		appendNewReachableVulnerabilityDeltas(&items, pairDependencyInstancesForKey(key, currentByKey[key], baselineByKey[key]))
-	}
-	SortReachableVulnerabilityDeltas(items)
-	return items
 }
 
 func newlyReachableVulnerabilitiesFromPairs(pairs []DependencyInstancePair) []model.VulnerabilityDelta {
@@ -1489,10 +1467,6 @@ func vulnerabilityDeltaFromPair(pair DependencyInstancePair, finding model.Vulne
 	}
 }
 
-func newlyReachableVulnerabilities(currentByKey, baselineByKey map[string]model.DependencyReport) []model.VulnerabilityDelta {
-	return newlyReachableVulnerabilitiesByInstances(singletonDependencyInstances(currentByKey), singletonDependencyInstances(baselineByKey))
-}
-
 func newReachableVulnerabilityFindings(current, baseline model.DependencyReport) []model.VulnerabilityFinding {
 	baselineReachable := make(map[string]struct{}, len(baseline.Vulnerabilities))
 	for _, finding := range baseline.Vulnerabilities {
@@ -1513,14 +1487,4 @@ func newReachableVulnerabilityFindings(current, baseline model.DependencyReport)
 	}
 	domain.SortVulnerabilityFindings(items)
 	return items
-}
-
-// singletonDependencyInstances adapts legacy one-dependency-per-key maps to the
-// instance-aware baseline comparison without changing their identity keys.
-func singletonDependencyInstances(dependencies map[string]model.DependencyReport) map[string][]model.DependencyReport {
-	instances := make(map[string][]model.DependencyReport, len(dependencies))
-	for key, dep := range dependencies {
-		instances[key] = []model.DependencyReport{dep}
-	}
-	return instances
 }

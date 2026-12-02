@@ -27,7 +27,7 @@ func TestListAndInspectBaselineSnapshots(t *testing.T) {
 		t.Fatalf("save newer snapshot: %v", err)
 	}
 
-	catalog, err := ListBaselineSnapshots(dir, 1)
+	catalog, err := List(dir, 1)
 	if err != nil {
 		t.Fatalf("list snapshots: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestListAndInspectBaselineSnapshots(t *testing.T) {
 		t.Fatalf("missing report metadata: %#v", listed)
 	}
 
-	shown, err := InspectBaselineSnapshot(dir, "commit:abc123")
+	shown, err := Inspect(dir, "commit:abc123")
 	if err != nil {
 		t.Fatalf("inspect snapshot: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestListBaselineSnapshotsReturnsSafePerEntryDiagnostics(t *testing.T) {
 		t.Fatalf("write non-snapshot: %v", err)
 	}
 
-	catalog, err := ListBaselineSnapshots(dir, 10)
+	catalog, err := List(dir, 10)
 	if err != nil {
 		t.Fatalf("list diagnostic catalog: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestListAndInspectBaselineSnapshotsHandlesEmptyReportSummary(t *testing.T) 
 		t.Fatalf("save empty snapshot: %v", err)
 	}
 
-	catalog, err := ListBaselineSnapshots(dir, 10)
+	catalog, err := List(dir, 10)
 	if err != nil {
 		t.Fatalf("list empty snapshot: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestListAndInspectBaselineSnapshotsHandlesEmptyReportSummary(t *testing.T) 
 		t.Fatalf("expected zero-value summary for empty snapshot, got %#v", catalog.Snapshots[0].Summary)
 	}
 
-	shown, err := InspectBaselineSnapshot(dir, "label:empty")
+	shown, err := Inspect(dir, "label:empty")
 	if err != nil {
 		t.Fatalf("inspect empty snapshot: %v", err)
 	}
@@ -150,10 +150,10 @@ func TestBaselineSnapshotLegacyFallbackRejectsCollidingKey(t *testing.T) {
 	if err != nil || key != "label:a/b" || path != legacyPath || loaded.Summary == nil {
 		t.Fatalf("legacy fallback failed: key=%q path=%q report=%#v err=%v", key, path, loaded, err)
 	}
-	if _, err := InspectBaselineSnapshot(dir, "label:a?b"); !errors.Is(err, ErrBaselineKeyMismatch) {
+	if _, err := Inspect(dir, "label:a?b"); !errors.Is(err, ErrKeyMismatch) {
 		t.Fatalf("expected colliding requested key mismatch, got %v", err)
 	}
-	if _, _, _, err := LoadSnapshot(dir, "label:a?b"); !errors.Is(err, ErrBaselineKeyMismatch) {
+	if _, _, _, err := LoadSnapshot(dir, "label:a?b"); !errors.Is(err, ErrKeyMismatch) {
 		t.Fatalf("expected keyed load mismatch, got %v", err)
 	}
 }
@@ -161,7 +161,7 @@ func TestBaselineSnapshotLegacyFallbackRejectsCollidingKey(t *testing.T) {
 func TestBaselineCatalogValidationBranches(t *testing.T) {
 	t.Parallel()
 
-	if _, err := ListBaselineSnapshots(t.TempDir(), 0); err == nil {
+	if _, err := List(t.TempDir(), 0); err == nil {
 		t.Fatalf("expected non-positive limit error")
 	}
 	if kind, value := baselineKeyType("owner:nightly"); kind != "custom" || value != "owner:nightly" {
@@ -173,17 +173,17 @@ func TestBaselineCatalogValidationBranches(t *testing.T) {
 	tests := []struct {
 		name     string
 		fileName string
-		mutate   func(*BaselineSnapshot)
+		mutate   func(*Snapshot)
 		want     string
 	}{
-		{name: "missing schema", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *BaselineSnapshot) { snapshot.BaselineSchemaVersion = "" }, want: "missing baseline schema"},
-		{name: "unsupported schema", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *BaselineSnapshot) { snapshot.BaselineSchemaVersion = "9.9.9" }, want: "unsupported baseline schema"},
-		{name: "missing key", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *BaselineSnapshot) { snapshot.Key = "" }, want: "missing baseline snapshot key"},
-		{name: "wrong filename", fileName: "wrong.json", mutate: func(*BaselineSnapshot) {}, want: "filename does not match"},
-		{name: "missing creation time", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *BaselineSnapshot) { snapshot.SavedAt = time.Time{} }, want: "missing baseline creation time"},
-		{name: "missing report schema", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *BaselineSnapshot) { snapshot.Report.SchemaVersion = "" }, want: "missing baseline report schema"},
-		{name: "missing report generation", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *BaselineSnapshot) { snapshot.Report.GeneratedAt = time.Time{} }, want: "missing baseline report generation"},
-		{name: "missing repo identity", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *BaselineSnapshot) { snapshot.Report.RepoPath = "" }, want: "missing baseline repository identity"},
+		{name: "missing schema", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *Snapshot) { snapshot.BaselineSchemaVersion = "" }, want: "missing baseline schema"},
+		{name: "unsupported schema", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *Snapshot) { snapshot.BaselineSchemaVersion = "9.9.9" }, want: "unsupported baseline schema"},
+		{name: "missing key", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *Snapshot) { snapshot.Key = "" }, want: "missing baseline snapshot key"},
+		{name: "wrong filename", fileName: "wrong.json", mutate: func(*Snapshot) {}, want: "filename does not match"},
+		{name: "missing creation time", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *Snapshot) { snapshot.SavedAt = time.Time{} }, want: "missing baseline creation time"},
+		{name: "missing report schema", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *Snapshot) { snapshot.Report.SchemaVersion = "" }, want: "missing baseline report schema"},
+		{name: "missing report generation", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *Snapshot) { snapshot.Report.GeneratedAt = time.Time{} }, want: "missing baseline report generation"},
+		{name: "missing repo identity", fileName: baselineutil.SnapshotFileName("label:valid"), mutate: func(snapshot *Snapshot) { snapshot.Report.RepoPath = "" }, want: "missing baseline repository identity"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,7 +210,7 @@ func TestBaselineCatalogLoadAndStoreErrors(t *testing.T) {
 	if _, _, _, err := LoadSnapshot(dir, "label:missing"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected missing keyed snapshot error, got %v", err)
 	}
-	if _, err := InspectBaselineSnapshot(dir, "label:missing"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := Inspect(dir, "label:missing"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected missing inspection error, got %v", err)
 	}
 	corruptName := baselineutil.SnapshotFileName("label:corrupt")
@@ -220,7 +220,7 @@ func TestBaselineCatalogLoadAndStoreErrors(t *testing.T) {
 	if _, _, _, err := LoadSnapshot(dir, "label:corrupt"); err == nil || !strings.Contains(err.Error(), "unexpected end of JSON") {
 		t.Fatalf("expected corrupt keyed load error, got %v", err)
 	}
-	if _, err := InspectBaselineSnapshot(dir, "label:corrupt"); err == nil || !strings.Contains(err.Error(), "decode baseline snapshot") {
+	if _, err := Inspect(dir, "label:corrupt"); err == nil || !strings.Contains(err.Error(), "decode baseline snapshot") {
 		t.Fatalf("expected corrupt inspection error, got %v", err)
 	}
 
@@ -232,7 +232,7 @@ func TestBaselineCatalogLoadAndStoreErrors(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlink not supported: %v", err)
 	}
-	if _, err := ListBaselineSnapshots(link, 10); err == nil || !strings.Contains(err.Error(), "path component must not be a symlink") {
+	if _, err := List(link, 10); err == nil || !strings.Contains(err.Error(), "path component must not be a symlink") {
 		t.Fatalf("expected symlinked store rejection, got %v", err)
 	}
 }
@@ -260,7 +260,7 @@ func TestBaselineCatalogDeterministicTieBreaks(t *testing.T) {
 		t.Fatalf("write compatible legacy duplicate: %v", err)
 	}
 
-	catalog, err := ListBaselineSnapshots(dir, 10)
+	catalog, err := List(dir, 10)
 	if err != nil {
 		t.Fatalf("list tied snapshots: %v", err)
 	}
