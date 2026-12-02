@@ -341,6 +341,9 @@ func TestWorkspacePathAndDedupeHelpers(t *testing.T) {
 	if _, ok := workspaceRelativeDir(repo, outsideDir); ok {
 		t.Fatalf("expected outside directory to be rejected")
 	}
+	if _, ok := workspaceRelativeDir(repo, "packages/web"); ok {
+		t.Fatalf("expected relative path comparison against absolute root to fail")
+	}
 
 	displayInside := workspaceDisplayPath(repo, filepath.Join(insideDir, testPackageJSONName))
 	if displayInside != filepath.Join("packages", "web", testPackageJSONName) {

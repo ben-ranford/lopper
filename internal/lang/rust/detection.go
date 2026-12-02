@@ -119,15 +119,15 @@ func addWorkspaceMemberRoot(repoPath, member string, roots map[string]struct{}) 
 	}
 	for _, candidate := range candidates {
 		candidate = filepath.Clean(candidate)
+		if !shared.IsPathWithin(repoPath, candidate) {
+			continue
+		}
 		info, statErr := os.Stat(candidate)
 		if statErr != nil || !info.IsDir() {
 			continue
 		}
 		manifestPath := filepath.Join(candidate, cargoTomlName)
 		if _, manifestErr := os.Stat(manifestPath); manifestErr != nil {
-			continue
-		}
-		if !isSubPath(repoPath, candidate) {
 			continue
 		}
 		roots[candidate] = struct{}{}

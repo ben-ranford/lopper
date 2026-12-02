@@ -4,7 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
+
+	"github.com/ben-ranford/lopper/internal/lang/shared"
 )
 
 type dependencyResolutionRequest struct {
@@ -32,7 +33,7 @@ func resolveDependencyRootFromDir(repoPath, startDir, dependency string) string 
 	if err != nil {
 		return ""
 	}
-	if !isPathWithin(absStart, absRepo) {
+	if !shared.IsPathWithin(absRepo, absStart) {
 		return ""
 	}
 
@@ -108,15 +109,4 @@ func resolveDependencyRootAtDir(rootDir, dependency string) (string, bool) {
 		return "", false
 	}
 	return root, true
-}
-
-func isPathWithin(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	if rel == ".." {
-		return false
-	}
-	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

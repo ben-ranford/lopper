@@ -215,6 +215,9 @@ func TestResolveDependencyRootFromDir(t *testing.T) {
 	if got := resolveDependencyRootFromDir(repo, workspaceDir, "react"); got != filepath.Join(repo, "node_modules", "react") {
 		t.Fatalf("unexpected dependency root: %q", got)
 	}
+	if got := resolveDependencyRootFromDir(repo, repo, "react"); got != filepath.Join(repo, "node_modules", "react") {
+		t.Fatalf("dependency lookup from the repository root returned %q", got)
+	}
 	if got := resolveDependencyRootFromDir("", workspaceDir, "react"); got != "" {
 		t.Fatalf("expected blank repo path to return empty root, got %q", got)
 	}
@@ -299,7 +302,7 @@ func TestDependencyCollectorMergeWorkspaceDeclarationsRespectsResolution(t *test
 	}
 }
 
-func TestResolveDependencyRootAtDirAndIsPathWithin(t *testing.T) {
+func TestResolveDependencyRootAtDir(t *testing.T) {
 	t.Parallel()
 
 	repo := t.TempDir()
@@ -316,16 +319,6 @@ func TestResolveDependencyRootAtDirAndIsPathWithin(t *testing.T) {
 	}
 	if _, ok := resolveDependencyRootAtDir(repo, "bad"); ok {
 		t.Fatalf("expected directory package.json to be rejected")
-	}
-
-	if !isPathWithin(filepath.Join(repo, "packages", "web"), repo) {
-		t.Fatalf("expected descendant path to be within repo")
-	}
-	if isPathWithin(filepath.Dir(repo), repo) {
-		t.Fatalf("expected parent path to be outside repo")
-	}
-	if isPathWithin("packages/web", repo) {
-		t.Fatalf("expected relative path comparison against absolute root to fail")
 	}
 }
 
