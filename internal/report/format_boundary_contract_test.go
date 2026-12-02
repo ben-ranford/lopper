@@ -3,11 +3,32 @@ package report_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ben-ranford/lopper/internal/report"
 )
+
+func TestReportTableViewRetainsCallerAggregates(t *testing.T) {
+	formatter := report.NewFormatter()
+	fixture := reportFormatBoundaryFixture(t)
+	fixture.Summary = &report.Summary{DependencyCount: 9, UsedExportsCount: 8, TotalExportsCount: 10, UsedPercent: 80}
+	page, err := formatter.FormatTableView(fixture)
+	if err != nil || !strings.Contains(page, "Summary: 9 deps, Used/Total: 8/10 (80.0%)") {
+		t.Fatalf("expected the supplied aggregate summary in the table view, got %q (%v)", page, err)
+	}
+	ordinary, err := formatter.Format(fixture, report.FormatTable)
+	if err != nil || !strings.Contains(ordinary, "Summary: 1 deps, Used/Total: 1/3 (33.3%)") {
+		t.Fatalf("expected the ordinary formatter to refresh the report summary, got %q (%v)", ordinary, err)
+	}
+}
+
+func TestReportVEXJustificationFacadeRetainsCanonicalValues(t *testing.T) {
+	if got := report.CycloneDXVEXJustification(" CODE_NOT_REACHABLE "); got != "code_not_reachable" {
+		t.Fatalf("unexpected canonical justification %q", got)
+	}
+}
 
 func TestReportFormatByteCompatibility(t *testing.T) {
 	fixture := reportFormatBoundaryFixture(t)
