@@ -104,14 +104,6 @@ func RecommendationPriorityRank(priority string) int {
 	return domain.RecommendationPriorityRank(priority)
 }
 
-// SortedUniqueTrimmedStrings normalizes report text collections by trimming
-// whitespace, discarding blank strings, removing duplicates, and sorting.
-// It never mutates values. Empty input returns nil; nonempty all-blank input
-// returns a non-nil empty slice.
-func SortedUniqueTrimmedStrings(values []string) []string {
-	return domain.SortedUniqueTrimmedStrings(values)
-}
-
 // FinalizeDerivedState refreshes report fields that are derived from dependency
 // state. Call it once after a sequence of dependency mutations and before the
 // report is serialized or compared.
