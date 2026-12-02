@@ -515,6 +515,17 @@ test('an adapter or download failure remains a failure even if a newer CI run is
   assert.equal(verifyReuseSuppression.isDeferred(new Error('Reuse suppression: CI verification deferred (pending)')), false);
 });
 
+test('stable evidence job supplies only a completed artifact validation step', async () => {
+  const fixture = harness();
+  const step = { name: 'suppression-artifact-200', number: 2, status: 'completed', conclusion: 'success' };
+  Object.assign(fixture.jobs[0], { name: 'suppression-evidence', steps: [step] });
+  assert.deepEqual(await fixture.verify(), receipt());
+  fixture.jobs[0].steps = [];
+  await assert.rejects(fixture.verify(), /invalid artifact locator/);
+  fixture.jobs[0].steps = [step, step];
+  await assert.rejects(fixture.verify(), /invalid artifact locator/);
+});
+
 test('binds the artifact window to exactly one successful listed producer job', async () => {
   for (const change of [
     (state) => { state.jobs = [makeJob()]; },

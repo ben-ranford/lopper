@@ -1,5 +1,6 @@
 'use strict';
 
+const { JOB_NAME: stableLocator, artifactStepID } = require('./reuse_suppression_locator');
 const { createPublicAPI } = require('./queue_me_public_api');
 
 const REPOSITORY = 'ben-ranford/lopper';
@@ -204,11 +205,16 @@ function assertJobIdentity(job, run, workflow, input, pull) {
 function jobArtifactID(job, run, workflow) {
   if (Object.hasOwn(workflow.jobs, job.name)) return undefined;
   const locator = workflow.suppressionLocator;
-  requireEvidence(locator && typeof job.name === 'string' && job.name.startsWith(locator.namePrefix), `unknown job ${String(job.name)} in ${workflow.name}; review the trusted job manifest.`);
+  requireEvidence(locator && typeof job.name === 'string' && (job.name === stableLocator || job.name.startsWith(locator.namePrefix)), `unknown job ${String(job.name)} in ${workflow.name}; review the trusted job manifest.`);
   // GitHub may retain the unevaluated name when a prior attempt was cancelled
   // before this job could start. Keep it in duplicate detection, never approval.
-  if (job.name === locator.unresolvedName && job.run_attempt < run.run_attempt &&
+  if ((job.name === locator.unresolvedName || job.name === stableLocator) && job.run_attempt < run.run_attempt &&
       job.status === 'completed' && BLOCKED_CONCLUSIONS.has(job.conclusion)) return null;
+  if (job.name === stableLocator) {
+    const id = artifactStepID(job);
+    requireEvidence(positive(id), 'missing or malformed suppression artifact step.');
+    return id;
+  }
   const match = /^suppression-artifact-([1-9]\d{0,15})$/.exec(job.name);
   const artifactId = match && Number(match[1]);
   requireEvidence(positive(artifactId) && job.name === `${locator.namePrefix}${artifactId}`, 'malformed suppression artifact locator.');
