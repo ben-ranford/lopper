@@ -16,7 +16,7 @@ func TestDependencyProjectionAlignsLegacyDeltaWithTheCurrentDependency(t *testin
 	comparison := &model.BaselineComparison{Dependencies: []model.DependencyDelta{{
 		Name: "sample", Language: "go", CurrentOrdinal: -1, RuntimeDelta: &model.RuntimeDelta{LoadCountDelta: new(2)},
 	}}}
-	got := BaselineRuntimeDeltasForDependencies(dependencies, comparison)
+	got := RuntimeDeltasForDependencies(dependencies, comparison)
 	if len(got) != 2 || got[0] != nil || RuntimeDeltaLoadCount(got[0]) != 0 || got[1] == nil || RuntimeDeltaLoadCount(got[1]) != 2 {
 		t.Fatalf("expected the legacy runtime change only at the matching row, got %v", got)
 	}
@@ -47,7 +47,7 @@ func TestNewDeniedLicensesUseStableLanguageAndNameOrder(t *testing.T) {
 		{Name: "gamma", Language: "js-ts", License: denied},
 		{Name: "alpha", Language: "go", License: denied},
 	}}
-	comparison := ComputeBaselineComparison(current, model.Report{})
+	comparison := Compare(current, model.Report{})
 	var names []string
 	for _, delta := range comparison.NewDeniedLicenses {
 		names = append(names, delta.Name)
