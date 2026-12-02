@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/ben-ranford/lopper/internal/references"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 var cycloneDXVEXJustificationValues = map[string]string{
@@ -121,7 +123,7 @@ func cycloneDXVulnerabilityRatings(finding VulnerabilityFinding) []cycloneDXVuln
 		return nil
 	}
 	return []cycloneDXVulnerabilityRating{{
-		Severity: normalizeSeverity(finding.Severity),
+		Severity: domain.NormalizeSeverity(finding.Severity),
 		Method:   "other",
 		Score:    finding.PriorityScore,
 	}}
@@ -132,7 +134,7 @@ func cycloneDXVulnerabilityAnalysisForFinding(finding VulnerabilityFinding) *cyc
 	justification := ""
 	response := []string{"update"}
 	detail := "reachable=" + strings.ToLower(strings.TrimSpace(boolString(finding.Reachable)))
-	if finding.VersionStatus == vulnerabilityVersionUnknown {
+	if finding.VersionStatus == domain.VulnerabilityVersionUnknown {
 		state = "in_triage"
 		detail += "; version_status=" + finding.VersionStatus
 	}
