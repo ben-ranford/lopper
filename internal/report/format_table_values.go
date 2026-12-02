@@ -3,6 +3,8 @@ package report
 import (
 	"fmt"
 	"strings"
+
+	"github.com/ben-ranford/lopper/internal/report/internal/domain"
 )
 
 func formatTopSymbols(symbols []SymbolUsage) string {
@@ -50,7 +52,7 @@ func formatVulnerabilities(findings []VulnerabilityFinding) string {
 		return "-"
 	}
 	sorted := append([]VulnerabilityFinding{}, findings...)
-	sortVulnerabilityFindings(sorted)
+	domain.SortVulnerabilityFindings(sorted)
 	parts := make([]string, 0, len(sorted))
 	for _, finding := range sorted {
 		versionStatus := formatVulnerabilityVersionStatusLabel(finding.VersionStatus)
