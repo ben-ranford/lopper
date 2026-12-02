@@ -20,10 +20,65 @@ type reuseWorkflowConfig struct {
 	Jobs        map[string]workflowJobConfig   `yaml:"jobs"`
 }
 
+func readReuseControllerAndProof(t *testing.T) reuseWorkflowConfig {
+	t.Helper()
+	var controller reuseWorkflowConfig
+	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &controller)
+	var proof struct {
+		On          map[string]workflowCallConfig `yaml:"on"`
+		Permissions map[string]string             `yaml:"permissions"`
+		Jobs        map[string]workflowJobConfig  `yaml:"jobs"`
+	}
+	readYAMLConfig(t, ".github/workflows/reuse-check-pair.yml", &proof)
+	if len(proof.On) != 1 || proof.On["workflow_call"].Inputs == nil ||
+		proof.Permissions == nil || len(proof.Permissions) != 0 {
+		t.Fatal("the proof worker can run only through a caller and must deny default token permissions")
+	}
+	for name, job := range proof.Jobs {
+		if _, exists := controller.Jobs[name]; exists {
+			t.Fatalf("proof worker reused the controller job name %q", name)
+		}
+		controller.Jobs[name] = job
+	}
+	return controller
+}
+
+func assertReuseProofRouting(t *testing.T, name string, job workflowJobConfig) {
+	t.Helper()
+	if job.Uses != "./.github/workflows/reuse-check-pair.yml" || !slices.Equal(job.Needs, workflowJobNeeds{"prepare"}) ||
+		len(job.Steps) != 0 || job.ContinueOnError {
+		t.Fatalf("%s must use the local protected worker after prepare", name)
+	}
+	assertWorkflowJobPermissions(t, job, name, map[string]string{
+		"actions": "read", "contents": "read", "pull-requests": "read", "statuses": "write",
+	})
+	if name == "verify" {
+		if !maps.Equal(job.With, map[string]string{
+			"snapshot":  "${{ needs.prepare.outputs.snapshot }}",
+			"readiness": "${{ needs.prepare.outputs.readiness }}",
+		}) {
+			t.Fatal("ordinary verification must use its prepared snapshot and readiness")
+		}
+		return
+	}
+	if job.If != "${{ needs.prepare.outputs.recovery != '' }}" ||
+		!maps.Equal(job.With, map[string]string{"recovery": "${{ toJSON(matrix.recovery) }}"}) {
+		t.Fatal("recovery must use only an exact request produced after controller invalidation")
+	}
+	var document yaml.Node
+	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &document)
+	strategy := workflowYAMLMappingValue(workflowYAMLMappingValue(workflowYAMLMappingValue(&document, "jobs"), name), "strategy")
+	parallel := workflowYAMLMappingValue(strategy, "max-parallel")
+	matrix := workflowYAMLMappingValue(workflowYAMLMappingValue(strategy, "matrix"), "recovery")
+	if job.Strategy.FailFast == nil || *job.Strategy.FailFast || parallel == nil || parallel.Value != "2" ||
+		matrix == nil || matrix.Value != "${{ fromJSON(needs.prepare.outputs.recovery) }}" {
+		t.Fatal("recovery fan-out must use the bounded prepared set and isolate failures")
+	}
+}
+
 func TestReuseWorkflowReceivesEvidenceInvalidationEvents(t *testing.T) {
 	t.Parallel()
-	var workflow reuseWorkflowConfig
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &workflow)
+	workflow := readReuseControllerAndProof(t)
 	for event, actions := range map[string][]string{
 		"pull_request_target": {"opened", "synchronize", "reopened", "edited", "ready_for_review", "closed"},
 		"issue_comment":       {"created", "edited"},
@@ -143,27 +198,25 @@ for readiness in ('blocked', 'waiting', 'ready'):
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("real producer pending-CI lifecycle regression: %v\n%s", err, output)
 	}
-	var workflow reuseWorkflowConfig
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &workflow)
+	workflow := readReuseControllerAndProof(t)
 	for _, phase := range []string{"analyze", "suppression"} {
-		if workflow.Jobs[phase].If != "${{ needs.prepare.outputs.readiness == 'ready' }}" {
+		if workflow.Jobs[phase].If != "${{ needs.bind.outputs.readiness == 'ready' }}" {
 			t.Fatalf("actual %s workflow gate would start proof before the tested ready output", phase)
 		}
 	}
-	if workflow.Jobs["publish"].If != "${{ always() && needs.prepare.outputs.snapshot != '' && needs.prepare.outputs.readiness != 'waiting' && needs.prepare.outputs.readiness != 'blocked' }}" {
+	if workflow.Jobs["publish"].If != "${{ always() && needs.bind.outputs.snapshot != '' && needs.bind.outputs.readiness != 'waiting' && needs.bind.outputs.readiness != 'blocked' }}" {
 		t.Fatal("actual publisher gate would turn the tested waiting snapshot into a failed head check")
 	}
 }
 
 func TestReuseWorkflowProtectsExecutableSourceAndCredentials(t *testing.T) {
 	t.Parallel()
-	var workflow reuseWorkflowConfig
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &workflow)
+	workflow := readReuseControllerAndProof(t)
 	if workflow.Permissions == nil || len(workflow.Permissions) != 0 {
 		t.Fatal("controller must deny permissions by default and grant them per job")
 	}
 	prepare := workflowJobByName(t, workflow.Jobs, "prepare")
-	for _, field := range []string{"snapshot", "base", "head", "pull_number", "readiness", "policy_source"} {
+	for _, field := range []string{"snapshot", "base", "head", "pull_number", "readiness", "policy_source", "recovery"} {
 		if prepare.Outputs[field] != "${{ steps.prepare.outputs."+field+" }}" {
 			t.Fatalf("prepared %s must retain its own trusted output binding", field)
 		}
@@ -174,11 +227,15 @@ func TestReuseWorkflowProtectsExecutableSourceAndCredentials(t *testing.T) {
 		}
 	}
 	for name, job := range workflow.Jobs {
+		if name == "verify" || name == "recover" {
+			assertReuseProofRouting(t, name, job)
+			continue
+		}
 		assertReuseJobProtectedCheckout(t, name, job)
 		assertReuseJobPermissionScope(t, name, job)
 	}
 	assertReuseAnalysisIsolation(t, workflow)
-	if strings.Contains(readConfig(t, ".github/workflows/reuse-check.yml"), "secrets.") {
+	if strings.Contains(readConfig(t, ".github/workflows/reuse-check.yml")+readConfig(t, ".github/workflows/reuse-check-pair.yml"), "secrets.") {
 		t.Fatal("reuse control and analysis must not receive repository secrets")
 	}
 }
@@ -214,7 +271,7 @@ func assertReuseJobPinsProtectedRevision(t *testing.T, name string, job workflow
 	}
 	wantRevision := "${{ github.workflow_sha }}"
 	if name == "analyze" || name == "suppression" {
-		wantRevision = "${{ needs.prepare.outputs.policy_source }}"
+		wantRevision = "${{ needs.bind.outputs.policy_source }}"
 	}
 	pin := job.Steps[1]
 	if !maps.Equal(pin.Env, map[string]string{"REUSE_SOURCE_SHA": wantRevision}) {
@@ -242,7 +299,7 @@ func assertReuseAnalysisIsolation(t *testing.T, workflow reuseWorkflowConfig) {
 		t.Fatal("analysis evidence must come from the protected analyzer step")
 	}
 	readSnapshot := workflowStepByName(t, workflow.Jobs, "analyze", "Read bound snapshot")
-	if readSnapshot.Env["REUSE_SNAPSHOT"] != "${{ needs.prepare.outputs.snapshot }}" {
+	if readSnapshot.Env["REUSE_SNAPSHOT"] != "${{ needs.bind.outputs.snapshot }}" {
 		t.Fatal("analysis must receive the same prepared snapshot as publication")
 	}
 	if !maps.Equal(analyze.Permissions, map[string]string{"contents": "read", "pull-requests": "read"}) {
@@ -261,13 +318,12 @@ func assertReuseAnalysisIsolation(t *testing.T, workflow reuseWorkflowConfig) {
 
 func TestReuseWorkflowSuppressionEvidenceUsesBoundReadonlySource(t *testing.T) {
 	t.Parallel()
-	var workflow reuseWorkflowConfig
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &workflow)
+	workflow := readReuseControllerAndProof(t)
 	job := workflowJobByName(t, workflow.Jobs, "suppression")
 	assertWorkflowJobPermissions(t, job, "suppression verifier", map[string]string{
 		"actions": "read", "contents": "read", "pull-requests": "read",
 	})
-	if !slices.Equal(job.Needs, workflowJobNeeds{"prepare"}) || job.Outputs["receipt"] != "${{ steps.suppression.outputs.receipt }}" {
+	if !slices.Equal(job.Needs, workflowJobNeeds{"bind"}) || job.Outputs["receipt"] != "${{ steps.suppression.outputs.receipt }}" {
 		t.Fatal("suppression verification must use the prepared revision and expose its own verified receipt")
 	}
 	step := workflowStepByName(t, workflow.Jobs, "suppression", "Verify exact CI suppression evidence")
@@ -275,7 +331,7 @@ func TestReuseWorkflowSuppressionEvidenceUsesBoundReadonlySource(t *testing.T) {
 		t.Fatal("suppression receipt must come from the protected GitHub API verifier")
 	}
 	assertWorkflowStepEnv(t, step, "suppression verifier", map[string]string{
-		"REUSE_SNAPSHOT": "${{ needs.prepare.outputs.snapshot }}", "GH_TOKEN": "${{ github.token }}",
+		"REUSE_SNAPSHOT": "${{ needs.bind.outputs.snapshot }}", "GH_TOKEN": "${{ github.token }}",
 	})
 	script := step.With["script"]
 	for _, binding := range []string{
@@ -294,17 +350,16 @@ func TestReuseWorkflowSuppressionEvidenceUsesBoundReadonlySource(t *testing.T) {
 
 func TestReuseWorkflowPublishesFailuresAndPreservesAnalysisOutcome(t *testing.T) {
 	t.Parallel()
-	var workflow reuseWorkflowConfig
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &workflow)
+	workflow := readReuseControllerAndProof(t)
 	publish := workflowJobByName(t, workflow.Jobs, "publish")
-	if !slices.Equal(publish.Needs, workflowJobNeeds{"prepare", "analyze", "suppression"}) {
+	if !slices.Equal(publish.Needs, workflowJobNeeds{"bind", "analyze", "suppression"}) {
 		t.Fatal("publication must wait for revision binding and both read-only evidence jobs")
 	}
-	if publish.If != "${{ always() && needs.prepare.outputs.snapshot != '' && needs.prepare.outputs.readiness != 'waiting' && needs.prepare.outputs.readiness != 'blocked' }}" {
+	if publish.If != "${{ always() && needs.bind.outputs.snapshot != '' && needs.bind.outputs.readiness != 'waiting' && needs.bind.outputs.readiness != 'blocked' }}" {
 		t.Fatal("publication must skip authenticated prepare waiting, but handle every real evidence failure")
 	}
 	for _, name := range []string{"analyze", "suppression"} {
-		if workflow.Jobs[name].If != "${{ needs.prepare.outputs.readiness == 'ready' }}" {
+		if workflow.Jobs[name].If != "${{ needs.bind.outputs.readiness == 'ready' }}" {
 			t.Fatalf("%s must wait for authenticated current CI before attempting proof", name)
 		}
 	}
@@ -332,7 +387,7 @@ func assertReusePublicationEvidenceBindings(t *testing.T, workflow reuseWorkflow
 	})
 	evidence := workflowStepByName(t, workflow.Jobs, "publish", "Read analysis evidence")
 	if !maps.Equal(evidence.Env, map[string]string{
-		"REUSE_RESULT": "${{ needs.analyze.outputs.result }}", "REUSE_SNAPSHOT": "${{ needs.prepare.outputs.snapshot }}",
+		"REUSE_RESULT": "${{ needs.analyze.outputs.result }}", "REUSE_SNAPSHOT": "${{ needs.bind.outputs.snapshot }}",
 		"REUSE_SUPPRESSION": "${{ needs.suppression.outputs.receipt }}",
 		"REUSE_DEFERRED":    "${{ needs.suppression.outputs.deferred }}",
 	}) {
@@ -343,12 +398,12 @@ func assertReusePublicationEvidenceBindings(t *testing.T, workflow reuseWorkflow
 func assertReusePublicationSerializesCorrections(t *testing.T) {
 	t.Helper()
 	var document yaml.Node
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &document)
+	readYAMLConfig(t, ".github/workflows/reuse-check-pair.yml", &document)
 	jobNode := workflowYAMLMappingValue(workflowYAMLMappingValue(&document, "jobs"), "publish")
 	concurrency := workflowYAMLMappingValue(jobNode, "concurrency")
 	group := workflowYAMLMappingValue(concurrency, "group")
 	cancel := workflowYAMLMappingValue(concurrency, "cancel-in-progress")
-	if group == nil || group.Value != "reuse-publish-${{ needs.prepare.outputs.pull_number }}" ||
+	if group == nil || group.Value != "reuse-publish-${{ needs.bind.outputs.pull_number }}" ||
 		cancel == nil || cancel.Value != "false" {
 		t.Fatal("all event types must serialize publication for the same PR without cancelling its correction")
 	}
@@ -368,8 +423,7 @@ func assertReuseJobPreservesFailures(t *testing.T, name string, job workflowJobC
 
 func TestReuseWorkflowEvidenceTransportPreservesLiteralData(t *testing.T) {
 	t.Parallel()
-	var workflow reuseWorkflowConfig
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &workflow)
+	workflow := readReuseControllerAndProof(t)
 	for _, testCase := range []struct{ name, result, receipt string }{
 		{"missing evidence", "", ""},
 		{"literal evidence", `{"policy_paths":["$(touch injected)","` + "`touch injected`" + `"]}`, `{"receipt":"$(touch injected)\nsecond line"}`},
@@ -420,12 +474,12 @@ func assertReuseTransportedFile(t *testing.T, directory, name, want string) {
 
 func TestReuseWorkflowDriverArgumentsPreservePathsAndJobOutcome(t *testing.T) {
 	t.Parallel()
-	var workflow reuseWorkflowConfig
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &workflow)
+	workflow := readReuseControllerAndProof(t)
 	for _, target := range []struct{ job, step, mode string }{
 		{"invalidate-base", "Invalidate previous base evidence", "invalidate-base"},
 		{"invalidate-base", "Invalidate previous base evidence", "invalidate-stack"},
 		{"prepare", "Bind current revisions and invalidate prior result", "prepare"},
+		{"bind", "Bind the exact protected proof inputs", "bind"},
 		{"analyze", "Analyze exact prospective merge", "analyze"},
 		{"publish", "Revalidate review and publish exact-head result", "publish"},
 	} {
@@ -755,10 +809,9 @@ func TestReuseWorkflowBootstrapRejectsReplacementAncestry(t *testing.T) {
 
 func reuseProtectedPinScript(t *testing.T) string {
 	t.Helper()
-	var workflow reuseWorkflowConfig
-	readYAMLConfig(t, ".github/workflows/reuse-check.yml", &workflow)
+	workflow := readReuseControllerAndProof(t)
 	canonical := workflowStepByName(t, workflow.Jobs, "prepare", "Pin immutable protected source").Run
-	for _, name := range []string{"invalidate-base", "prepare", "analyze", "suppression", "publish"} {
+	for _, name := range []string{"invalidate-base", "prepare", "bind", "analyze", "suppression", "publish"} {
 		pin := workflowStepByName(t, workflow.Jobs, name, "Pin immutable protected source")
 		if pin.Run != canonical {
 			t.Fatalf("%s must use the same tested protected-source bootstrap", name)

@@ -190,6 +190,20 @@ head or an owner `/reuse-check` comment runs analysis for the current pair.
 Events are asynchronous; the custom merge queue must also validate current
 revisions and authorization immediately before admission/merge.
 
+When an authenticated CI wakeup lacks a current PR association, the controller
+still invalidates eligible successes. After the full invalidation succeeds, it
+can schedule recovery for up to eight revoked PRs whose previous certification
+matched the exact listed pair and protected policy revision. The controller and
+each recovery job use the same protected proof workflow. At most two recovery
+jobs run concurrently.
+
+The worker checks that the current head, base, policy revision, and pending
+status still belong to its recovery request. It then checks current CI and runs
+the ordinary detector, suppression provenance, and policy review. The publisher
+checks the pending status again before writing success. Requests with stale
+revisions or unavailable evidence stay blocked. Requests beyond the bound
+remain pending and can use the documented owner refresh.
+
 The pending-CI lifecycle repair in [#1817](https://github.com/ben-ranford/lopper/pull/1817)
 treats an authenticated current CI run that is still queued or running as a
 scheduling wait. Preparation leaves `reuse-check` pending and skips proof jobs until a
