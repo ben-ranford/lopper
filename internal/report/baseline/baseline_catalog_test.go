@@ -1,4 +1,4 @@
-package report
+package baseline
 
 import (
 	"encoding/json"
@@ -10,6 +10,8 @@ import (
 	"time"
 
 	baselineutil "github.com/ben-ranford/lopper/internal/baseline"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 func TestListAndInspectBaselineSnapshots(t *testing.T) {
@@ -36,7 +38,7 @@ func TestListAndInspectBaselineSnapshots(t *testing.T) {
 	if listed.Key != "label:release-candidate" || listed.KeyType != "label" || listed.Label != "release-candidate" || listed.Commit != "" {
 		t.Fatalf("unexpected label metadata: %#v", listed)
 	}
-	if listed.RepoIdentity != "/repo/example" || listed.Summary.DependencyCount != 2 || listed.ReportSchemaVersion != SchemaVersion {
+	if listed.RepoIdentity != "/repo/example" || listed.Summary.DependencyCount != 2 || listed.ReportSchemaVersion != model.SchemaVersion {
 		t.Fatalf("missing report metadata: %#v", listed)
 	}
 
@@ -99,11 +101,11 @@ func TestListAndInspectBaselineSnapshotsHandlesEmptyReportSummary(t *testing.T) 
 
 	dir := t.TempDir()
 	now := time.Date(2026, time.July, 10, 1, 0, 0, 0, time.UTC)
-	report := Report{
-		SchemaVersion: SchemaVersion,
+	report := model.Report{
+		SchemaVersion: model.SchemaVersion,
 		GeneratedAt:   now,
 		RepoPath:      "/repo/empty",
-		Dependencies:  []DependencyReport{},
+		Dependencies:  []model.DependencyReport{},
 	}
 	if _, err := SaveSnapshot(dir, "label:empty", report, now); err != nil {
 		t.Fatalf("save empty snapshot: %v", err)
@@ -274,10 +276,10 @@ func TestBaselineCatalogDeterministicTieBreaks(t *testing.T) {
 	}
 }
 
-func baselineCatalogReport(generatedAt time.Time, dependencyCount int) Report {
-	dependencies := make([]DependencyReport, dependencyCount)
+func baselineCatalogReport(generatedAt time.Time, dependencyCount int) model.Report {
+	dependencies := make([]model.DependencyReport, dependencyCount)
 	for index := range dependencies {
-		dependencies[index] = DependencyReport{
+		dependencies[index] = model.DependencyReport{
 			Name:              "dep-" + string(rune('a'+index)),
 			Language:          "go",
 			UsedExportsCount:  1,
@@ -285,7 +287,7 @@ func baselineCatalogReport(generatedAt time.Time, dependencyCount int) Report {
 			UsedPercent:       50,
 		}
 	}
-	return Report{SchemaVersion: SchemaVersion, GeneratedAt: generatedAt, RepoPath: "/repo/example", Dependencies: dependencies}
+	return model.Report{SchemaVersion: model.SchemaVersion, GeneratedAt: generatedAt, RepoPath: "/repo/example", Dependencies: dependencies}
 }
 
 func jsonMarshal(value any) ([]byte, error) {

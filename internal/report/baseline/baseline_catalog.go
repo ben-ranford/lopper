@@ -1,4 +1,4 @@
-package report
+package baseline
 
 import (
 	"encoding/json"
@@ -9,19 +9,21 @@ import (
 	"time"
 
 	baselineutil "github.com/ben-ranford/lopper/internal/baseline"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 type BaselineSnapshotMetadata struct {
-	Key                   string    `json:"key"`
-	KeyType               string    `json:"keyType"`
-	Label                 string    `json:"label,omitempty"`
-	Commit                string    `json:"commit,omitempty"`
-	CreatedAt             time.Time `json:"createdAt"`
-	BaselineSchemaVersion string    `json:"baselineSchemaVersion"`
-	ReportSchemaVersion   string    `json:"reportSchemaVersion"`
-	RepoIdentity          string    `json:"repoIdentity"`
-	Summary               Summary   `json:"summary"`
-	File                  string    `json:"file"`
+	Key                   string        `json:"key"`
+	KeyType               string        `json:"keyType"`
+	Label                 string        `json:"label,omitempty"`
+	Commit                string        `json:"commit,omitempty"`
+	CreatedAt             time.Time     `json:"createdAt"`
+	BaselineSchemaVersion string        `json:"baselineSchemaVersion"`
+	ReportSchemaVersion   string        `json:"reportSchemaVersion"`
+	RepoIdentity          string        `json:"repoIdentity"`
+	Summary               model.Summary `json:"summary"`
+	File                  string        `json:"file"`
 }
 
 type BaselineStoreDiagnostic struct {
@@ -132,7 +134,7 @@ func decodeBaselineSnapshotMetadata(name string, data []byte) (BaselineSnapshotM
 	reportData := normalizeSnapshotReport(snapshot.Report)
 	summary := reportData.Summary
 	if summary == nil {
-		summary = &Summary{}
+		summary = &model.Summary{}
 	}
 	keyType, value := baselineKeyType(key)
 	metadata := BaselineSnapshotMetadata{
