@@ -47,13 +47,18 @@ func TestCommonActionFunctions(t *testing.T) {
 			if err != nil || string(stdout) != tt.stdout || stderr.String() != tt.stderr {
 				t.Fatalf("stdout = %q, stderr = %q, err = %v", stdout, stderr.String(), err)
 			}
-			got, err := os.ReadFile(output)
-			if tt.file == "" && os.IsNotExist(err) {
-				return
-			}
-			if tt.file == "" || err != nil || string(got) != tt.file {
-				t.Fatalf("output file = %q, want %q, err = %v", got, tt.file, err)
-			}
+			assertActionOutputFile(t, output, tt.file)
 		})
+	}
+}
+
+func assertActionOutputFile(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if want == "" && os.IsNotExist(err) {
+		return
+	}
+	if want == "" || err != nil || string(got) != want {
+		t.Fatalf("output file = %q, want %q, err = %v", got, want, err)
 	}
 }
