@@ -40,10 +40,6 @@ func AnnotateReachabilityConfidence(reportData *Report) {
 	scoring.AnnotateReachabilityConfidence(reportData)
 }
 
-func roundTo(value float64, places int) float64 {
-	return scoring.RoundTo(value, places)
-}
-
 func runtimeUsageCorrelation(usage *RuntimeUsage) RuntimeCorrelation {
 	return scoring.RuntimeUsageCorrelation(usage)
 }

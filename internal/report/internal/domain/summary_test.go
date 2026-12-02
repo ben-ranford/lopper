@@ -1,9 +1,27 @@
-package report
+package domain
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
+	"github.com/ben-ranford/lopper/internal/report/scoring"
+)
+
+func TestFinalizeDerivedStateAcceptsAbsentReport(t *testing.T) {
+	FinalizeDerivedState(nil)
+}
+
+func TestComputeSummaryOmitsUnspecifiedAdvisorySources(t *testing.T) {
+	summary := ComputeSummary([]model.DependencyReport{{
+		Name: "package", Vulnerabilities: []model.VulnerabilityFinding{{AdvisoryID: "fixture", Severity: "low"}},
+	}})
+	if summary.Vulnerabilities == nil || summary.Vulnerabilities.TotalFindings != 1 || summary.Vulnerabilities.Sources != nil {
+		t.Fatalf("expected one finding without unspecified sources, got %#v", summary)
+	}
+}
 
 func TestComputeLanguageBreakdown(t *testing.T) {
-	dependencies := []DependencyReport{
+	dependencies := []model.DependencyReport{
 		{Language: "js-ts", Name: "lodash", UsedExportsCount: 2, TotalExportsCount: 4},
 		{Language: "python", Name: "requests", UsedExportsCount: 1, TotalExportsCount: 2},
 		{Language: "js-ts", Name: "react", UsedExportsCount: 1, TotalExportsCount: 2},
@@ -22,15 +40,15 @@ func TestComputeLanguageBreakdown(t *testing.T) {
 }
 
 func TestComputeSummaryIncludesReachabilityRollup(t *testing.T) {
-	summary := ComputeSummary([]DependencyReport{
-		{Name: "alpha", ReachabilityConfidence: &ReachabilityConfidence{Score: 80}},
-		{Name: "beta", ReachabilityConfidence: &ReachabilityConfidence{Score: 60}},
+	summary := ComputeSummary([]model.DependencyReport{
+		{Name: "alpha", ReachabilityConfidence: &model.ReachabilityConfidence{Score: 80}},
+		{Name: "beta", ReachabilityConfidence: &model.ReachabilityConfidence{Score: 60}},
 	})
 
 	if summary == nil || summary.Reachability == nil {
 		t.Fatalf("expected reachability rollup on summary, got %#v", summary)
 	}
-	if summary.Reachability.Model != reachabilityConfidenceModelV2 {
+	if summary.Reachability.Model != scoring.ReachabilityConfidenceModelV2 {
 		t.Fatalf("expected reachability rollup model, got %#v", summary.Reachability)
 	}
 	if summary.Reachability.AverageScore != 70 || summary.Reachability.LowestScore != 60 || summary.Reachability.HighestScore != 80 {
@@ -39,10 +57,10 @@ func TestComputeSummaryIncludesReachabilityRollup(t *testing.T) {
 }
 
 func TestComputeSummaryCountsDeniedUnknownLicenseSeparately(t *testing.T) {
-	summary := ComputeSummary([]DependencyReport{
+	summary := ComputeSummary([]model.DependencyReport{
 		{
 			Name: "mystery",
-			License: &DependencyLicense{
+			License: &model.DependencyLicense{
 				Unknown: true,
 				Denied:  true,
 			},
@@ -65,17 +83,17 @@ func TestComputeSummaryCountsDeniedUnknownLicenseSeparately(t *testing.T) {
 }
 
 func TestComputeSummaryCountsDeniedSPDXLicenseSeparately(t *testing.T) {
-	summary := ComputeSummary([]DependencyReport{
+	summary := ComputeSummary([]model.DependencyReport{
 		{
 			Name: "copyleft",
-			License: &DependencyLicense{
+			License: &model.DependencyLicense{
 				SPDX:   "GPL-3.0-ONLY",
 				Denied: true,
 			},
 		},
 		{
 			Name: "permissive",
-			License: &DependencyLicense{
+			License: &model.DependencyLicense{
 				SPDX: "MIT",
 			},
 		},
@@ -110,13 +128,13 @@ func TestComputeSummaryAndLanguageBreakdownEmpty(t *testing.T) {
 }
 
 func TestFinalizeDerivedStateReplacesStaleValues(t *testing.T) {
-	rep := Report{
-		Dependencies: []DependencyReport{
+	rep := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "alpha", Language: "go", UsedExportsCount: 1, TotalExportsCount: 2},
 			{Name: "beta", Language: "python", UsedExportsCount: 2, TotalExportsCount: 4},
 		},
-		Summary:           &Summary{DependencyCount: 99},
-		LanguageBreakdown: []LanguageSummary{{Language: "preserved", DependencyCount: 77}},
+		Summary:           &model.Summary{DependencyCount: 99},
+		LanguageBreakdown: []model.LanguageSummary{{Language: "preserved", DependencyCount: 77}},
 	}
 
 	FinalizeDerivedState(&rep)
@@ -134,11 +152,11 @@ func TestFinalizeDerivedStateReplacesStaleValues(t *testing.T) {
 }
 
 func TestComputeLanguageBreakdownAdditionalBranches(t *testing.T) {
-	if got := ComputeLanguageBreakdown([]DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 2}}); len(got) != 0 {
+	if got := ComputeLanguageBreakdown([]model.DependencyReport{{Name: "dep", UsedExportsCount: 1, TotalExportsCount: 2}}); len(got) != 0 {
 		t.Fatalf("expected empty breakdown when all dependencies have empty language, got %#v", got)
 	}
 
-	breakdown := ComputeLanguageBreakdown([]DependencyReport{
+	breakdown := ComputeLanguageBreakdown([]model.DependencyReport{
 		{Language: "go", Name: "dep", UsedExportsCount: 1, TotalExportsCount: 0},
 	})
 	if len(breakdown) != 1 {
