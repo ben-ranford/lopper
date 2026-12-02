@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	reportbaseline "github.com/ben-ranford/lopper/internal/report/baseline"
 )
 
 func formatSARIF(rep Report) (string, error) {
@@ -46,7 +48,7 @@ func reportVersion(rep Report) string {
 
 func buildSARIFResults(rep Report, rules *sarifRuleBuilder) []sarifResult {
 	results := make([]sarifResult, 0)
-	baselineDeltas := baselineDependencyDeltasForDependencies(rep.Dependencies, rep.BaselineComparison)
+	baselineDeltas := reportbaseline.DependencyDeltasForDependencies(rep.Dependencies, rep.BaselineComparison)
 
 	for index, dep := range rep.Dependencies {
 		results = append(results, dependencySARIFResults(dep, rules, baselineDeltas[index])...)
