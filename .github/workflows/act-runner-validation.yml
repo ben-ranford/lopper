@@ -29,4 +29,6 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Run the documented Linux verification command
         shell: bash
-        run: act pull_request -W .github/workflows/ci.yml --job verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: act pull_request -W .github/workflows/ci.yml --job verify -s GITHUB_TOKEN
