@@ -1,9 +1,11 @@
-package report
+package domain
 
 import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 func TestAdvisoryVersionMatchEvaluatesOSVMetadata(t *testing.T) {
@@ -293,11 +295,11 @@ func TestNormalizeAdvisoriesPreservesUnionOfOSVVersionMetadata(t *testing.T) {
 }
 
 func TestAnnotateVulnerabilitiesKeepsUnevaluableOSVPackageMatchesActionable(t *testing.T) {
-	reportData := Report{
+	reportData := model.Report{
 		Warnings: []string{"z existing warning", "a existing warning"},
-		Dependencies: []DependencyReport{
-			{Name: "example-lib", Language: "js-ts", Identity: &DependencyIdentity{Ecosystem: "npm", Name: "example-lib", Version: "1.0.0"}},
-			{Name: "unknown-lib", Language: "js-ts", Identity: &DependencyIdentity{Ecosystem: "npm", Name: "unknown-lib"}},
+		Dependencies: []model.DependencyReport{
+			{Name: "example-lib", Language: "js-ts", Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "example-lib", Version: "1.0.0"}},
+			{Name: "unknown-lib", Language: "js-ts", Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "unknown-lib"}},
 		},
 	}
 	advisories := []VulnerabilityAdvisory{
@@ -324,11 +326,11 @@ func TestAnnotateVulnerabilitiesKeepsUnevaluableOSVPackageMatchesActionable(t *t
 	if len(reportData.Dependencies[1].Vulnerabilities) != 1 {
 		t.Fatalf("expected blank-version package match to remain actionable, got %#v", reportData.Dependencies[1].Vulnerabilities)
 	}
-	for _, finding := range []VulnerabilityFinding{
+	for _, finding := range []model.VulnerabilityFinding{
 		reportData.Dependencies[0].Vulnerabilities[0],
 		reportData.Dependencies[1].Vulnerabilities[0],
 	} {
-		if finding.VersionStatus != vulnerabilityVersionUnknown {
+		if finding.VersionStatus != VulnerabilityVersionUnknown {
 			t.Fatalf("expected unevaluable version status, got %#v", finding)
 		}
 		if !slices.Contains(finding.Evidence, "version_match: package matched but installed version could not be evaluated") {
@@ -347,12 +349,12 @@ func TestAnnotateVulnerabilitiesKeepsUnevaluableOSVPackageMatchesActionable(t *t
 }
 
 func TestAnnotateVulnerabilitiesSkipsConfirmedUnaffectedOSVPackageMatches(t *testing.T) {
-	reportData := Report{
+	reportData := model.Report{
 		Warnings: []string{"existing warning"},
-		Dependencies: []DependencyReport{{
+		Dependencies: []model.DependencyReport{{
 			Name:     "example-lib",
 			Language: "js-ts",
-			Identity: &DependencyIdentity{Ecosystem: "npm", Name: "example-lib", Version: "2.32.0"},
+			Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "example-lib", Version: "2.32.0"},
 		}},
 	}
 	advisories := []VulnerabilityAdvisory{{
@@ -385,15 +387,15 @@ func TestAnnotateVulnerabilitiesMarksLegacyFixedVersionFailuresUnevaluable(t *te
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			reportData := Report{
-				Dependencies: []DependencyReport{{
+			reportData := model.Report{
+				Dependencies: []model.DependencyReport{{
 					Name:              "example-lib",
 					Language:          "js-ts",
-					Identity:          &DependencyIdentity{Ecosystem: "npm", Name: "example-lib", Version: test.installedVersion},
+					Identity:          &model.DependencyIdentity{Ecosystem: "npm", Name: "example-lib", Version: test.installedVersion},
 					UsedExportsCount:  1,
 					TotalExportsCount: 1,
 					UsedPercent:       100,
-					UsedImports:       []ImportUse{{Name: "default", Module: "example-lib"}},
+					UsedImports:       []model.ImportUse{{Name: "default", Module: "example-lib"}},
 				}},
 			}
 
@@ -410,7 +412,7 @@ func TestAnnotateVulnerabilitiesMarksLegacyFixedVersionFailuresUnevaluable(t *te
 				t.Fatalf("expected one actionable legacy vulnerability finding, got %#v", reportData.Dependencies[0].Vulnerabilities)
 			}
 			finding := reportData.Dependencies[0].Vulnerabilities[0]
-			if finding.VersionStatus != vulnerabilityVersionUnknown || finding.FixedVersion != test.fixedVersion {
+			if finding.VersionStatus != VulnerabilityVersionUnknown || finding.FixedVersion != test.fixedVersion {
 				t.Fatalf("expected legacy fixed-version finding to remain unevaluable, got %#v", finding)
 			}
 			if !slices.Contains(finding.Evidence, "version_match: package matched but installed version could not be evaluated") {
@@ -427,10 +429,10 @@ func TestAnnotateVulnerabilitiesMarksLegacyFixedVersionFailuresUnevaluable(t *te
 }
 
 func TestAnnotateVulnerabilitiesUsesSupportedRangeWhenAnotherRangeIsUnevaluable(t *testing.T) {
-	reportData := Report{Dependencies: []DependencyReport{{
+	reportData := model.Report{Dependencies: []model.DependencyReport{{
 		Name:     "example-lib",
 		Language: "js-ts",
-		Identity: &DependencyIdentity{Ecosystem: "npm", Name: "example-lib", Version: "2.0.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "npm", Name: "example-lib", Version: "2.0.0"},
 	}}}
 	advisory := VulnerabilityAdvisory{
 		ID:        "OSV-confirmed",
@@ -450,10 +452,10 @@ func TestAnnotateVulnerabilitiesUsesSupportedRangeWhenAnotherRangeIsUnevaluable(
 }
 
 func TestAnnotateVulnerabilitiesEvaluatesSimpleEcosystemRange(t *testing.T) {
-	reportData := Report{Dependencies: []DependencyReport{{
+	reportData := model.Report{Dependencies: []model.DependencyReport{{
 		Name:     "requests",
 		Language: "python",
-		Identity: &DependencyIdentity{Ecosystem: "pypi", Name: "requests", Version: "2.31.0"},
+		Identity: &model.DependencyIdentity{Ecosystem: "pypi", Name: "requests", Version: "2.31.0"},
 	}}}
 	advisory := VulnerabilityAdvisory{
 		ID:            "OSV-ecosystem",
