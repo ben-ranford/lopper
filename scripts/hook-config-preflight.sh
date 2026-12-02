@@ -173,11 +173,19 @@ reader_group_is_running() {
 	cmp -s "$state_dir/running-jobs" "$state_dir/expected-job"
 }
 reader_group_is_running_or_interrupted() {
-	reader_group_is_running && return 0
-	# TERM can stop external cmp while this probe runs. Retry only after the
-	# supervisor trap records cancellation, and require fresh ownership proof.
+	if [ -z "$interrupted" ] && reader_group_is_running; then
+		return 0
+	fi
+	# Repeated signals can stop an external comparison again during cleanup.
+	# After cancellation, read a fresh, complete job listing with builtins.
 	[ -n "$interrupted" ] || return 1
-	reader_group_is_running
+	local owned_job= remaining_job= read_status=0
+	jobs -pr >"$state_dir/running-jobs" || return 1
+	{
+		IFS= read -r owned_job && [ "$owned_job" = "$reader_group" ] || return 1
+		IFS= read -r remaining_job || read_status=$?
+		[ "$read_status" -eq 1 ] && [ -z "$remaining_job" ]
+	} <"$state_dir/running-jobs"
 }
 interrupted=
 supervisor_pid=$$
