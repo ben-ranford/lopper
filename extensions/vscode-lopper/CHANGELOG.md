@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.13 (2026-12-02)
+
+- No user-visible VS Code extension changes.
+
+## 1.8.12 (2026-12-02)
+
+- Updated VS Code behavior: centralize workspace path handling
+- Updated the bundled `tar` dependency from 7.5.22 to 7.5.24.
+
+## 1.8.11 (2026-11-20)
+
+- No user-visible VS Code extension changes.
+
 ## 1.8.10 (2026-11-20)
 
 - ci: reap failed downloads and parallelise isolated fixtures

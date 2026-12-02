@@ -57,7 +57,7 @@ func detectFromRootFiles(repoPath string, detection *language.Detection, roots m
 	if _, err := os.Stat(mixPath); err == nil {
 		detection.Matched = true
 		detection.Confidence += 55
-		content, readErr := safeio.ReadFileUnder(repoPath, mixPath)
+		content, readErr := safeio.ReadRegularFileUnderLimit(repoPath, mixPath, maxManifestBytes)
 		if readErr != nil {
 			return false, readErr
 		}
@@ -129,7 +129,7 @@ func skipElixirComment(content []byte, start int, out *strings.Builder) int {
 	return i
 }
 
-func addUmbrellaRoots(repoPath string, appsPath string, roots map[string]struct{}) error {
+func addUmbrellaRoots(repoPath, appsPath string, roots map[string]struct{}) error {
 	appsRoot := filepath.Join(repoPath, appsPath)
 	if !shared.IsPathWithin(repoPath, appsRoot) {
 		return nil

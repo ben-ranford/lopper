@@ -29,15 +29,18 @@ import (
 const commandAllowance = 5 * time.Second
 
 // cleanupReserve is the single post-subject teardown bound. The finally
-// helper repeats custody checks and two unfiltered SMB open-file scans
-// before it may remove the share. On hosted Windows runners that work
-// sometimes finishes inside the old 30s reserve and sometimes is still
-// running when the about-20s command budget expires, after the subject
-// test has already passed. 90s covers that tail. The helper is still killed
-// at this bound. See https://github.com/ben-ranford/lopper/issues/1905.
-const cleanupReserve = 90 * time.Second
-const ownerBudget = 11 * time.Minute
+// helper repeats custody checks and two unfiltered Get-SmbOpenFile scans
+// before it may remove the share. Those scans sometimes run past 90s on
+// windows-latest after the subject test has already passed (runs
+// 44819220437 and 44840012922). The helper then exits 1, the owner refuses
+// the control line, and CI reports a missing original-control record. Four
+// minutes covers that pair of scans plus the audit ahead of them. The helper
+// is still killed at this bound, and a late or failed observation still
+// produces no control line. See https://github.com/ben-ranford/lopper/issues/1905.
+const cleanupReserve = 4 * time.Minute
+const ownerBudget = 15 * time.Minute
 const captureLimit = 64 << 20
+const setupDiagnosticLimit = 512
 
 type configuration struct {
 	Root, Manifest, ManifestSHA, Verifier, VerifierSHA, SourceSHA, PolicySHA string
@@ -70,6 +73,7 @@ type capture struct {
 	file    *os.File
 	written int64
 	err     error
+	prefix  []byte
 }
 
 func (c *capture) Write(p []byte) (int, error) {
@@ -82,6 +86,8 @@ func (c *capture) Write(p []byte) (int, error) {
 	}
 	n, err := c.file.Write(p)
 	c.written += int64(n)
+	prefixBytes := min(n, cap(c.prefix)-len(c.prefix))
+	c.prefix = append(c.prefix, p[:prefixBytes]...)
 	if err != nil {
 		c.err = err
 	}
@@ -112,24 +118,27 @@ func run(args []string) (returnErr error) {
 		}
 	}()
 	if err = d.initialPolicy(ctx); err != nil {
-		return err
+		return fmt.Errorf("startup [policy]: %w", err)
 	}
 	if err = d.verifySubject(ctx); err != nil {
-		return err
+		return fmt.Errorf("startup [subject-checkout]: %w", err)
 	}
 	setup := d.ownedCommand(ctx, "setup", d.powershell, d.helperArgs("setup")...)
 	d.allJoined = setup.Joined
 	if setup.Err != nil || !setup.Joined {
 		d.beginCleanup()
 	}
+	if setup.Err != nil {
+		setup.Err = fmt.Errorf("startup [allocation-helper]: %w", setup.Err)
+	}
 	if err = d.loadAllocation(context.WithoutCancel(ctx)); err != nil {
-		return errors.Join(setup.Err, err)
+		return errors.Join(setup.Err, fmt.Errorf("startup [allocation-record]: %w", err))
 	}
 	if setup.Err != nil {
 		return d.finish(ctx, setup, "no-workload-launched")
 	}
 	if err = d.check(ctx, true, false); err != nil {
-		setup.Err = errors.Join(setup.Err, err)
+		setup.Err = fmt.Errorf("startup [allocation-custody]: %w", err)
 		return d.finish(ctx, setup, "no-workload-launched")
 	}
 	subject := d.subjectCommand(ctx)
@@ -425,6 +434,11 @@ func (d *driver) execute(ctx context.Context, label, dir string, env []string, t
 	r.Joined = launchErr == nil && err == nil && cleanupErr == nil && drainErr == nil && writerCloseErr == nil && d.remaining() > 0
 	r.CollectedExit = r.Joined && r.Err == nil && waitErr != nil
 	r.Err = errors.Join(r.Err, waitErr, err, cleanupErr, drainErr, writerCloseErr)
+	// Report setup-only evidence from the completed drain. It stays on
+	// owner stderr and cannot supply original control or subject evidence.
+	if label == "setup" && r.CollectedExit && len(streams[1].capture.prefix) != 0 {
+		r.Err = fmt.Errorf("%w (helper stderr prefix %q)", r.Err, streams[1].capture.prefix)
+	}
 	if !r.Joined {
 		d.allJoined = false
 		r.Err = errors.Join(r.Err, errors.New("uncertain command ownership/wait/drain; retain allocation"))
@@ -505,7 +519,11 @@ func (d *driver) openStreams(label string, cmd *exec.Cmd) ([]*stream, error) {
 			d.beginCleanup()
 			return nil, errors.Join(err, f.Close(), closeUnstarted(streams))
 		}
-		streams = append(streams, &stream{reader: rd, writer: wr, capture: &capture{file: f}, done: make(chan error, 1)})
+		output := &capture{file: f}
+		if label == "setup" && suffix == "stderr" {
+			output.prefix = make([]byte, 0, setupDiagnosticLimit)
+		}
+		streams = append(streams, &stream{reader: rd, writer: wr, capture: output, done: make(chan error, 1)})
 	}
 	cmd.Stdout, cmd.Stderr = streams[0].writer, streams[1].writer
 	return streams, nil
@@ -853,13 +871,69 @@ func fullRevision(value string) bool {
 	data, err := hex.DecodeString(value)
 	return err == nil && len(data) == 20 && value == strings.ToLower(value)
 }
+
+func localDrive(path string) string {
+	volume := filepath.VolumeName(path)
+	if len(volume) != 2 || volume[1] != ':' || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return ""
+	}
+	letter := volume[0] | 0x20
+	if letter < 'a' || letter > 'z' {
+		return ""
+	}
+	return volume
+}
+
+func fixedDirectoryVolume(path string) (string, error) {
+	root, err := win.UTF16PtrFromString(localDrive(path) + string(filepath.Separator))
+	if err != nil {
+		return "", err
+	}
+	if win.GetDriveType(root) != win.DRIVE_FIXED {
+		return "", errors.New("owner and subject must use fixed local drives")
+	}
+	identity, err := openedDirectoryIdentity(path)
+	if err != nil {
+		return "", err
+	}
+	serial, _, _ := strings.Cut(identity, ":")
+	return serial, nil
+}
+
+func assertSubjectOutsideOwnerRoot(root, subject string, directoryVolume func(string) (string, error)) error {
+	rootDrive, subjectDrive := localDrive(root), localDrive(subject)
+	if rootDrive == "" || subjectDrive == "" {
+		return errors.New("owner and subject require canonical DOS drive paths")
+	}
+	if strings.EqualFold(rootDrive, subjectDrive) {
+		rel, err := filepath.Rel(root, subject)
+		if err != nil || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return errors.New("subject must be outside original owner layout")
+		}
+		return nil
+	}
+
+	// A distinct letter alone does not establish a distinct physical volume.
+	ownerVolume, err := directoryVolume(root)
+	if err != nil {
+		return err
+	}
+	subjectVolume, err := directoryVolume(subject)
+	if err != nil {
+		return err
+	}
+	if ownerVolume == "" || subjectVolume == "" || ownerVolume == "00000000" || subjectVolume == "00000000" || ownerVolume == subjectVolume {
+		return errors.New("owner and subject have unknown or aliased volumes")
+	}
+	return nil
+}
+
 func (d *driver) verifySubject(ctx context.Context) error {
 	if err := nativePath(d.cfg.Subject, true); err != nil {
 		return err
 	}
-	rel, err := filepath.Rel(d.cfg.Root, d.cfg.Subject)
-	if err != nil || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..") {
-		return errors.New("subject must be outside original owner layout")
+	if err := assertSubjectOutsideOwnerRoot(d.cfg.Root, d.cfg.Subject, fixedDirectoryVolume); err != nil {
+		return err
 	}
 	exe, err := os.Executable()
 	if err != nil {

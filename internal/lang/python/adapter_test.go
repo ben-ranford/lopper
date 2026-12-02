@@ -622,7 +622,7 @@ func TestParseImportsFStringAndContinuedStringBoundaries(t *testing.T) {
 	}
 }
 
-func assertImportBinding(t *testing.T, got importBinding, want importBinding) {
+func assertImportBinding(t *testing.T, got, want importBinding) {
 	t.Helper()
 	if got.Dependency != want.Dependency || got.Module != want.Module || got.Name != want.Name || got.Local != want.Local {
 		t.Fatalf("unexpected import binding: got %#v, want dependency=%q module=%q name=%q local=%q", got, want.Dependency, want.Module, want.Name, want.Local)
@@ -693,7 +693,7 @@ func assertDependencyNamesInclude(t *testing.T, names []string, dependencies ...
 	}
 }
 
-func analysePythonDependency(t *testing.T, source string, dependency string) report.DependencyReport {
+func analysePythonDependency(t *testing.T, source, dependency string) report.DependencyReport {
 	t.Helper()
 	return analysePythonDependencyWithOptions(t, map[string]string{testMainPy: source}, dependency, false)
 }
@@ -994,7 +994,7 @@ func TestImportParsersSkipLocalAndStdlibImports(t *testing.T) {
 		t.Fatalf("expected no bindings for local module import, got %#v", bindings)
 	}
 
-	if _, _, err := shared.ReadSourceFile(repo, filepath.Join(repo, "missing.py")); err == nil {
+	if _, _, err := shared.ReadSourceFile(repo, filepath.Join(repo, "missing.py"), maxPythonSourceBytes); err == nil {
 		t.Fatal("expected read error for missing python file")
 	}
 }
@@ -1005,7 +1005,7 @@ func TestReadPythonFileFallsBackWhenRelativePathComputationFails(t *testing.T) {
 		t.Fatalf("getwd: %v", err)
 	}
 
-	content, relativePath, err := shared.ReadSourceFile(repoPath, "adapter.go")
+	content, relativePath, err := shared.ReadSourceFile(repoPath, "adapter.go", maxPythonSourceBytes)
 	if err != nil {
 		t.Fatalf("read python file: %v", err)
 	}

@@ -1,6 +1,7 @@
 package js
 
 import (
+	"bytes"
 	"strings"
 
 	sitter "github.com/smacker/go-tree-sitter"
@@ -52,7 +53,7 @@ func parseImportStatement(node *sitter.Node, content []byte, relPath string) []I
 	return bindings
 }
 
-func parseImportClause(node *sitter.Node, content []byte, module string, relPath string) []ImportBinding {
+func parseImportClause(node *sitter.Node, content []byte, module, relPath string) []ImportBinding {
 	bindings := make([]ImportBinding, 0)
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
@@ -75,7 +76,7 @@ func parseImportClause(node *sitter.Node, content []byte, module string, relPath
 	return bindings
 }
 
-func parseNamedImports(node *sitter.Node, content []byte, module string, relPath string) []ImportBinding {
+func parseNamedImports(node *sitter.Node, content []byte, module, relPath string) []ImportBinding {
 	bindings := make([]ImportBinding, 0)
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
@@ -133,13 +134,15 @@ func parseRequireCall(node *sitter.Node, content []byte, relPath string) []Impor
 	return bindings
 }
 
+const maxDynamicCalleeBytes = uint32(len("require"))
+
 func parseUncertainDynamicImport(node *sitter.Node, content []byte, relPath string) (report.ImportUse, bool) {
 	functionNode := node.ChildByFieldName("function")
 	if functionNode == nil {
 		return report.ImportUse{}, false
 	}
-	functionName := nodeText(functionNode, content)
-	if functionName != "require" && functionName != "import" {
+	functionName := dynamicImportCalleeName(functionNode, content)
+	if functionName == "" {
 		return report.ImportUse{}, false
 	}
 	argumentsNode := node.ChildByFieldName("arguments")
@@ -158,7 +161,23 @@ func parseUncertainDynamicImport(node *sitter.Node, content []byte, relPath stri
 	}, true
 }
 
-func parseRequireBinding(call *sitter.Node, content []byte, module string, relPath string) []ImportBinding {
+func dynamicImportCalleeName(functionNode *sitter.Node, content []byte) string {
+	start, end := functionNode.StartByte(), functionNode.EndByte()
+	if end <= start || uint64(end) > uint64(len(content)) || end-start > maxDynamicCalleeBytes {
+		return ""
+	}
+	name := content[start:end]
+	switch {
+	case bytes.Equal(name, []byte("require")):
+		return "require"
+	case bytes.Equal(name, []byte("import")):
+		return "import"
+	default:
+		return ""
+	}
+}
+
+func parseRequireBinding(call *sitter.Node, content []byte, module, relPath string) []ImportBinding {
 	declarator := call.Parent()
 	for declarator != nil && declarator.Type() != "variable_declarator" {
 		declarator = declarator.Parent()
@@ -184,7 +203,7 @@ func parseRequireBinding(call *sitter.Node, content []byte, module string, relPa
 	}
 }
 
-func parseObjectPattern(node *sitter.Node, content []byte, module string, relPath string) []ImportBinding {
+func parseObjectPattern(node *sitter.Node, content []byte, module, relPath string) []ImportBinding {
 	bindings := make([]ImportBinding, 0)
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
@@ -212,14 +231,15 @@ func parseObjectPattern(node *sitter.Node, content []byte, module string, relPat
 	return bindings
 }
 
-func makeImportBinding(module string, exportName string, localName string, kind ImportKind, relPath string, node *sitter.Node) ImportBinding {
+func makeImportBinding(module, exportName, localName string, kind ImportKind, relPath string, node *sitter.Node) ImportBinding {
 	location := shared.Location(relPath, int(node.StartPoint().Row)+1, int(node.StartPoint().Column)+1)
 	return ImportBinding{
-		Module:     module,
-		ExportName: exportName,
-		LocalName:  localName,
-		Kind:       kind,
-		Location:   location,
+		Module:      module,
+		ExportName:  exportName,
+		LocalName:   localName,
+		Kind:        kind,
+		Location:    location,
+		moduleScope: kind == ImportNamed && isDirectModuleScope(node),
 	}
 }
 

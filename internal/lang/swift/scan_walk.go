@@ -1,6 +1,7 @@
 package swift
 
 import (
+	"bytes"
 	"context"
 	"io/fs"
 	"path/filepath"
@@ -48,7 +49,7 @@ func (s *repoScanner) scanSwiftFile(path string, entry fs.DirEntry) error {
 		return nil
 	}
 
-	content, err := safeio.ReadFileUnder(s.repoPath, path)
+	content, err := safeio.ReadRegularFileUnderLimit(s.repoPath, path, maxScannableSwiftFile)
 	if err != nil {
 		return err
 	}
@@ -63,9 +64,12 @@ func isLargeSwiftFile(entry fs.DirEntry) bool {
 	return err == nil && info.Size() > maxScannableSwiftFile
 }
 
-func (s *repoScanner) buildFileScan(path string, fallback string, content []byte) fileScan {
+func (s *repoScanner) buildFileScan(path, fallback string, content []byte) fileScan {
 	relPath := s.relativePath(path, fallback)
 	mappedImports := s.resolveImports(parseSwiftImports(content, relPath))
+	if bytes.Contains(content, []byte("#/")) {
+		content = []byte(blankSwiftStringsAndComments(content))
+	}
 	return fileScan{
 		Path:    relPath,
 		Imports: mappedImports,

@@ -262,7 +262,7 @@ func (s *Server) runAnalysisTool(ctx context.Context, rawArgs json.RawMessage, k
 			return analysisErrorResult(err)
 		}
 		report.AnnotateVulnerabilities(&reportData, advisories)
-		reportData.Summary = report.ComputeSummary(reportData.Dependencies)
+		report.FinalizeDerivedState(&reportData)
 	}
 	decorateReport(&reportData, resolved.thresholds, resolved.policySources, resolved.policyTrace, resolved.advisorySourcePath)
 	if resolved.baselinePath != "" {
@@ -645,7 +645,7 @@ func (s *Server) languageMetadata() []languageMetadata {
 	return items
 }
 
-func (s *Server) resolveFeatures(config thresholds.FeatureConfig, enable []string, disable []string) (featureflags.Set, error) {
+func (s *Server) resolveFeatures(config thresholds.FeatureConfig, enable, disable []string) (featureflags.Set, error) {
 	registry := s.featureRegistry
 	if registry == nil {
 		if err := featureflags.ValidateDefaultRegistry(); err != nil {

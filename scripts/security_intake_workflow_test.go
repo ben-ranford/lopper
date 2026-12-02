@@ -99,7 +99,7 @@ func TestDependencyReviewWorkflowContract(t *testing.T) {
 	assertWorkflowJobPermissions(t, job, "dependency review", map[string]string{"contents": "read"})
 	assertWorkflowJobCheckoutsDisablePersistedCredentials(t, job, "dependency review")
 	review := workflowStepByName(t, workflow.Jobs, "dependency-review", "Review dependency changes")
-	if review.Uses != "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294" {
+	if review.Uses != "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec" {
 		t.Fatalf("dependency review action = %q", review.Uses)
 	}
 }
