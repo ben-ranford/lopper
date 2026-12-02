@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
 
+import { analysisOptionPolicy, type AnalysisFeatureOptions, type AnalysisFeaturePolicy } from "./analysisArgs";
 import { tryBinaryFileSignature } from "./binaryIdentity";
 import {
   parseFeatureManifest,
@@ -62,34 +63,20 @@ export interface WorkspaceAnalysisRunner {
   ): Promise<WorkspaceCodemodApplyResult>;
 }
 
-export interface WorkspaceAnalysisRequest {
+export interface WorkspaceAnalysisRequest extends AnalysisFeatureOptions {
   document?: vscode.TextDocument;
   scopeMode?: LopperScopeMode;
   dependencyName?: string;
   suggestOnly?: boolean;
   signal?: AbortSignal;
-  runtimeTracePath?: string;
-  runtimeTestCommand?: string;
-  baselinePath?: string;
-  baselineStorePath?: string;
-  baselineKey?: string;
-  baselineLabel?: string;
-  saveBaseline?: boolean;
 }
 
-export interface WorkspaceCodemodApplyRequest {
+export interface WorkspaceCodemodApplyRequest extends AnalysisFeatureOptions {
   document?: vscode.TextDocument;
   scopeMode?: LopperScopeMode;
   requestedLanguage?: LopperLanguage;
   signal?: AbortSignal;
   allowDirty?: boolean;
-  runtimeTracePath?: string;
-  runtimeTestCommand?: string;
-  baselinePath?: string;
-  baselineStorePath?: string;
-  baselineKey?: string;
-  baselineLabel?: string;
-  saveBaseline?: boolean;
 }
 
 export interface WorkspaceCodemodApplyResult {
@@ -107,19 +94,13 @@ interface CodemodFetchContext {
   requestedLanguage: LopperLanguage;
   scopeMode: LopperScopeMode;
   timeoutMs: number | undefined;
+  skipForSideEffects: boolean;
 }
 
-export interface WorkspaceExportRequest {
+export interface WorkspaceExportRequest extends AnalysisFeatureOptions {
   document?: vscode.TextDocument;
   scopeMode?: LopperScopeMode;
   signal?: AbortSignal;
-  runtimeTracePath?: string;
-  runtimeTestCommand?: string;
-  baselinePath?: string;
-  baselineStorePath?: string;
-  baselineKey?: string;
-  baselineLabel?: string;
-  saveBaseline?: boolean;
 }
 
 export interface ReportCommandExecutor {
@@ -141,6 +122,7 @@ export interface LopperExecutionOptions {
 
 interface AnalysisArgsOptions {
   format: LopperOutputFormat;
+  featurePolicy: AnalysisFeaturePolicy;
   requestedLanguage: string;
   scopeMode: LopperScopeMode;
   document?: vscode.TextDocument;
@@ -150,13 +132,6 @@ interface AnalysisArgsOptions {
   allowDirty?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
-  runtimeTracePath?: string;
-  runtimeTestCommand?: string;
-  baselinePath?: string;
-  baselineStorePath?: string;
-  baselineKey?: string;
-  baselineLabel?: string;
-  saveBaseline?: boolean;
 }
 
 export class LopperCliReportExecutor implements ReportCommandExecutor {
@@ -339,6 +314,7 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
     const requestedLanguage = await resolveLopperLanguage(configuredLopperLanguage(folder), document, folder.uri.fsPath);
     const scopeMode = normalizeScopeMode(scopeModeOption);
     const timeoutMs = this.runTimeoutMs(folder);
+    const featurePolicy = analysisOptionPolicy(options, "primary", requestedLanguage);
     const report = await this.executeReport(binaryPath, folder, {
       format: "json",
       requestedLanguage,
@@ -348,13 +324,7 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
       suggestOnly: options.suggestOnly,
       signal: options.signal,
       timeoutMs,
-      runtimeTracePath: options.runtimeTracePath,
-      runtimeTestCommand: options.runtimeTestCommand,
-      baselinePath: options.baselinePath,
-      baselineStorePath: options.baselineStorePath,
-      baselineKey: options.baselineKey,
-      baselineLabel: options.baselineLabel,
-      saveBaseline: options.saveBaseline,
+      featurePolicy,
     });
 
     const codemodsByDependency = await this.fetchCodemods(binaryPath, folder, report.dependencies, options, {
@@ -362,6 +332,7 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
       requestedLanguage,
       scopeMode,
       timeoutMs,
+      skipForSideEffects: featurePolicy.sideEffecting,
     });
 
     return { folder, binaryPath, binarySignature, requestedLanguage, scopeMode, report, codemodsByDependency };
@@ -384,13 +355,7 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
       document,
       signal: options.signal,
       timeoutMs,
-      runtimeTracePath: options.runtimeTracePath,
-      runtimeTestCommand: options.runtimeTestCommand,
-      baselinePath: options.baselinePath,
-      baselineStorePath: options.baselineStorePath,
-      baselineKey: options.baselineKey,
-      baselineLabel: options.baselineLabel,
-      saveBaseline: options.saveBaseline,
+      featurePolicy: analysisOptionPolicy(options, "export", requestedLanguage),
     });
   }
 
@@ -419,13 +384,7 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
       allowDirty: options.allowDirty,
       signal: options.signal,
       timeoutMs,
-      runtimeTracePath: options.runtimeTracePath,
-      runtimeTestCommand: options.runtimeTestCommand,
-      baselinePath: options.baselinePath,
-      baselineStorePath: options.baselineStorePath,
-      baselineKey: options.baselineKey,
-      baselineLabel: options.baselineLabel,
-      saveBaseline: options.saveBaseline,
+      featurePolicy: analysisOptionPolicy(options, "apply", requestedLanguage),
     });
     const dependency = report.dependencies.find((item) => item.name === targetDependency) ?? report.dependencies[0];
     return {
@@ -523,21 +482,12 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
     if (options.format === "cyclonedx-json") {
       operations.push("cyclonedx-export");
     }
-    if (
-      options.requestedLanguage === "python"
-      && (hasValue(options.runtimeTracePath) || hasValue(options.runtimeTestCommand))
-    ) {
-      operations.push("python-runtime");
-    }
-    if (hasValue(options.runtimeTestCommand)) {
-      operations.push("runtime-test");
-    }
+    operations.push(...options.featurePolicy.operations);
     for (const operation of operations) {
       requiredFeatures.push(...requiredFeaturesForOperation(operation));
     }
     args.push(...await this.featureArgs(binaryPath, folder, operations, requiredFeatures, options));
-    this.appendRuntimeArgs(args, options.runtimeTracePath, options.runtimeTestCommand);
-    this.appendBaselineArgs(args, options.baselinePath, options.baselineStorePath, options.baselineKey, options.baselineLabel, options.saveBaseline);
+    args.push(...options.featurePolicy.args);
     if (options.suggestOnly) {
       args.push("--suggest-only");
     }
@@ -645,40 +595,6 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
     }
   }
 
-  private appendRuntimeArgs(args: string[], runtimeTracePath?: string, runtimeTestCommand?: string): void {
-    if (runtimeTracePath && runtimeTracePath.trim().length > 0) {
-      args.push("--runtime-trace", runtimeTracePath.trim());
-    }
-    if (runtimeTestCommand && runtimeTestCommand.trim().length > 0) {
-      args.push("--runtime-test-command", runtimeTestCommand.trim());
-    }
-  }
-
-  private appendBaselineArgs(
-    args: string[],
-    baselinePath?: string,
-    baselineStorePath?: string,
-    baselineKey?: string,
-    baselineLabel?: string,
-    saveBaseline?: boolean,
-  ): void {
-    if (baselinePath && baselinePath.trim().length > 0) {
-      args.push("--baseline", baselinePath.trim());
-    }
-    if (baselineStorePath && baselineStorePath.trim().length > 0) {
-      args.push("--baseline-store", baselineStorePath.trim());
-    }
-    if (baselineKey && baselineKey.trim().length > 0) {
-      args.push("--baseline-key", baselineKey.trim());
-    }
-    if (baselineLabel && baselineLabel.trim().length > 0) {
-      args.push("--baseline-label", baselineLabel.trim());
-    }
-    if (saveBaseline) {
-      args.push("--save-baseline");
-    }
-  }
-
   private async fetchCodemod(
     binaryPath: string,
     folder: vscode.WorkspaceFolder,
@@ -692,30 +608,16 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
       return undefined;
     }
     try {
-      const report = await this.reportExecutor.runReport(
-        binaryPath,
-        await this.buildAnalysisArgs(binaryPath, folder, {
-          format: "json",
-          requestedLanguage: language,
-          scopeMode,
-          dependencyName: dependency.name,
-          signal: options.signal,
-          timeoutMs,
-          runtimeTracePath: options.runtimeTracePath,
-          runtimeTestCommand: options.runtimeTestCommand,
-          baselinePath: options.baselinePath,
-          baselineStorePath: options.baselineStorePath,
-          baselineKey: options.baselineKey,
-          baselineLabel: options.baselineLabel,
-          saveBaseline: options.saveBaseline,
-          suggestOnly: true,
-        }),
-        folder.uri.fsPath,
-        {
-          signal: options.signal,
-          timeoutMs,
-        },
-      );
+      const report = await this.executeReport(binaryPath, folder, {
+        format: "json",
+        requestedLanguage: language,
+        scopeMode,
+        dependencyName: dependency.name,
+        signal: options.signal,
+        timeoutMs,
+        featurePolicy: analysisOptionPolicy(options, "focused", language),
+        suggestOnly: true,
+      });
       return report.dependencies[0]?.codemod;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -731,7 +633,7 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
     options: WorkspaceAnalysisRequest,
     context: CodemodFetchContext,
   ): Promise<Map<string, LopperCodemodReport>> {
-    if (hasSideEffectingAnalysis(options)) {
+    if (context.skipForSideEffects) {
       this.output.appendLine("focused codemod analysis skipped for a side-effecting primary analysis");
       return new Map();
     }
@@ -807,14 +709,6 @@ function configuredFeatureNames(value: unknown, settingName: string): string[] {
 
 function codemodCacheKey(binarySignature: string, scopeMode: LopperScopeMode, language: LopperLanguage, dependencyName: string): string {
   return [binarySignature, scopeMode, language, dependencyName].join("\0");
-}
-
-function hasValue(value: string | undefined): boolean {
-  return value !== undefined && value.trim().length > 0;
-}
-
-function hasSideEffectingAnalysis(options: WorkspaceAnalysisRequest): boolean {
-  return hasValue(options.runtimeTestCommand) || options.saveBaseline === true;
 }
 
 async function runWithConcurrency<T>(
