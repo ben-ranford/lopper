@@ -50,6 +50,6 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (report.Res
 	dependencies, dependencyWarnings := buildRequestedRustDependencies(req, scan)
 	result.Dependencies = dependencies
 	result.Warnings = append(result.Warnings, dependencyWarnings...)
-	result.Summary = report.ComputeSummary(result.Dependencies)
+	result.Summary = req.AdapterSummary(result.Dependencies)
 	return result, nil
 }

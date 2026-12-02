@@ -67,6 +67,6 @@ func (a *Adapter) runPHPReportAssemblyStage(req language.Request, state analysis
 	dependencies, warnings := buildRequestedPHPDependencies(req, state.scan)
 	result.Dependencies = dependencies
 	result.Warnings = append(result.Warnings, warnings...)
-	result.Summary = report.ComputeSummary(result.Dependencies)
+	result.Summary = req.AdapterSummary(result.Dependencies)
 	return result
 }

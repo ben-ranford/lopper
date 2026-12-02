@@ -109,6 +109,7 @@ func (s *Service) runCandidateRoot(ctx context.Context, req Request, scope candi
 	}
 	exclusions := cache.cacheAnalysisExclusions(scope.root, req, trueRepoPathOverride...)
 	current, err := candidate.Adapter.Analyse(ctx, language.AnalysisOptions{
+		DeferSummary:                      true,
 		RepoPath:                          scope.root,
 		ScopeMode:                         req.ScopeMode,
 		IsolatedProjectRoots:              scope.isolationRoots,
