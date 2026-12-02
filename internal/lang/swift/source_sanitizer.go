@@ -127,8 +127,12 @@ func consumeSwiftCodeContent(content []byte, index int, builder *strings.Builder
 		return index + 2
 	}
 
+	contextEnd := state.lastCodeEnd
+	if !swiftHorizontalSpace(content[index]) {
+		state.lastCodeEnd = index + 1
+	}
 	if content[index] == '/' {
-		if end := swiftBareRegexEnd(content, index); end > index {
+		if end := swiftBareRegexEnd(content, index, contextEnd); end > index {
 			blankSwiftLiteral(content[index:end], builder)
 			return end
 		}
@@ -159,11 +163,7 @@ func consumeSwiftCodeContent(content []byte, index int, builder *strings.Builder
 }
 
 // A bare slash may open a regex in expression position, not after an operand.
-func swiftBareRegexPosition(content []byte, start int) bool {
-	pos := start
-	for pos > 0 && swiftHorizontalSpace(content[pos-1]) {
-		pos--
-	}
+func swiftBareRegexPosition(content []byte, pos int) bool {
 	if pos == 0 {
 		return true
 	}
@@ -192,9 +192,9 @@ func swiftHorizontalSpace(ch byte) bool {
 	return ch == ' ' || ch == '\t'
 }
 
-func swiftBareRegexEnd(content []byte, start int) int {
+func swiftBareRegexEnd(content []byte, start, contextEnd int) int {
 	first := start + 1
-	if first >= len(content) || swiftHorizontalSpace(content[first]) || !swiftBareRegexPosition(content, start) {
+	if first >= len(content) || swiftHorizontalSpace(content[first]) || !swiftBareRegexPosition(content, contextEnd) {
 		return start
 	}
 

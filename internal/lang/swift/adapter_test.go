@@ -327,6 +327,20 @@ escaped \#"""#; import NIO;
 	}
 }
 
+func TestSwiftRegexAfterBlockComment(t *testing.T) {
+	dependencies := []swiftFixtureDependency{alamofireFixtureDependency(), swiftNIOFixtureDependency()}
+	for _, source := range []string{
+		`let p = /* comment */ /x; import NIO; y/`,
+		`let p = /* outer /* nested */ tail */ /* again */ /x; import NIO; y/`,
+		`func f() -> Regex<Substring> { return /* inside */ /x; import NIO; y/ }`,
+	} {
+		got := analyseSwiftDependencyUsage(t, dependencies, "import Alamofire\n"+source+"\nlet session = Session.default")
+		if got.UsedExportsCount != 1 {
+			t.Errorf("dependency usage for Alamofire after %q = %d, want 1", source, got.UsedExportsCount)
+		}
+	}
+}
+
 func TestSwiftAdapterScansStatementsAfterImport(t *testing.T) {
 	dependencies := []swiftFixtureDependency{alamofireFixtureDependency(), swiftNIOFixtureDependency()}
 	cases := []struct {
@@ -335,6 +349,9 @@ func TestSwiftAdapterScansStatementsAfterImport(t *testing.T) {
 		wantUsed bool
 	}{
 		{"same line", "internal import Foundation; let session = Session.default", true},
+		{"division after comment", "let q = n /* comment */ /Session.default/d", true},
+		{"division after string operand", `let q = "a" /* trivia */ /Session.default/d`, true},
+		{"division after regex operand", `let q = /a/ /* trivia */ /Session.default/d`, true},
 		{"real use after bare regex", `internal import Foundation; let pattern = /x; import NIO; y/; let session = Session.default`, true},
 		{"real use after return regex", "func pattern() -> Regex<Substring> { return /x; import NIO; y/ }\nlet session = Session.default", true},
 		{"real use after unfinished regex escape", "let pattern = /unfinished\\\ninternal import Foundation; let session = Session.default", true},

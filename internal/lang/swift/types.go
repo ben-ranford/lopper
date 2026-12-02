@@ -103,6 +103,7 @@ type swiftStringScanState struct {
 	rawHashCount int
 	escaped      bool
 	blockDepth   int
+	lastCodeEnd  int // Position after the last code byte outside horizontal whitespace and comments.
 }
 
 type resolvedPin struct {
