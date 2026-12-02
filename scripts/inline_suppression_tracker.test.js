@@ -633,6 +633,14 @@ test('distinguishes shell expansion closers from comment boundaries across diff 
     ['', "v=$(printf %s case in x)#", '', false],
     ['', 'v=$(ca""se x in y)#', '', false],
     ['', 'v=$(""; case x in x) printf hi;; esac)#', '', false],
+    ["value=$(time case choice in\n", "choice)#", "printf selected;; esac)\n", true, "build.zsh"],
+    ["value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true, "build.ksh"],
+    ["value=$(:; time -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true, "build.bash"],
+    ["value=$(time \\\n -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true, "build.sh"],
+    ["", "value=$(command time printf %s case)#", "", false, "build.bash"],
+    ["", "value=$(\"time\" printf %s case)#", "", false, "build.sh"],
+    ["", "value=$(time case x in x) :;; esac)#", "", false, "build.zsh"],
+    ["", "value=$(printf %s \"time\" \"-p\" case)#", "", false, "build.bash"],
     ...subshellBoundaryCases(),
     ...esacBoundaryCases(),
     ['', 'v=$( (printf hi) )#', '', false],
@@ -675,18 +683,18 @@ test('distinguishes shell expansion closers from comment boundaries across diff 
     ["", "v=$(if true; then case x in x) printf hi;; esac; fi)#", "", false],
     ["v=$(case do in\n", "then|do)#", "printf hi;; esac)\n", true],
   ];
-  for (const [prefix, target, suffix, wantComment] of cases) {
+  for (const [prefix, target, suffix, wantComment, file = 'build.sh'] of cases) {
     const line = target + marker;
     const lineNumber = prefix.split('\n').length;
     const harness = makeHarness({
-      files: [{ filename: 'build.sh', status: 'modified', patch: `@@ -${lineNumber} +${lineNumber} @@\n-old\n+${line}\n` }],
-      fullFileContents: { 'build.sh': `${prefix}${line}\n${suffix}` },
+      files: [{ filename: file, status: 'modified', patch: `@@ -${lineNumber} +${lineNumber} @@\n-old\n+${line}\n` }],
+      fullFileContents: { [file]: `${prefix}${line}\n${suffix}` },
     });
     await trackInlineSuppressions(harness.args);
     assert.equal(harness.calls.created.length, Number(wantComment), `${prefix}${line}`);
     if (wantComment) {
       const body = harness.calls.created[0].body;
-      assert.ok(body.includes(`Location: \`build.sh:${lineNumber}\``));
+      assert.ok(body.includes(`Location: \`${file}:${lineNumber}\``));
       assert.ok(body.includes(`Source line:\n\n\`\`\`text\n${line}`));
       assert.match(body, /Owner: @security/);
     }

@@ -822,21 +822,21 @@ func TestCIWorkflowSuspectScanDistinguishesShellSubstitutionClosers(t *testing.T
 	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
 	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
 	varsBlock, loopBody := extractSuspectScanVarsAndLoop(t, gate)
-	for _, tc := range shellBoundaryCases() {
+	for _, tc := range shellFileBoundaryCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			line := tc.target + "nolint rationale=temporary parser false positive; owner=@security; remove-when=parser fixed"
 			linePos := strings.Count(tc.prefix, "\n") + 1
 			patch := fmt.Sprintf("@@ -%d +%d @@\n-old\n+%s\n", linePos, linePos, line)
-			out, err := runSuspectScan(t, varsBlock, loopBody, "build.sh", "deadbeef", patch, tc.prefix+line+"\n"+tc.suffix)
+			out, err := runSuspectScan(t, varsBlock, loopBody, tc.file, "deadbeef", patch, tc.prefix+line+"\n"+tc.suffix)
 			if err != nil {
 				t.Fatalf("suspect scan failed: %v\n%s", err, out)
 			}
-			want := fmt.Sprintf("build.sh\x01%d\x01%s", linePos, line)
+			want := fmt.Sprintf("%s\x01%d\x01%s", tc.file, linePos, line)
 			if got := strings.Contains(out, want); got != tc.wantComment {
 				t.Fatalf("comment detected=%v, want %v: %q", got, tc.wantComment, out)
 			}
-			if !tc.wantComment && strings.Contains(out, "build.sh\x01") {
+			if !tc.wantComment && strings.Contains(out, tc.file+"\x01") {
 				t.Fatalf("unexpected suspect record: %q", out)
 			}
 		})
