@@ -217,7 +217,7 @@ jobs:
 
 On pull requests, `ci.yml` also runs lopper delta analysis against the PR base and posts/updates a bot comment.
 SonarCloud's repository integration reports its quality gate independently; `ci.yml` does not publish a custom SonarQube PR comment.
-When running locally with `act`, target the Linux-backed jobs explicitly (for example `act pull_request -W .github/workflows/ci.yml --job verify`), because Docker-based `act` environments do not provide hosted macOS runners.
+Run `act pull_request -W .github/workflows/ci.yml --job verify` for the Linux verification jobs. The project lets Docker select the native runner image. Apple Silicon uses Linux arm64 and x86-64 Docker hosts use Linux amd64. An architecture override in a personal act configuration takes precedence over the host default. Hosted macOS and Windows jobs run on GitHub.
 
 ## First-party GitHub Action
 
