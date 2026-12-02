@@ -52,8 +52,24 @@ func TestProofCompileRejectsInvalidPackageAndTempRoot(t *testing.T) {
 }
 
 func TestProofCompileReportsCleanupFailure(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX directory write permissions")
+	}
+	// A root container can lack permission to override directory modes.
+	// Exercise cleanup whenever this process actually gets permission denied.
+	probe := t.TempDir()
+	if err := os.Chmod(probe, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err := os.WriteFile(filepath.Join(probe, "permission-probe"), nil, 0o600)
+	if restoreErr := os.Chmod(probe, 0o700); restoreErr != nil {
+		t.Fatal(restoreErr)
+	}
+	if err == nil {
+		t.Skip("host permits writes to a read-only directory")
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("check directory permissions: %v", err)
 	}
 	var outputDir string
 	r := &runner{execCommand: func(_ context.Context, _ string, args []string, _ string, _ []string) ([]byte, error) {
@@ -76,7 +92,7 @@ func TestProofCompileReportsCleanupFailure(t *testing.T) {
 			}
 		}
 	})
-	err := r.compilePackage(context.Background(), t.TempDir(), "./pkg")
+	err = r.compilePackage(context.Background(), t.TempDir(), "./pkg")
 	if err == nil || !strings.Contains(err.Error(), "remove compile output directory") || len(r.allocations) != 0 {
 		t.Fatalf("cleanup failure was lost or capability retained: err=%v allocations=%v", err, r.allocations)
 	}
