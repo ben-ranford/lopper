@@ -1,7 +1,9 @@
 import * as assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import { chmod, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mock } from "node:test";
 import * as vscode from "vscode";
 
 import { binaryFileSignature } from "../../binaryIdentity";
@@ -886,6 +888,19 @@ suite("refresh lifecycle", () => {
 	          },
 	          async (controller) => {
 	            await refresh(controller, harness);
+	            const realpath = realpathSync.native;
+	            const mockedRealpath = mock.method(realpathSync, "native", (target: string) => {
+	              if (target === harness.folder.uri.fsPath) {
+	                throw Object.assign(new Error("fixture workspace unavailable"), { code: "EACCES" });
+	              }
+	              return realpath(target);
+	            });
+	            try {
+	              await controller.applyCodemod("scope-lib", harness.folder.uri.fsPath, { skipConfirmation: true });
+	              assert.equal(applyCalls, 0, "an unavailable target must not fall back to another workspace");
+	            } finally {
+	              mockedRealpath.mock.restore();
+	            }
 	            await controller.applyCodemod("scope-lib", harness.folder.uri.fsPath, { skipConfirmation: true });
 
 	            assert.equal(applyCalls, 1);

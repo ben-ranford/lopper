@@ -725,10 +725,14 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
       return [];
     }
 
+    const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+    if (!folder || !isPathInsideWorkspace(document.uri.fsPath, folder.uri.fsPath)) {
+      return [];
+    }
+
     const actions: vscode.CodeAction[] = [];
     const fullApplyDependencies = new Set<string>();
-    const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-    const workspaceAnalysis = folder ? this.analysisByWorkspace.get(folder.uri.toString()) : undefined;
+    const workspaceAnalysis = this.analysisByWorkspace.get(folder.uri.toString());
     for (const diagnostic of context.diagnostics) {
       const metadata = codemodMetadataForDiagnostic(documentMetadata, diagnostic);
       if (!metadata) {
@@ -1021,9 +1025,12 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     folderPath?: string,
     options: ApplyCodemodCommandOptions = {},
   ): Promise<void> {
-    const folder = await this.resolveDependencyWorkspaceFolder(folderPath);
+    const folder = folderPath ? findWorkspaceFolder(folderPath) : await this.resolveWorkspaceFolder();
     if (!folder) {
-      await vscode.window.showInformationMessage("Open a folder before applying a Lopper codemod.");
+      const message = folderPath
+        ? "The selected workspace folder is unavailable for the Lopper codemod."
+        : "Open a folder before applying a Lopper codemod.";
+      await vscode.window.showInformationMessage(message);
       return;
     }
     if (!this.isWorkspaceTrusted()) {
@@ -1440,7 +1447,7 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
         const resolvedLocation = this.resolveLocation(analysis.folder, location, importUse);
         if (!resolvedLocation) {
           this.output.appendLine(
-            `[refresh:skipped] ignoring out-of-workspace unused-import location for ${dependency.name}: ${location.file}`,
+            `[refresh:skipped] ignoring unresolved unused-import location for ${dependency.name}: ${location.file}`,
           );
           continue;
         }
@@ -1472,14 +1479,13 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     const codemod = analysis.codemodsByDependency.get(dependency.name);
     for (const suggestion of codemod?.suggestions ?? []) {
       const suggestionFile = suggestion.targetFile ?? suggestion.file;
-      const resolvedFilePath = resolveWorkspaceFilePath(analysis.folder.uri.fsPath, suggestionFile);
-      if (!resolvedFilePath) {
+      const uri = resolveWorkspaceFileUri(analysis.folder, suggestionFile);
+      if (!uri) {
         this.output.appendLine(
-          `[refresh:skipped] ignoring out-of-workspace codemod suggestion for ${dependency.name}: ${suggestionFile}`,
+          `[refresh:skipped] ignoring unresolved codemod suggestion for ${dependency.name}: ${suggestionFile}`,
         );
         continue;
       }
-      const uri = vscode.Uri.file(resolvedFilePath);
       const lineIndex = Math.max(0, suggestion.line - 1);
       const range = new vscode.Range(lineIndex, 0, lineIndex, suggestion.original.length);
       const key = this.metadataKey(dependency.name, "codemod", suggestionFile, suggestion.line, suggestion.importName);
@@ -1505,11 +1511,10 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     location: LopperLocation,
     importUse: LopperImportUse,
   ): { uri: vscode.Uri; range: vscode.Range } | undefined {
-    const resolvedFilePath = resolveWorkspaceFilePath(folder.uri.fsPath, location.file);
-    if (!resolvedFilePath) {
+    const uri = resolveWorkspaceFileUri(folder, location.file);
+    if (!uri) {
       return undefined;
     }
-    const uri = vscode.Uri.file(resolvedFilePath);
     const line = Math.max(0, location.line - 1);
     const startColumn = Math.max(0, location.column - 1);
     const endColumn = startColumn + Math.max(importUse.name.length, 1);
@@ -1770,6 +1775,7 @@ export const __testing = {
   renderBaselineHtml,
   renderVulnerabilityItem,
   resolveWorkspaceFilePath,
+  resolveWorkspaceFileUri,
 };
 
 const bootstrap = new LopperExtensionBootstrap();
@@ -2215,6 +2221,19 @@ function formatLocationSummary(location: LopperLocation): string {
   return `${location.file}:${location.line}:${location.column}`;
 }
 
+function resolveWorkspaceFileUri(folder: vscode.WorkspaceFolder, filePath: string): vscode.Uri | undefined {
+  const root = folder.uri;
+  if (root.scheme !== "file" && root.scheme !== "vscode-remote") {
+    return undefined;
+  }
+  const resolvedPath = resolveWorkspaceFilePath(root.fsPath, filePath);
+  if (resolvedPath === undefined) {
+    return undefined;
+  }
+  const resolvedUri = vscode.Uri.file(resolvedPath);
+  return root.scheme === "file" ? resolvedUri : root.with({ path: resolvedUri.path });
+}
+
 function findWorkspaceFolder(folderPath: string): vscode.WorkspaceFolder | undefined {
   return (vscode.workspace.workspaceFolders ?? []).find((folder) => isSameWorkspacePath(folder.uri.fsPath, folderPath));
 }
@@ -2258,7 +2277,7 @@ function codemodMetadataForDiagnostic(
 function createApplyCodemodCodeAction(
   metadata: CodemodDiagnosticMetadata,
   diagnostic: vscode.Diagnostic,
-  folder: vscode.WorkspaceFolder | undefined,
+  folder: vscode.WorkspaceFolder,
   codemodSuggestionCount: number,
 ): vscode.CodeAction {
   const dependencyName = metadata.dependency.name;
@@ -2269,7 +2288,7 @@ function createApplyCodemodCodeAction(
   action.command = {
     command: "lopper.applyCodemod",
     title: `Apply Lopper codemod for ${dependencyName}`,
-    arguments: [dependencyName, folder?.uri.fsPath],
+    arguments: [dependencyName, folder.uri.fsPath],
   };
   action.diagnostics = [diagnostic];
   action.isPreferred = codemodSuggestionCount > 1;

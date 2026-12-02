@@ -1,6 +1,8 @@
 import * as assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
+import { mock } from "node:test";
 import * as vscode from "vscode";
 
 import { deactivate } from "../../extension";
@@ -113,7 +115,37 @@ suite("vscode-lopper smoke", () => {
     );
     assert.ok(codeAction?.edit, "expected subpath import code action");
 
-    const editApplied = await vscode.workspace.applyEdit(codeAction.edit);
+    const realpath = realpathSync.native;
+    const mockedRealpath = mock.method(realpathSync, "native", (target: string) => {
+      if (target === primaryFixtureUri.fsPath) {
+        throw Object.assign(new Error("fixture file became unavailable"), { code: "EACCES" });
+      }
+      return realpath(target);
+    });
+    try {
+      const staleActions = await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+        "vscode.executeCodeActionProvider",
+        primaryFixtureUri,
+        new vscode.Range(0, 0, 0, 10),
+      );
+      assert.equal(staleActions?.some((action) =>
+        action.title.includes("scope-lib/chunk") || action.title.includes("Apply Lopper codemod")), false);
+
+      await vscode.commands.executeCommand("lopper.refreshWorkspace.force", primaryFolder.uri.fsPath);
+      assert.equal(vscode.languages.getDiagnostics(primaryFixtureUri).some((item) => item.source === "lopper"), false);
+      assert.ok(vscode.languages.getDiagnostics(secondaryFixtureUri).some((item) => item.source === "lopper"));
+    } finally {
+      mockedRealpath.mock.restore();
+    }
+
+    await vscode.commands.executeCommand("lopper.refreshWorkspace.force", primaryFolder.uri.fsPath);
+    const recoveredActions = await waitForCodeActions(primaryFixtureUri, new vscode.Range(0, 0, 0, 10));
+    const recoveredFix = recoveredActions.find(
+      (item): item is vscode.CodeAction =>
+        item instanceof vscode.CodeAction && item.title.includes("scope-lib/chunk"),
+    );
+    assert.ok(recoveredFix?.edit, "expected quick fix after filesystem recovery");
+    const editApplied = await vscode.workspace.applyEdit(recoveredFix.edit);
     assert.equal(editApplied, true, "expected code action edit to apply");
 
     const updatedText = document.getText();
