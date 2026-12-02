@@ -1,4 +1,4 @@
-package report
+package baseline
 
 import (
 	"encoding/json"
@@ -13,6 +13,8 @@ import (
 
 	baselineutil "github.com/ben-ranford/lopper/internal/baseline"
 	"github.com/ben-ranford/lopper/internal/testutil"
+
+	"github.com/ben-ranford/lopper/internal/report/model"
 )
 
 const testLabelX = "label:x"
@@ -46,10 +48,10 @@ func TestSaveSnapshotAndLoadWithKey(t *testing.T) {
 	now := time.Date(2026, time.February, 22, 10, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	const snapshotKey = "label:weekly"
-	reportData := Report{
+	reportData := model.Report{
 		SchemaVersion: "0.1.0",
 		RepoPath:      ".",
-		Dependencies: []DependencyReport{
+		Dependencies: []model.DependencyReport{
 			{Name: "dep-a", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 4, UsedPercent: 25},
 		},
 	}
@@ -72,7 +74,7 @@ func TestSaveSnapshotAndLoadWithKey(t *testing.T) {
 		t.Fatalf("expected computed summary in loaded report, got %#v", rep.Summary)
 	}
 
-	_, err = SaveSnapshot(dir, snapshotKey, Report{RepoPath: "."}, now)
+	_, err = SaveSnapshot(dir, snapshotKey, model.Report{RepoPath: "."}, now)
 	if err == nil || !strings.Contains(err.Error(), ErrBaselineAlreadyExists.Error()) {
 		t.Fatalf("expected immutable snapshot exists error, got %v", err)
 	}
@@ -83,9 +85,9 @@ func TestSaveSnapshotRemovesPartialFileOnEncodeError(t *testing.T) {
 	dir := t.TempDir()
 	const snapshotKey = "label:nan"
 
-	badReport := Report{
+	badReport := model.Report{
 		RepoPath: ".",
-		Dependencies: []DependencyReport{
+		Dependencies: []model.DependencyReport{
 			{Name: "dep", Language: "js-ts", UsedPercent: math.NaN()},
 		},
 	}
@@ -98,9 +100,9 @@ func TestSaveSnapshotRemovesPartialFileOnEncodeError(t *testing.T) {
 		t.Fatalf("expected no snapshot file after failed encode, stat err=%v", err)
 	}
 
-	goodReport := Report{
+	goodReport := model.Report{
 		RepoPath: ".",
-		Dependencies: []DependencyReport{
+		Dependencies: []model.DependencyReport{
 			{Name: "dep", Language: "js-ts", UsedExportsCount: 1, TotalExportsCount: 2, UsedPercent: 50},
 		},
 	}
@@ -221,10 +223,10 @@ func TestLoadWithKeySnapshotSchemaVersionCompatibility(t *testing.T) {
 
 func TestSaveSnapshotValidationErrors(t *testing.T) {
 	now := time.Date(2026, time.February, 22, 10, 0, 0, 0, time.UTC)
-	if _, err := SaveSnapshot("", testLabelX, Report{}, now); err == nil || !strings.Contains(err.Error(), "baseline store directory is required") {
+	if _, err := SaveSnapshot("", testLabelX, model.Report{}, now); err == nil || !strings.Contains(err.Error(), "baseline store directory is required") {
 		t.Fatalf("expected missing directory validation error, got %v", err)
 	}
-	if _, err := SaveSnapshot(t.TempDir(), "  ", Report{}, now); err == nil || !strings.Contains(err.Error(), "baseline key is required") {
+	if _, err := SaveSnapshot(t.TempDir(), "  ", model.Report{}, now); err == nil || !strings.Contains(err.Error(), "baseline key is required") {
 		t.Fatalf("expected missing key validation error, got %v", err)
 	}
 }
@@ -265,7 +267,7 @@ func TestSaveSnapshotMkdirFailure(t *testing.T) {
 	if err := os.WriteFile(blocking, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write blocking file: %v", err)
 	}
-	if _, err := SaveSnapshot(filepath.Join(blocking, "nested"), testLabelX, Report{}, now); err == nil {
+	if _, err := SaveSnapshot(filepath.Join(blocking, "nested"), testLabelX, model.Report{}, now); err == nil {
 		t.Fatalf("expected mkdir failure when parent is a file")
 	}
 }
@@ -282,7 +284,7 @@ func TestSaveSnapshotRejectsSymlinkedStoreDir(t *testing.T) {
 		t.Skipf("symlink not supported: %v", err)
 	}
 
-	if _, err := SaveSnapshot(link, testLabelX, Report{}, now); err == nil || !strings.Contains(err.Error(), "must not be a symlink") {
+	if _, err := SaveSnapshot(link, testLabelX, model.Report{}, now); err == nil || !strings.Contains(err.Error(), "must not be a symlink") {
 		t.Fatalf("expected symlink rejection, got %v", err)
 	}
 
@@ -295,8 +297,8 @@ func TestSaveSnapshotRejectsSymlinkedStoreDir(t *testing.T) {
 
 func TestSaveSnapshotCanonicalizesReport(t *testing.T) {
 	now := time.Date(2026, time.February, 22, 10, 0, 0, 0, time.UTC)
-	reportData := Report{
-		Dependencies: []DependencyReport{
+	reportData := model.Report{
+		Dependencies: []model.DependencyReport{
 			{Name: "zeta", Language: "python", TotalExportsCount: 1},
 			{Name: "alpha", Language: "go", TotalExportsCount: 1},
 			{Name: "beta", Language: "go", TotalExportsCount: 1},
@@ -323,8 +325,8 @@ func TestSaveSnapshotCanonicalizesReport(t *testing.T) {
 	if !slices.Equal(gotOrder, wantOrder) {
 		t.Fatalf("unexpected dependency order: got=%v want=%v", gotOrder, wantOrder)
 	}
-	if snapshot.Report.SchemaVersion != SchemaVersion {
-		t.Fatalf("saved schema version = %q, want %q", snapshot.Report.SchemaVersion, SchemaVersion)
+	if snapshot.Report.SchemaVersion != model.SchemaVersion {
+		t.Fatalf("saved schema version = %q, want %q", snapshot.Report.SchemaVersion, model.SchemaVersion)
 	}
 	if snapshot.Report.Summary == nil || snapshot.Report.Summary.DependencyCount != 3 {
 		t.Fatalf("saved summary = %#v, want computed dependency count", snapshot.Report.Summary)
@@ -340,12 +342,12 @@ func TestSaveSnapshotRejectsIncompleteUsageCoverage(t *testing.T) {
 	now := time.Date(2026, time.February, 22, 10, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name string
-		rep  Report
+		rep  model.Report
 	}{
 		{
 			name: "report-level",
-			rep: Report{
-				SchemaVersion:   SchemaVersion,
+			rep: model.Report{
+				SchemaVersion:   model.SchemaVersion,
 				GeneratedAt:     now,
 				RepoPath:        ".",
 				UsageIncomplete: true,
@@ -353,11 +355,11 @@ func TestSaveSnapshotRejectsIncompleteUsageCoverage(t *testing.T) {
 		},
 		{
 			name: "dependency-level",
-			rep: Report{
-				SchemaVersion: SchemaVersion,
+			rep: model.Report{
+				SchemaVersion: model.SchemaVersion,
 				GeneratedAt:   now,
 				RepoPath:      ".",
-				Dependencies: []DependencyReport{{
+				Dependencies: []model.DependencyReport{{
 					Name:            "vendor/lib",
 					UsageIncomplete: true,
 				}},
