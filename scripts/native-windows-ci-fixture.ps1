@@ -2,15 +2,19 @@
 param(
   [Parameter(Mandatory)][ValidateSet('bootstrap','self-test','execute','finally','validate')][string]$Mode,
   [string]$EvidenceRoot = (Join-Path $env:RUNNER_TEMP "lopper-native-proof-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"),
-  [string]$TrustedRoot = (Join-Path $env:RUNNER_TEMP "lopper-native-root-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT")
+  [string]$TrustedRoot = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Utf8 = [Text.UTF8Encoding]::new($false)
+$TrustedRootWasSpecified = $PSBoundParameters.ContainsKey('TrustedRoot')
+$RequestedTrustedRoot = $TrustedRoot
+$TrustedRoot = ''
 $script:ResultPath = Join-Path $EvidenceRoot 'result.json'
 $script:StdoutPath = Join-Path $EvidenceRoot 'stdout.jsonl'
 $script:StderrPath = Join-Path $EvidenceRoot 'stderr.log'
 $script:Result = $null
+$evidencePathChecked = $false
 
 function Get-SHA256([byte[]]$Bytes) {
   [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
@@ -54,13 +58,56 @@ function New-Receipt([string]$Phase,[string]$Status,[Nullable[int]]$ExitCode,[st
   }
 }
 function Assert-EvidenceDirectory {
-  if (-not [IO.Path]::IsPathFullyQualified($EvidenceRoot) -or -not [IO.Path]::IsPathFullyQualified($TrustedRoot)) { throw 'Evidence/root path must be absolute' }
-  if ([IO.Path]::GetFullPath($EvidenceRoot) -cne $EvidenceRoot -or [IO.Path]::GetFullPath($TrustedRoot) -cne $TrustedRoot) { throw 'Evidence/root path must be canonical' }
-  if ($EvidenceRoot.StartsWith($TrustedRoot,[StringComparison]::OrdinalIgnoreCase) -or $TrustedRoot.StartsWith($EvidenceRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'Evidence and fixture root must be disjoint' }
+  if (-not [IO.Path]::IsPathFullyQualified($EvidenceRoot)) { throw 'Evidence path must be absolute' }
+  if ([IO.Path]::GetFullPath($EvidenceRoot) -cne $EvidenceRoot) { throw 'Evidence path must be canonical' }
   $evidenceParent=[IO.Path]::GetDirectoryName($EvidenceRoot)
-  $trustedParent=[IO.Path]::GetDirectoryName($TrustedRoot)
-  if ([IO.Path]::GetFullPath($evidenceParent) -cne $evidenceParent -or [IO.Path]::GetFullPath($trustedParent) -cne $trustedParent) { throw 'Evidence/root parent must be canonical' }
-  foreach($path in @($EvidenceRoot,$TrustedRoot)) { Assert-NoReparseAncestor $path }
+  if ([IO.Path]::GetFullPath($evidenceParent) -cne $evidenceParent) { throw 'Evidence parent must be canonical' }
+  Assert-NoReparseAncestor $EvidenceRoot
+}
+function Get-FixtureDrive([string]$Parent) {
+  [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Parent))
+}
+function Get-UserFixtureTemp {
+  try {
+    $localData = [Environment]::GetFolderPath('LocalApplicationData')
+    if ($localData -ne '') { [IO.Path]::Combine($localData,'Temp') }
+  } catch { return }
+}
+function Get-FixtureRootRejection([string]$Root) {
+  if ($Root -cnotmatch '^[a-zA-Z]:\\' -or [IO.Path]::GetFullPath($Root) -cne $Root) { return 'not a canonical absolute DOS drive path' }
+  $separator = [IO.Path]::DirectorySeparatorChar
+  $evidenceBoundary = $EvidenceRoot.TrimEnd($separator) + $separator
+  $fixtureBoundary = $Root.TrimEnd($separator) + $separator
+  if ($evidenceBoundary.StartsWith($fixtureBoundary,[StringComparison]::OrdinalIgnoreCase) -or $fixtureBoundary.StartsWith($evidenceBoundary,[StringComparison]::OrdinalIgnoreCase)) { return 'overlaps the evidence directory' }
+  $parent = [IO.Path]::GetDirectoryName($Root)
+  if ([string]::IsNullOrEmpty($parent) -or $parent -ceq [IO.Path]::GetPathRoot($Root) -or -not (Test-Path -LiteralPath $parent -PathType Container)) { return 'no existing working parent below the drive root' }
+  try { Assert-NoReparseAncestor $Root } catch { return 'unsafe or unavailable path ancestor' }
+  $drive = Get-FixtureDrive $parent
+  if ($drive.DriveType -ne [IO.DriveType]::Fixed) { return 'drive is not local and fixed' }
+  if ($drive.DriveFormat -cne 'NTFS') { return 'drive is not NTFS' }
+  return ''
+}
+function Select-NativeFixtureRoot {
+  if ($TrustedRootWasSpecified) {
+    $reason = Get-FixtureRootRejection $RequestedTrustedRoot
+    if ($reason -ne '') { throw "Explicit fixture root rejected ($reason)" }
+    return $RequestedTrustedRoot
+  }
+  $leaf = "lopper-native-root-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+  $parents = [ordered]@{'runner temp'=$env:RUNNER_TEMP; 'local user temp'=(Get-UserFixtureTemp)}
+  $rejections = [Collections.Generic.List[string]]::new()
+  foreach ($candidate in $parents.GetEnumerator()) {
+    $reason = 'unavailable'
+    if (-not [string]::IsNullOrEmpty($candidate.Value)) {
+      try {
+        $root = Join-Path $candidate.Value $leaf
+        $reason = Get-FixtureRootRejection $root
+        if ($reason -eq '') { return $root }
+      } catch { $reason = 'path or drive metadata unavailable' }
+    }
+    $rejections.Add("$($candidate.Key): $reason")
+  }
+  throw "No eligible native NTFS fixture working parent ($($rejections -join ', '))"
 }
 function Assert-NoReparseAncestor([string]$Path) {
   $cursor=$Path
@@ -168,8 +215,8 @@ function Get-ControlDiagnosticSnippet {
   $parts = [Collections.Generic.List[string]]::new()
   $stage = Get-OwnerStartupStage $script:Result
   if ($stage -ne '') { $parts.Add("owner startup stage=$stage") }
-  $control = Join-Path $TrustedRoot 'control'
-  if (Test-Path -LiteralPath $control -PathType Container) {
+  $control = if ($TrustedRoot -ne '') { Join-Path $TrustedRoot 'control' }
+  if ($control -and (Test-Path -LiteralPath $control -PathType Container)) {
     $failures = Get-SubjectFailureLines (Join-Path $control 'subject.stdout.raw')
     $audit = Read-BoundedTail (Join-Path $control 'audit-10.stderr.raw') 400
     if ($failures -ne '') { $parts.Add("failures=$failures") }
@@ -432,8 +479,9 @@ function Invoke-Owner {
   if ($sourceSHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid event source SHA' }
   $sourceDir = Join-Path $TrustedRoot 'source'; $binDir=Join-Path $TrustedRoot 'bin'; $controlDir=Join-Path $TrustedRoot 'control'; $cacheDir=Join-Path $TrustedRoot 'cache'
   if (Test-Path $TrustedRoot) { throw 'Trusted root already exists' }
-  foreach ($dir in @($sourceDir,$binDir,$cacheDir)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
   $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  Set-ProtectedCurrentUserDirectory $TrustedRoot $sid
+  foreach ($dir in @($sourceDir,$binDir,$cacheDir)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
   $controlIdentity=Initialize-ControlDirectory $controlDir $sid
   Copy-WorkflowSource $repo $sourceDir
   $owner=Join-Path $binDir 'nativecleanupowner.exe'; $verifier=Join-Path $binDir 'nativecleanupcheck.exe'
@@ -548,6 +596,8 @@ function Complete-OwnerReceipt($Join,[string]$JoinSHA,[int]$Exit) {
 
 try {
   Assert-EvidenceDirectory
+  $evidencePathChecked = $true
+  if ($TrustedRootWasSpecified -and $RequestedTrustedRoot -eq '') { throw 'Explicit fixture root rejected (empty path)' }
   switch ($Mode) {
     'bootstrap' {
       if (Test-Path $EvidenceRoot) { throw 'Evidence output already exists' }
@@ -573,6 +623,7 @@ try {
       if (-not (Test-Path $script:ResultPath)) { throw 'Bootstrap receipt missing' }
       $script:Result=Get-Content -LiteralPath $script:ResultPath -Raw | ConvertFrom-Json -AsHashtable
       Assert-ReceiptIdentity $script:Result
+      $TrustedRoot=Select-NativeFixtureRoot
       Invoke-Owner
     }
     'finally' {
@@ -596,7 +647,7 @@ try {
     }
   }
 } catch {
-  if ($Mode -in @('bootstrap','execute','self-test') -and (Test-Path $EvidenceRoot)) {
+  if ($evidencePathChecked -and $Mode -in @('bootstrap','execute','self-test') -and (Test-Path -LiteralPath $EvidenceRoot)) {
     try {
       if (-not (Test-Path $script:StdoutPath)) { Write-Durable $script:StdoutPath ([byte[]]@()) }
       if (-not (Test-Path $script:StderrPath)) { Write-Durable $script:StderrPath ([byte[]]@()) }

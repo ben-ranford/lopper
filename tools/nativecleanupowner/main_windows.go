@@ -871,13 +871,69 @@ func fullRevision(value string) bool {
 	data, err := hex.DecodeString(value)
 	return err == nil && len(data) == 20 && value == strings.ToLower(value)
 }
+
+func localDrive(path string) string {
+	volume := filepath.VolumeName(path)
+	if len(volume) != 2 || volume[1] != ':' || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return ""
+	}
+	letter := volume[0] | 0x20
+	if letter < 'a' || letter > 'z' {
+		return ""
+	}
+	return volume
+}
+
+func fixedDirectoryVolume(path string) (string, error) {
+	root, err := win.UTF16PtrFromString(localDrive(path) + string(filepath.Separator))
+	if err != nil {
+		return "", err
+	}
+	if win.GetDriveType(root) != win.DRIVE_FIXED {
+		return "", errors.New("owner and subject must use fixed local drives")
+	}
+	identity, err := openedDirectoryIdentity(path)
+	if err != nil {
+		return "", err
+	}
+	serial, _, _ := strings.Cut(identity, ":")
+	return serial, nil
+}
+
+func assertSubjectOutsideOwnerRoot(root, subject string, directoryVolume func(string) (string, error)) error {
+	rootDrive, subjectDrive := localDrive(root), localDrive(subject)
+	if rootDrive == "" || subjectDrive == "" {
+		return errors.New("owner and subject require canonical DOS drive paths")
+	}
+	if strings.EqualFold(rootDrive, subjectDrive) {
+		rel, err := filepath.Rel(root, subject)
+		if err != nil || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return errors.New("subject must be outside original owner layout")
+		}
+		return nil
+	}
+
+	// A distinct letter alone does not establish a distinct physical volume.
+	ownerVolume, err := directoryVolume(root)
+	if err != nil {
+		return err
+	}
+	subjectVolume, err := directoryVolume(subject)
+	if err != nil {
+		return err
+	}
+	if ownerVolume == "" || subjectVolume == "" || ownerVolume == "00000000" || subjectVolume == "00000000" || ownerVolume == subjectVolume {
+		return errors.New("owner and subject have unknown or aliased volumes")
+	}
+	return nil
+}
+
 func (d *driver) verifySubject(ctx context.Context) error {
 	if err := nativePath(d.cfg.Subject, true); err != nil {
 		return err
 	}
-	rel, err := filepath.Rel(d.cfg.Root, d.cfg.Subject)
-	if err != nil || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..") {
-		return errors.New("subject must be outside original owner layout")
+	if err := assertSubjectOutsideOwnerRoot(d.cfg.Root, d.cfg.Subject, fixedDirectoryVolume); err != nil {
+		return err
 	}
 	exe, err := os.Executable()
 	if err != nil {

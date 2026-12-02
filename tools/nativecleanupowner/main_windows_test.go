@@ -44,6 +44,44 @@ func nativeTestDriver(t *testing.T) *driver {
 	}
 	return &driver{cfg: configuration{Root: root}, deadline: time.Now().Add(time.Minute), allJoined: true}
 }
+func TestSubjectOutsideOwnerRoot(t *testing.T) {
+	const root = `C:\Users\runner\AppData\Local\Temp\fixture`
+	for _, scenario := range []struct {
+		name, subject, serial string
+		failure               bool
+	}{
+		{name: "another fixed volume", subject: `D:\a\repo`, serial: "00000002"},
+		{name: "aliased letter", subject: `D:\a\repo`, serial: "00000001", failure: true},
+		{name: "unknown volume", subject: `D:\a\repo`, serial: "00000000", failure: true},
+		{name: "same drive sibling", subject: `c:\Users\runner\AppData\Local\Temp\checkout`},
+		{name: "same drive nested", subject: root + `\checkout`, failure: true},
+		{name: "same root", subject: root, failure: true},
+		{name: "UNC", subject: `\\localhost\share\checkout`, failure: true},
+		{name: "drive relative", subject: `D:checkout`, failure: true},
+		{name: "noncanonical", subject: `D:\tmp\..\checkout`, failure: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			observeVolume := func(path string) (string, error) {
+				if scenario.serial == "" {
+					t.Fatalf("unexpected volume observation of %q", path)
+				}
+				switch path {
+				case root:
+					return "00000001", nil
+				case scenario.subject:
+					return scenario.serial, nil
+				default:
+					t.Fatalf("unknown path %q", path)
+					return "", nil
+				}
+			}
+			if err := assertSubjectOutsideOwnerRoot(root, scenario.subject, observeVolume); (err != nil) != scenario.failure {
+				t.Fatalf("owner root %q and subject %q: %v", root, scenario.subject, err)
+			}
+		})
+	}
+}
+
 func TestCollectedFailureDoesNotAuthorizeControlOutput(t *testing.T) {
 	d := nativeTestDriver(t)
 	exe, err := os.Executable()
