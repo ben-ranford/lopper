@@ -3,23 +3,69 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 RECEIPT = 'lopper.managedHookLocation'
 HOOKS_PATH = 'core.hooksPath'
+GIT_TIMEOUT = 30
+GIT_WAIT_SLICE = 0.1
+interrupted_by = None
+
+
+def record_interruption(signum, _frame):
+    # A signal may arrive during lock acquisition or cleanup.
+    global interrupted_by
+    if interrupted_by is None:
+        interrupted_by = signum
+
+
+def check_interruption():
+    if interrupted_by is not None:
+        print(f'Cannot repair managed hooks: interrupted by {signal.Signals(interrupted_by).name}',
+              file=sys.stderr)
+        sys.exit(128 + interrupted_by)
+
+
+def git_output(process):
+    deadline = time.monotonic() + GIT_TIMEOUT
+    while True:
+        check_interruption()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, GIT_TIMEOUT)
+        try:
+            output, _ = process.communicate(timeout=min(remaining, GIT_WAIT_SLICE))
+            return output
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run_git(*args):
+    check_interruption()
+    with subprocess.Popen(['git', *args], stdout=subprocess.PIPE) as process:
+        try:
+            output = git_output(process)
+        finally:
+            if process.poll() is None:
+                process.kill()
+    check_interruption()
+    return subprocess.CompletedProcess(process.args, process.returncode, output)
 
 
 def git(*args):
-    return subprocess.check_output(['git', *args], timeout=30)
+    result = run_git(*args)
+    result.check_returncode()
+    return result.stdout
 
 
 def config_values(*args):
-    result = subprocess.run(['git', 'config', '--null', *args], stdout=subprocess.PIPE,
-                            check=False, timeout=30)
+    result = run_git('config', '--null', *args)
     if result.returncode == 1 and not result.stdout:
         return []
     result.check_returncode()
@@ -49,14 +95,29 @@ def shared_location(config, managed):
     return previous, digest
 
 
+def release_lock(lock, held):
+    identity = os.fstat(held.fileno())
+    # Keep the owned inode live until unlink, except where Windows requires closing first.
+    if os.name == 'nt':
+        held.close()
+    try:
+        current = lock.lstat()
+    except FileNotFoundError:
+        return
+    if os.path.samestat(identity, current):
+        lock.unlink(missing_ok=True)
+
+
 def repair():
     common = os.fsdecode(git('rev-parse', '--path-format=absolute', '--git-common-dir').rstrip(b'\r\n'))
     managed = common.rstrip('/') + '/lopper-hooks'
     config = Path(common) / 'config'
     lock = config.with_name('config.lock')
     # Cooperate with Git's own config writers throughout the read and replacement.
+    check_interruption()
     with lock.open('xb') as held:
         try:
+            check_interruption()
             original = config.lstat()
             if not stat.S_ISREG(original.st_mode):
                 raise ValueError('shared Git configuration must be a regular file')
@@ -78,18 +139,20 @@ def repair():
                         not os.path.samestat(os.fstat(held.fileno()), lock.lstat())):
                     raise ValueError('shared config or repair lock changed during repair')
                 os.chmod(candidate, stat.S_IMODE(original.st_mode))
+                check_interruption()
                 os.replace(candidate, config)
         finally:
-            # Windows requires the lock handle to be closed before unlinking.
-            identity = os.fstat(held.fileno())
-            held.close()
-            if os.path.samestat(identity, lock.lstat()):
-                lock.unlink()
+            release_lock(lock, held)
+    check_interruption()
     print('Restored the managed hook location in the shared Git configuration.')
 
 
 if __name__ == '__main__':
+    for name in ('SIGHUP', 'SIGINT', 'SIGTERM'):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), record_interruption)
     try:
         repair()
+        check_interruption()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f'Cannot repair managed hooks: {error}')
