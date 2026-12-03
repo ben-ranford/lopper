@@ -351,6 +351,10 @@ new Runner();`, true},
 		{"immediately constructed instance", "source.js", `function api() {}
 new class { value = api.call(null); }();
 var api = require("library");`, false},
+		{"field decorator is immediate", "source.ts", `function api() { return () => {}; }
+class Runner { @api.call(null) value: unknown = api.fetch(); }
+var api = require("library");
+new Runner();`, true},
 		{"static field value", "source.js", `function api() {}
 class Runner { static #value = api.call(null); }
 var api = require("library");`, false},
@@ -405,6 +409,34 @@ var api = require("library");`, false},
 			}
 			if !maps.Equal(usage.Counts, want) || len(usage.UnusedImports) != unused {
 				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), want, unused)
+			}
+		})
+	}
+}
+
+func TestJSImportUsageRecoversBindingsFromIncompleteSource(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		counts map[string]int
+		unused int
+	}{
+		{
+			name:   "partially typed named import alias",
+			source: `import { /* documented */ fetch as } from "library"; fetch();`,
+			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name:   "unfinished require destructuring",
+			source: `const { fetch: } = require("library"); fetch();`,
+			unused: 1,
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
+			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
+				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
 			}
 		})
 	}

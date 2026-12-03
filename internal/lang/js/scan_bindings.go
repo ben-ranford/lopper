@@ -486,10 +486,7 @@ func readPrecedesInitializer(node *sitter.Node, binding *ImportBinding) bool {
 
 	decorator := false
 	child := node
-	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
-		if parent.ID() == binding.initializerScope {
-			return true
-		}
+	for parent := node.Parent(); parent != nil && parent.ID() != binding.initializerScope; parent = parent.Parent() {
 		if deferredInstanceFieldValue(parent, child) {
 			return false
 		}

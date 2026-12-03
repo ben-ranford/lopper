@@ -56,6 +56,16 @@ namespace Outer { export namespace N { export function run() { api.fetch(); } } 
 			counts: map[string]int{"fetch": 1},
 		},
 		{
+			name: "invalid quoted namespace names cannot hide following bindings",
+			source: `
+const api = require("library");
+namespace "first" { export const api = fallback; api.local(); }
+namespace "second" { api.fromOuter(); }
+api.fetch();
+`,
+			counts: map[string]int{"fromOuter": 1, "fetch": 1},
+		},
+		{
 			name: "dotted and explicit nested namespaces share exports",
 			source: `
 namespace Outer {
