@@ -230,3 +230,81 @@ api.fetch();`, map[string]int{"fetch": 1}, 0},
 		})
 	}
 }
+
+func TestJSImportUsagePreservesCatchVarBindings(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		counts map[string]int
+		unused int
+	}{
+		{
+			name: "matching catch parameter",
+			source: `var api = require("library");
+try { throw {}; } catch (api) { if (ready) { var api = fallback; } api.unrelated(); }
+api.fetch();`,
+			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name: "matching parameter in an enclosing catch",
+			source: `var api = require("library");
+try { throw {}; } catch (api) {
+  try { throw {}; } catch (error) { var api = fallback; api.unrelated(); }
+}
+api.fetch();`,
+			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name: "different catch parameter",
+			source: `var api = require("library");
+try { throw {}; } catch (error) { var api = fallback; }
+api.unrelated();`,
+			unused: 1,
+		},
+		{
+			name: "var hoists into its own function",
+			source: `var api = require("library");
+function run() {
+  try { throw {}; } catch (api) { var api = fallback; }
+  api.unrelated();
+}
+api.fetch();`,
+			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name: "nested function initializes its own var",
+			source: `var api = require("library");
+try { throw {}; } catch (api) {
+  function run() { var api = require("library"); api.inner(); }
+  api.unrelated();
+}
+api.fetch();`,
+			counts: map[string]int{"fetch": 1, "inner": 1},
+		},
+		{
+			name: "destructuring writes each name to its own binding",
+			source: `var api = require("library"), other = require("library");
+try { throw {}; } catch (api) { var { api, other } = fallback; }
+api.fetch();
+other.unrelated();`,
+			counts: map[string]int{"fetch": 1},
+			unused: 1,
+		},
+		{
+			name: "loop writes to the catch parameter",
+			source: `var api = require("library");
+try { throw {}; } catch (api) { for (var api of values) { api.unrelated(); } }
+api.fetch();`,
+			counts: map[string]int{"fetch": 1},
+		},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
+			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
+				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
+			}
+		})
+	}
+}

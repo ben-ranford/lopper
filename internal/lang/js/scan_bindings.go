@@ -61,24 +61,7 @@ func (b scopeBindings) declare(name string, binding *ImportBinding) {
 }
 
 func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *importScope) {
-	scope := outer
-	kind := node.Type()
-	if kind == "internal_module" && outer != nil {
-		scope = ix.declareNamespace(node, namespaceDeclarationScope(node, outer))
-	} else if outer == nil || createsImportScope(kind) {
-		scope = &importScope{}
-		if outer == nil || createsVarScope(node) {
-			scope.varScope = scope
-		} else {
-			scope.varScope = outer.varScope
-		}
-		if kind == "statement_block" {
-			if parent := node.Parent(); parent != nil && parent.Type() == "internal_module" {
-				scope.namespaceExports = outer
-			}
-		}
-	}
-
+	scope := ix.scopeForNode(node, outer)
 	declarationParent := outer
 	if declarationParent == nil {
 		declarationParent = scope
@@ -93,9 +76,32 @@ func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *import
 		}
 		ix.collectDeclarations(child, childScope)
 	}
-	if scope != outer && kind != "internal_module" {
+	if scope != outer && node.Type() != "internal_module" {
 		ix.recordScope(node.ID(), scope)
 	}
+}
+
+func (ix *importScopeIndex) scopeForNode(node *sitter.Node, outer *importScope) *importScope {
+	kind := node.Type()
+	if kind == "internal_module" && outer != nil {
+		return ix.declareNamespace(node, namespaceDeclarationScope(node, outer))
+	}
+	if outer != nil && !createsImportScope(kind) {
+		return outer
+	}
+
+	scope := &importScope{}
+	if outer == nil || createsVarScope(node) {
+		scope.varScope = scope
+	} else {
+		scope.varScope = outer.varScope
+	}
+	if kind == "statement_block" {
+		if parent := node.Parent(); parent != nil && parent.Type() == "internal_module" {
+			scope.namespaceExports = outer
+		}
+	}
+	return scope
 }
 
 func (ix *importScopeIndex) declareNamespace(node *sitter.Node, owner *importScope) *importScope {
@@ -244,10 +250,12 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 		ix.declarePattern(scope, node.ChildByFieldName("parameter"), nil)
 	case "for_in_statement":
 		if kind := node.ChildByFieldName("kind"); kind != nil {
+			left := node.ChildByFieldName("left")
 			if kind.Type() == "var" {
-				scope = scope.varScope
+				ix.declareVarPattern(scope, left, nil, true)
+			} else {
+				ix.declarePattern(scope, left, nil)
 			}
-			ix.declarePattern(scope, node.ChildByFieldName("left"), nil)
 		}
 	}
 }
@@ -256,40 +264,69 @@ func (ix *importScopeIndex) declareVariable(node *sitter.Node, scope *importScop
 	name := node.ChildByFieldName("name")
 	parent := node.Parent()
 	scope = namespaceDeclarationScope(parent, scope)
+	imports := ix.declarations[node.ID()]
 	if parent != nil && parent.Type() == "variable_declaration" {
-		scope = scope.varScope
-		if name != nil && name.Type() == "identifier" && node.ChildByFieldName("value") == nil {
-			// A bare var shadows outer scopes but never writes to a binding in its own scope.
-			local := nodeText(name, ix.content)
-			if _, relevant := ix.names[local]; relevant {
-				if scope.bareVars == nil {
-					scope.bareVars = make(map[string]struct{})
-				}
-				scope.bareVars[local] = struct{}{}
-			}
+		ix.declareVarPattern(scope, name, imports, node.ChildByFieldName("value") != nil)
+		return
+	}
+	ix.declarePattern(scope, name, imports)
+}
+
+func (ix *importScopeIndex) declareVarPattern(scope *importScope, node *sitter.Node, imports scopeBindings, writes bool) {
+	varScope := scope.varScope
+	walkBindingPattern(node, func(identifier *sitter.Node) {
+		name := nodeText(identifier, ix.content)
+		if _, relevant := ix.names[name]; !relevant {
 			return
 		}
+		if writes && !ix.writesCatchParameter(identifier, name) {
+			ix.declare(varScope, name, imports[name])
+			return
+		}
+		// The var still hoists when its initializer writes to a catch parameter.
+		if varScope.bareVars == nil {
+			varScope.bareVars = make(map[string]struct{})
+		}
+		varScope.bareVars[name] = struct{}{}
+	})
+}
+
+func (ix *importScopeIndex) writesCatchParameter(identifier *sitter.Node, name string) bool {
+	for parent := identifier.Parent(); parent != nil && !createsVarScope(parent); parent = parent.Parent() {
+		if parent.Type() != "catch_clause" {
+			continue
+		}
+		parameter := parent.ChildByFieldName("parameter")
+		if parameter != nil && parameter.Type() == "identifier" && nodeText(parameter, ix.content) == name {
+			return true
+		}
 	}
-	ix.declarePattern(scope, name, ix.declarations[node.ID()])
+	return false
 }
 
 func (ix *importScopeIndex) declarePattern(scope *importScope, node *sitter.Node, imports scopeBindings) {
+	walkBindingPattern(node, func(identifier *sitter.Node) {
+		name := nodeText(identifier, ix.content)
+		ix.declare(scope, name, imports[name])
+	})
+}
+
+func walkBindingPattern(node *sitter.Node, visit func(*sitter.Node)) {
 	if node == nil {
 		return
 	}
 	switch node.Type() {
 	case "identifier", "type_identifier", "shorthand_property_identifier_pattern":
-		name := nodeText(node, ix.content)
-		ix.declare(scope, name, imports[name])
+		visit(node)
 	case "assignment_pattern", "object_assignment_pattern":
-		ix.declarePattern(scope, node.ChildByFieldName("left"), imports)
+		walkBindingPattern(node.ChildByFieldName("left"), visit)
 	case "pair_pattern":
-		ix.declarePattern(scope, node.ChildByFieldName("value"), imports)
+		walkBindingPattern(node.ChildByFieldName("value"), visit)
 	case "required_parameter", "optional_parameter":
-		ix.declarePattern(scope, node.ChildByFieldName("pattern"), imports)
+		walkBindingPattern(node.ChildByFieldName("pattern"), visit)
 	case "array_pattern", "object_pattern", "rest_pattern", "formal_parameters":
 		for i := 0; i < int(node.NamedChildCount()); i++ {
-			ix.declarePattern(scope, node.NamedChild(i), imports)
+			walkBindingPattern(node.NamedChild(i), visit)
 		}
 	}
 }
