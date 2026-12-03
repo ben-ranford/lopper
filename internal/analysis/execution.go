@@ -54,7 +54,11 @@ func (s *Service) runCandidateOnRootsWithMaven(ctx context.Context, req Request,
 	warnings := make([]string, 0)
 	analyzedRoots := make([]string, 0)
 	rootSeen := make(map[string]struct{})
-	roots, rootWarnings := scopedCandidateRootsForRequest(req, candidate.Detection.Roots, repoPath)
+	workspacePath := repoPath
+	if len(trueRepoPathOverride) > 0 {
+		workspacePath = trueRepoPathOverride[0]
+	}
+	roots, rootWarnings := scopedCandidateRootsForRequest(req, candidate.Detection.Roots, repoPath, workspacePath)
 	warnings = append(warnings, rootWarnings...)
 	isolationRoots := normalizedIsolationRoots(repoPath, roots, req.ScopeMode)
 	for _, root := range roots {

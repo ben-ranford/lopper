@@ -23,6 +23,7 @@ const (
 	dashboardRepoCacheEnv              = "LOPPER_DASHBOARD_REPO_CACHE"
 	dashboardRepoCacheHashLength       = 16
 	dashboardGitShallowDepthArg        = "--depth=1"
+	dashboardGitParentDepthArg         = "--depth=2"
 	dashboardGitCommandWaitDelay       = time.Second
 )
 
@@ -46,8 +47,9 @@ type dashboardMaterializedRepo struct {
 }
 
 type dashboardRepoMaterializer struct {
-	cacheRoot string
-	gitPath   string
+	cacheRoot     string
+	gitPath       string
+	includeParent bool
 }
 
 var (
@@ -79,7 +81,9 @@ func (a *App) prepareDashboardExecutionPlan(ctx context.Context, request Dashboa
 			continue
 		}
 
-		materialized, err := materializer.Materialize(ctx, repo.RepoURL, repo.Revision)
+		repoMaterializer := *materializer
+		repoMaterializer.includeParent = normalizedDashboardOption(repo.Analysis.ScopeMode) == ScopeModeChangedPackages
+		materialized, err := repoMaterializer.Materialize(ctx, repo.RepoURL, repo.Revision)
 		repo.Path = materialized.CheckoutPath
 		repo.ResolvedCommit = materialized.ResolvedCommit
 		initialResults[index].Input = repo
@@ -88,7 +92,7 @@ func (a *App) prepareDashboardExecutionPlan(ctx context.Context, request Dashboa
 			continue
 		}
 
-		prepared = append(prepared, dashboardPreparedRepo{index: index, input: repo})
+		prepared = append(prepared, dashboardPreparedRepo{index: index, input: repo, remoteCacheRoot: materializer.cacheRoot})
 	}
 
 	return planPreparedDashboardExecution(request, prepared, initialResults)
@@ -135,7 +139,7 @@ func (m *dashboardRepoMaterializer) Materialize(ctx context.Context, repoURL str
 	if err != nil {
 		return dashboardMaterializedRepo{}, err
 	}
-	checkoutPath, err := dashboardCheckoutPath(m.cacheRoot, spec, normalizedRevision)
+	checkoutPath, err := dashboardCheckoutPath(m.cacheRoot, spec, normalizedRevision, m.includeParent)
 	if err != nil {
 		return dashboardMaterializedRepo{}, err
 	}
@@ -180,9 +184,16 @@ func (m *dashboardRepoMaterializer) checkoutUsable(ctx context.Context, checkout
 	return err == nil && strings.TrimSpace(string(output)) == repoURL
 }
 
+func (m *dashboardRepoMaterializer) fetchDepthArg() string {
+	if m.includeParent {
+		return dashboardGitParentDepthArg
+	}
+	return dashboardGitShallowDepthArg
+}
+
 func (m *dashboardRepoMaterializer) cloneCheckout(ctx context.Context, checkoutPath string, spec dashboardRepoURLSpec, revision dashboard.RepoRevision) (string, error) {
 	if revision.IsZero() {
-		if _, err := m.runGit(ctx, gitArgsForURL(spec.normalized, "clone", "--no-tags", dashboardGitShallowDepthArg, "--", spec.normalized, checkoutPath)...); err != nil {
+		if _, err := m.runGit(ctx, gitArgsForURL(spec.normalized, "clone", "--no-tags", m.fetchDepthArg(), "--", spec.normalized, checkoutPath)...); err != nil {
 			return "", fmt.Errorf("clone remote repo: %w", err)
 		}
 		return m.pinCheckout(ctx, checkoutPath, spec, "HEAD", revision)
@@ -201,7 +212,7 @@ func (m *dashboardRepoMaterializer) refreshCheckout(ctx context.Context, checkou
 	if !revision.IsZero() {
 		return m.fetchAndPinCheckout(ctx, checkoutPath, spec, revision)
 	}
-	if _, err := m.runGit(ctx, gitArgsForURL(spec.normalized, "-C", checkoutPath, "fetch", "--prune", dashboardGitShallowDepthArg, "origin", "HEAD")...); err != nil {
+	if _, err := m.runGit(ctx, gitArgsForURL(spec.normalized, "-C", checkoutPath, "fetch", "--prune", m.fetchDepthArg(), "origin", "HEAD")...); err != nil {
 		return "", fmt.Errorf("fetch remote repo: %w", err)
 	}
 	return m.pinCheckout(ctx, checkoutPath, spec, "FETCH_HEAD", revision)
@@ -209,7 +220,7 @@ func (m *dashboardRepoMaterializer) refreshCheckout(ctx context.Context, checkou
 
 func (m *dashboardRepoMaterializer) fetchAndPinCheckout(ctx context.Context, checkoutPath string, spec dashboardRepoURLSpec, revision dashboard.RepoRevision) (string, error) {
 	ref := dashboardFetchRef(revision)
-	if _, err := m.runGit(ctx, gitArgsForURL(spec.normalized, "-C", checkoutPath, "fetch", "--prune", "--no-tags", dashboardGitShallowDepthArg, "origin", ref)...); err != nil {
+	if _, err := m.runGit(ctx, gitArgsForURL(spec.normalized, "-C", checkoutPath, "fetch", "--prune", "--no-tags", m.fetchDepthArg(), "origin", ref)...); err != nil {
 		return "", fmt.Errorf("fetch remote %s %q: %w", revision.Kind(), revision.Value(), err)
 	}
 	return m.pinCheckout(ctx, checkoutPath, spec, "FETCH_HEAD", revision)
@@ -509,7 +520,7 @@ func inferDashboardRepoURLName(parsed *url.URL) string {
 	return base
 }
 
-func dashboardCheckoutPath(cacheRoot string, spec dashboardRepoURLSpec, revision dashboard.RepoRevision) (string, error) {
+func dashboardCheckoutPath(cacheRoot string, spec dashboardRepoURLSpec, revision dashboard.RepoRevision, includeParent bool) (string, error) {
 	root := filepath.Clean(cacheRoot)
 	if !filepath.IsAbs(root) {
 		return "", fmt.Errorf("dashboard repo cache root must be absolute")
@@ -520,6 +531,11 @@ func dashboardCheckoutPath(cacheRoot string, spec dashboardRepoURLSpec, revision
 		revisionKey := revision.Kind() + ":" + revision.Value()
 		hashInput += "\x00" + revisionKey
 		checkoutName += "-" + sanitizeDashboardCheckoutName(revisionKey)
+	}
+	// Keep depth-one refreshes from removing the comparison parent of a
+	// checkout shared by jobs that request changed-package analysis.
+	if includeParent {
+		hashInput += "\x00" + dashboardGitParentDepthArg
 	}
 	sum := sha256.Sum256([]byte(hashInput))
 	hash := hex.EncodeToString(sum[:])[:dashboardRepoCacheHashLength]

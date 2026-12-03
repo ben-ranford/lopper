@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/ben-ranford/lopper/internal/analysis"
+	"github.com/ben-ranford/lopper/internal/dashboard"
 	"github.com/ben-ranford/lopper/internal/featureflags"
 	"github.com/ben-ranford/lopper/internal/notify"
 	"github.com/ben-ranford/lopper/internal/report"
@@ -94,10 +95,14 @@ type DashboardRepo struct {
 	Name     string
 	Path     string
 	Language string
+	Analysis dashboard.AnalysisOptions
 }
 
 type DashboardRequest struct {
 	Repos             []DashboardRepo
+	Analysis          dashboard.AnalysisOptions
+	NotificationFlags *notify.Overrides
+	Warn              func(string)
 	ConfigPath        string
 	Format            string
 	OutputPath        string

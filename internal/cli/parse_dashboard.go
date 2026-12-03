@@ -18,6 +18,12 @@ func parseDashboard(args []string, req app.Request) (app.Request, error) {
 
 	fs := flag.NewFlagSet("dashboard", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	analysisFlags := addDashboardAnalysisFlags(fs)
+	notificationFlags := analyseFlagValues{
+		notifyOn:    fs.String("notify-on", "", "dashboard notification trigger"),
+		notifySlack: fs.String("notify-slack", "", "Slack webhook URL for the dashboard summary"),
+		notifyTeams: fs.String("notify-teams", "", "Teams webhook URL for the dashboard summary"),
+	}
 
 	reposFlag := fs.String("repos", "", "comma-separated repository paths")
 	configFlag := fs.String("config", req.Dashboard.ConfigPath, "dashboard config file path")
@@ -59,6 +65,11 @@ func parseDashboard(args []string, req app.Request) (app.Request, error) {
 		return req, err
 	}
 
+	visited := visitedFlags(fs)
+	notifications, err := cliNotificationOverrides(visited, notificationFlags)
+	if err != nil {
+		return req, err
+	}
 	dashboardRepos := make([]app.DashboardRepo, 0, len(repos))
 	for _, repoPath := range repos {
 		dashboardRepos = append(dashboardRepos, app.DashboardRepo{Path: repoPath})
@@ -67,6 +78,8 @@ func parseDashboard(args []string, req app.Request) (app.Request, error) {
 	req.Mode = app.ModeDashboard
 	req.Dashboard = app.DashboardRequest{
 		Repos:             dashboardRepos,
+		Analysis:          analysisFlags.options(visited),
+		NotificationFlags: &notifications,
 		ConfigPath:        strings.TrimSpace(*configFlag),
 		Format:            strings.TrimSpace(*formatFlag),
 		OutputPath:        outputPath,

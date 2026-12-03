@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ben-ranford/lopper/internal/analysis"
 	"github.com/ben-ranford/lopper/internal/dashboard"
 )
 
@@ -39,6 +40,10 @@ func (a *App) executeDashboard(ctx context.Context, req Request) (string, error)
 		RemediationRouter:          remediationRouter,
 	})
 
+	if req.Dashboard.Warn != nil && resolved.format != dashboard.FormatJSON {
+		warnDashboardChangedPackagesFallback(req.Dashboard.Warn, reportData.Repos)
+	}
+
 	reportData, err = a.applyDashboardBaselineIfNeeded(reportData, req.RepoPath, resolved, includeRemediationQueue)
 	if err != nil {
 		return "", err
@@ -48,11 +53,23 @@ func (a *App) executeDashboard(ctx context.Context, req Request) (string, error)
 		return "", err
 	}
 
+	a.appendDashboardNotificationWarnings(ctx, req.Dashboard.Warn, resolved, &reportData, analyses)
+
 	formatted, err := dashboard.FormatReport(reportData, resolved.format)
 	if err != nil {
 		return "", err
 	}
 	return persistDashboardOutput(formatted, resolved.outputPath, dashboardOutputTrustedRoots(executionPlan)...)
+}
+
+func warnDashboardChangedPackagesFallback(warn func(string), repos []dashboard.RepoResult) {
+	for _, repo := range repos {
+		for _, warning := range repo.Warnings {
+			if strings.HasPrefix(warning, analysis.ChangedPackagesFallbackWarningPrefix) {
+				warn(repo.Name + ": " + warning)
+			}
+		}
+	}
 }
 
 func dashboardRemediationRouter(base dashboard.RoutingOptions) func(dashboard.RepoInput, []dashboard.RemediationItem) []dashboard.RemediationItem {

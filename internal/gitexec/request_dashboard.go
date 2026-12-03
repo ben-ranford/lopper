@@ -8,7 +8,9 @@ import (
 	"unicode"
 )
 
-const shallowDepthFlag = "--depth=1"
+func validDashboardDepth(arg string) bool {
+	return arg == "--depth=1" || arg == "--depth=2"
+}
 
 func (r *gitRequest) materialize(args []string) bool {
 	if r.safe || r.hooks {
@@ -17,11 +19,11 @@ func (r *gitRequest) materialize(args []string) bool {
 	if len(args) == 2 && args[0] == "init" {
 		return !r.file && directoryOperand(args[1])
 	}
-	values, ok := takePrefix(args, []string{"clone", "--no-tags", shallowDepthFlag, "--"})
-	if !ok || len(values) != 2 || !directoryOperand(values[1]) {
+	if len(args) != 6 || args[0] != "clone" || args[1] != "--no-tags" ||
+		!validDashboardDepth(args[2]) || args[3] != "--" || !directoryOperand(args[5]) {
 		return false
 	}
-	scheme, valid := repositoryURL(values[0])
+	scheme, valid := repositoryURL(args[4])
 	return valid && r.file == (scheme == "file")
 }
 
@@ -54,11 +56,14 @@ func validRemote(args []string) bool {
 }
 
 func validFetch(args []string) bool {
-	if slices.Equal(args, []string{"--prune", shallowDepthFlag, "origin", "HEAD"}) {
-		return true
+	switch len(args) {
+	case 4:
+		return args[0] == "--prune" && validDashboardDepth(args[1]) && args[2] == "origin" && args[3] == "HEAD"
+	case 5:
+		return args[0] == "--prune" && args[1] == "--no-tags" && validDashboardDepth(args[2]) && args[3] == "origin" && fetchRef(args[4])
+	default:
+		return false
 	}
-	values, ok := takePrefix(args, []string{"--prune", "--no-tags", shallowDepthFlag, "origin"})
-	return ok && len(values) == 1 && fetchRef(values[0])
 }
 
 func checkoutRef(value string) bool {

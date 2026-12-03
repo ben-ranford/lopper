@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,6 +105,42 @@ func TestChangedFilesReturnsDiffFailureForSingleCommitRepoWhenStatusClean(t *tes
 	}
 	if len(changed) != 0 {
 		t.Fatalf("expected no changed file names after no-status fallback failure, got %#v", changed)
+	}
+}
+
+func TestChangedFilesInPathReportsNestedCommitAndWorktreeChanges(t *testing.T) {
+	repo := t.TempDir()
+	testutil.RunGit(t, repo, "init")
+	testutil.RunGit(t, repo, "config", "user.name", "Workspace Test")
+	testutil.RunGit(t, repo, "config", "user.email", "workspace-test@example.com")
+	packageDir := filepath.Join(repo, "packages", "api")
+	siblingDir := filepath.Join(repo, "packages", "api-client")
+	committed := filepath.Join(packageDir, "committed.go")
+	sibling := filepath.Join(siblingDir, "sibling.go")
+	mustWrite(t, committed, "package api\n")
+	mustWrite(t, sibling, "package client\n")
+	testutil.RunGit(t, repo, "add", ".")
+	testutil.RunGit(t, repo, "commit", "-m", "initial")
+
+	mustWrite(t, committed, "package api\n\nconst version = 2\n")
+	testutil.RunGit(t, repo, "commit", "-am", "update api")
+	mustWrite(t, filepath.Join(packageDir, "untracked.go"), "package api\n")
+
+	for _, test := range []struct {
+		name string
+		path string
+		want []string
+	}{
+		{"worktree root", repo, []string{"packages/api/committed.go", "packages/api/untracked.go"}},
+		{"nested directory", packageDir, []string{"committed.go", "untracked.go"}},
+		{"sibling with similar prefix", siblingDir, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := ChangedFilesInPath(test.path)
+			if err != nil || !slices.Equal(got, test.want) {
+				t.Fatalf("ChangedFilesInPath(%q) = %v, %v; want %v", test.path, got, err, test.want)
+			}
+		})
 	}
 }
 

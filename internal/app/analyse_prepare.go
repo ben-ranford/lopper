@@ -28,28 +28,28 @@ func prepareAnalyseExecution(ctx context.Context, req Request) (preparedAnalyseE
 		return preparedAnalyseExecution{}, err
 	}
 
-	runtimeTracePath, runtimeTracePathExplicit := prepareRuntimeTracePlan(req)
-	baseRequest := analysis.Request{
-		RepoPath:                 req.RepoPath,
-		Dependency:               req.Analyse.Dependency,
-		TopN:                     req.Analyse.TopN,
-		ScopeMode:                req.Analyse.ScopeMode,
-		SuggestOnly:              req.Analyse.SuggestOnly || req.Analyse.ApplyCodemod,
-		Language:                 req.Analyse.Language,
-		ConfigPath:               req.Analyse.ConfigPath,
-		RuntimeProfile:           req.Analyse.RuntimeProfile,
-		RuntimeTracePath:         runtimeTracePath,
-		RuntimeTracePathExplicit: runtimeTracePathExplicit,
-		RuntimeTestCommand:       strings.TrimSpace(req.Analyse.RuntimeTestCommand),
-		IncludePatterns:          req.Analyse.IncludePatterns,
-		ExcludePatterns:          req.Analyse.ExcludePatterns,
-		Features:                 req.Analyse.Features,
-		Cache: &analysis.CacheOptions{
+	executionOptions := analysisExecutionOptions{
+		scopeMode:      req.Analyse.ScopeMode,
+		runtimeProfile: req.Analyse.RuntimeProfile,
+		runtimeTrace:   req.Analyse.RuntimeTracePath,
+		include:        req.Analyse.IncludePatterns,
+		exclude:        req.Analyse.ExcludePatterns,
+		cache: &analysis.CacheOptions{
 			Enabled:  req.Analyse.CacheEnabled,
 			Path:     req.Analyse.CachePath,
 			ReadOnly: req.Analyse.CacheReadOnly,
 		},
 	}
+	baseRequest := executionOptions.applyTo(analysis.Request{
+		RepoPath:           req.RepoPath,
+		Dependency:         req.Analyse.Dependency,
+		TopN:               req.Analyse.TopN,
+		SuggestOnly:        req.Analyse.SuggestOnly || req.Analyse.ApplyCodemod,
+		Language:           req.Analyse.Language,
+		ConfigPath:         req.Analyse.ConfigPath,
+		RuntimeTestCommand: strings.TrimSpace(req.Analyse.RuntimeTestCommand),
+		Features:           req.Analyse.Features,
+	})
 	policy := analysisRequestPolicy{
 		saveBaseline:            req.Analyse.SaveBaseline,
 		thresholds:              req.Analyse.Thresholds,
@@ -110,6 +110,5 @@ func prepareRuntimeTrace(_ context.Context, req Request) ([]string, string) {
 }
 
 func prepareRuntimeTracePlan(req Request) (string, bool) {
-	path := strings.TrimSpace(req.Analyse.RuntimeTracePath)
-	return path, path != ""
+	return normalizeRuntimeTraceOption(req.Analyse.RuntimeTracePath)
 }

@@ -7,7 +7,10 @@ import (
 
 	"github.com/ben-ranford/lopper/internal/dashboard"
 	"github.com/ben-ranford/lopper/internal/featureflags"
+	"github.com/ben-ranford/lopper/internal/notify"
 )
+
+const DashboardAnalysisPolicyPreviewFeature = "dashboard-analysis-policy-preview"
 
 type resolvedDashboardRequest struct {
 	repos             []dashboard.RepoInput
@@ -18,6 +21,7 @@ type resolvedDashboardRequest struct {
 	baselineLabel     string
 	saveBaseline      bool
 	routing           dashboard.RoutingOptions
+	notifications     notify.Config
 }
 
 func resolveDashboardRequest(req DashboardRequest) (resolvedDashboardRequest, error) {
@@ -46,11 +50,19 @@ func resolveDashboardRequest(req DashboardRequest) (resolvedDashboardRequest, er
 	}
 
 	applyDefaultDashboardLanguage(repos, req.DefaultLanguage)
+	analysisPolicyEnabled := req.Features.Enabled(DashboardAnalysisPolicyPreviewFeature)
+	if err := mergeDashboardAnalysisOptions(repos, loadedConfig.Dashboard.Analysis, req.Analysis, analysisPolicyEnabled); err != nil {
+		return resolvedDashboardRequest{}, err
+	}
 	format, err := resolveDashboardFormat(req.Format, configFormat)
 	if err != nil {
 		return resolvedDashboardRequest{}, err
 	}
 
+	notifications, err := resolveDashboardNotificationPolicy(loadedConfig.Dashboard.Notifications, req.NotificationFlags, analysisPolicyEnabled)
+	if err != nil {
+		return resolvedDashboardRequest{}, err
+	}
 	return resolvedDashboardRequest{
 		repos:             repos,
 		format:            format,
@@ -60,7 +72,37 @@ func resolveDashboardRequest(req DashboardRequest) (resolvedDashboardRequest, er
 		baselineLabel:     strings.TrimSpace(req.BaselineLabel),
 		saveBaseline:      req.SaveBaseline,
 		routing:           dashboardRoutingOptions(configOwnership),
+		notifications:     notifications,
 	}, nil
+}
+
+func mergeDashboardAnalysisOptions(repos []dashboard.RepoInput, defaults, overrides dashboard.AnalysisOptions, enabled bool) error {
+	for index := range repos {
+		repo := &repos[index]
+		options := defaults.WithOverrides(repo.Analysis)
+		repo.Analysis = options.WithOverrides(overrides)
+		if !enabled && repo.Analysis != (dashboard.AnalysisOptions{}) {
+			return dashboardAnalysisPolicyPreviewError()
+		}
+		if err := validateDashboardAnalysisOptions(repo.Analysis); err != nil {
+			return fmt.Errorf("dashboard repo %q: %w", repo.Name, err)
+		}
+	}
+	return nil
+}
+
+func resolveDashboardNotificationPolicy(settings *dashboard.ConfigNotifications, flags *notify.Overrides, enabled bool) (notify.Config, error) {
+	if enabled {
+		return resolveDashboardNotifications(settings, flags)
+	}
+	if settings != nil && *settings != (dashboard.ConfigNotifications{}) || flags != nil && *flags != (notify.Overrides{}) {
+		return notify.Config{}, dashboardAnalysisPolicyPreviewError()
+	}
+	return notify.Config{}, nil
+}
+
+func dashboardAnalysisPolicyPreviewError() error {
+	return fmt.Errorf("dashboard analysis overrides and notifications require --enable-feature %s", DashboardAnalysisPolicyPreviewFeature)
 }
 
 func dashboardRoutingOptions(config dashboard.ConfigOwnership) dashboard.RoutingOptions {
@@ -92,6 +134,7 @@ func normalizedDashboardRepos(repos []DashboardRepo) []dashboard.RepoInput {
 			Name:     name,
 			Path:     path,
 			Language: strings.TrimSpace(repo.Language),
+			Analysis: repo.Analysis,
 		})
 	}
 	return normalized
@@ -184,6 +227,7 @@ func dashboardRepoInputFromURL(repo dashboard.ConfigRepo, repoURL string, revisi
 		RepoURL:  spec.normalized,
 		Revision: revision,
 		Language: strings.TrimSpace(repo.Language),
+		Analysis: repo.Analysis,
 	}, nil
 }
 
@@ -199,6 +243,7 @@ func dashboardRepoInputFromPath(configDir string, repo dashboard.ConfigRepo, rep
 		Name:     name,
 		Path:     repoPath,
 		Language: strings.TrimSpace(repo.Language),
+		Analysis: repo.Analysis,
 	}
 }
 

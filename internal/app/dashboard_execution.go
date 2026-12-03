@@ -22,8 +22,9 @@ type dashboardExecutionPlan struct {
 }
 
 type dashboardPreparedRepo struct {
-	index int
-	input dashboard.RepoInput
+	index           int
+	input           dashboard.RepoInput
+	remoteCacheRoot string
 }
 
 func (a *App) runDashboardAnalyses(ctx context.Context, request DashboardRequest, repos []dashboard.RepoInput) []dashboard.RepoAnalysis {
@@ -50,17 +51,29 @@ func planPreparedDashboardExecution(request DashboardRequest, repos []dashboardP
 	jobs := make([]dashboardAnalysisJob, 0, len(repos))
 	for _, repo := range repos {
 		repoInput := repo.input
+		options := dashboardExecutionOptions(repoInput)
+		if repo.remoteCacheRoot != "" {
+			if options.cache == nil && request.Features.Enabled(DashboardAnalysisPolicyPreviewFeature) {
+				options.cache = &analysis.CacheOptions{Enabled: true}
+			}
+			cache, err := resolveDashboardRemoteAnalysisCache(repoInput, repo.remoteCacheRoot, options.cache)
+			if err != nil {
+				initialResults[repo.index].Err = err
+				continue
+			}
+			options.cache = cache
+		} else {
+			options.cache = resolveDashboardLocalAnalysisCache(repoInput.Path, options.cache)
+		}
 		jobs = append(jobs, dashboardAnalysisJob{
 			index:     repo.index,
 			repoInput: repoInput,
-			analyseInput: analysis.Request{
-				RepoPath:       repoInput.Path,
-				TopN:           topN,
-				ScopeMode:      analysis.ScopeModeRepo,
-				Language:       repoInput.Language,
-				Features:       request.Features,
-				RuntimeProfile: "node-import",
-			},
+			analyseInput: options.applyTo(analysis.Request{
+				RepoPath: repoInput.Path,
+				TopN:     topN,
+				Language: repoInput.Language,
+				Features: request.Features,
+			}),
 		})
 	}
 

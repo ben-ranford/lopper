@@ -9,6 +9,16 @@ import (
 )
 
 func ChangedFiles(repoPath string) ([]string, error) {
+	return changedFiles(repoPath, false)
+}
+
+// ChangedFilesInPath returns changes relative to repoPath, which may be a Git
+// worktree subdirectory. Paths outside repoPath are omitted.
+func ChangedFilesInPath(repoPath string) ([]string, error) {
+	return changedFiles(repoPath, true)
+}
+
+func changedFiles(repoPath string, relativeToPath bool) ([]string, error) {
 	normalized, err := normalizeRepoPath(repoPath)
 	if err != nil {
 		return nil, err
@@ -18,7 +28,33 @@ func ChangedFiles(repoPath string) ([]string, error) {
 		return nil, err
 	}
 
-	diffOutput, diffErr := runGit(gitPath, normalized, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--diff-filter=ACMRD", "HEAD~1..HEAD")
+	diffArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--name-only", "--diff-filter=ACMRD"}
+	if relativeToPath {
+		diffArgs = append(diffArgs, "--no-relative")
+	}
+	diffArgs = append(diffArgs, "HEAD~1..HEAD")
+	files, err := changedFilesFromGit(gitPath, normalized, diffArgs)
+	if err != nil || !relativeToPath || len(files) == 0 {
+		return files, err
+	}
+	prefix, err := runGit(gitPath, normalized, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil, err
+	}
+	pathPrefix := strings.TrimSuffix(string(prefix), "\n")
+	if pathPrefix == "" {
+		return files, nil
+	}
+	return collectUniquePaths(files, func(path string) string {
+		if relative, ok := strings.CutPrefix(path, pathPrefix); ok {
+			return relative
+		}
+		return ""
+	}), nil
+}
+
+func changedFilesFromGit(gitPath, normalized string, diffArgs []string) ([]string, error) {
+	diffOutput, diffErr := runGit(gitPath, normalized, diffArgs...)
 	statusOutput, statusErr := runGit(gitPath, normalized, "status", "--porcelain")
 
 	if statusErr != nil && diffErr != nil {
