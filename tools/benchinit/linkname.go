@@ -14,6 +14,8 @@ import (
 	"github.com/ben-ranford/lopper/internal/safeio"
 )
 
+const goLinknameDirective = "//go:linkname"
+
 type linknameScope struct {
 	standard, retained   bool
 	toolchain, candidate []string
@@ -101,7 +103,7 @@ func verifyLinknameFile(name, digest string, scope linknameScope) error {
 }
 
 func rejectUnsupportedLinknames(name string, data []byte, scope linknameScope) error {
-	if !bytes.Contains(data, []byte("//go:linkname")) {
+	if !bytes.Contains(data, []byte(goLinknameDirective)) {
 		return nil
 	}
 	positions := token.NewFileSet()
@@ -117,7 +119,7 @@ func rejectUnsupportedLinknames(name string, data []byte, scope linknameScope) e
 
 func unsupportedLinkname(comment string, scope linknameScope) bool {
 	fields := strings.Fields(comment)
-	if len(fields) == 0 || (fields[0] != "//go:linkname" && fields[0] != "//go:linknamestd") {
+	if len(fields) == 0 || (fields[0] != goLinknameDirective && fields[0] != "//go:linknamestd") {
 		return false
 	}
 	if len(fields) < 2 || len(fields) > 3 {
@@ -134,7 +136,7 @@ func unsupportedLinkname(comment string, scope linknameScope) bool {
 	// graphs. Their private bindings include runtime's generated test entry.
 	// Retained module code (such as platform wrappers) may address the same
 	// toolchain symbols when its source inventory and archive also match.
-	return !scope.standard && (fields[0] != "//go:linkname" || !scope.retained || !hasLinknamePrefix(target, scope.toolchain))
+	return !scope.standard && (fields[0] != goLinknameDirective || !scope.retained || !hasLinknamePrefix(target, scope.toolchain))
 }
 
 func hasLinknamePrefix(target string, prefixes []string) bool {

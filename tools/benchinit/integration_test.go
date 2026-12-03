@@ -174,6 +174,28 @@ func BenchmarkRead(b *testing.B) {
 	})
 }
 
+func assertMoveRequiresLinkedSources(t *testing.T, plan movePlan, planDigest string, before, after *compilerSide) {
+	t.Helper()
+	for _, side := range []string{"base", "head"} {
+		left, right := *before, *after
+		left.checked = make(map[string]*benchinit.Package)
+		right.checked = make(map[string]*benchinit.Package)
+		incomplete := &left
+		if side == "head" {
+			incomplete = &right
+		}
+		incomplete.graph = maps.Clone(incomplete.graph)
+		pkg := incomplete.graph["runtime"]
+		pkg.GoFiles = append(slices.Clone(pkg.GoFiles), "unrecorded.go")
+		incomplete.graph["runtime"] = pkg
+		result, err := proveMoveContext(t.Context(), plan, planDigest, &left, &right)
+		wantEvidenceError(t, err, side+" linked sources: runtime: missing linked go source record")
+		if result.Schema != "" {
+			t.Fatalf("issued a move proof with incomplete %s runtime sources", side)
+		}
+	}
+}
+
 func assertIncompleteMoveEvidence(t *testing.T, plan movePlan, proof moveProof, oldInput, newInput sideInput) {
 	t.Helper()
 	ctx := t.Context()
@@ -217,24 +239,7 @@ func assertIncompleteMoveEvidence(t *testing.T, plan movePlan, proof moveProof, 
 	if _, err := proveMoveContext(ctx, plan, proof.PlanSHA256, before, before); err == nil {
 		t.Fatal("accepted one checkout as both revisions")
 	}
-	for _, side := range []string{"base", "head"} {
-		left, right := *before, *after
-		left.checked = make(map[string]*benchinit.Package)
-		right.checked = make(map[string]*benchinit.Package)
-		incomplete := &left
-		if side == "head" {
-			incomplete = &right
-		}
-		incomplete.graph = maps.Clone(incomplete.graph)
-		pkg := incomplete.graph["runtime"]
-		pkg.GoFiles = append(slices.Clone(pkg.GoFiles), "unrecorded.go")
-		incomplete.graph["runtime"] = pkg
-		result, err := proveMoveContext(ctx, plan, proof.PlanSHA256, &left, &right)
-		wantEvidenceError(t, err, side+" linked sources: runtime: missing linked go source record")
-		if result.Schema != "" {
-			t.Fatalf("issued a move proof with incomplete %s runtime sources", side)
-		}
-	}
+	assertMoveRequiresLinkedSources(t, plan, proof.PlanSHA256, before, after)
 	if data, err := verifyFunctionStorage(ctx, benchinit.Comparison{}, root, before, after); err != nil || data != nil {
 		t.Fatalf("value-only initializers unexpectedly required a callback proof: %v, %v", data, err)
 	}
