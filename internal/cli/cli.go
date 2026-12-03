@@ -40,9 +40,16 @@ func (c *CommandLine) Run(ctx context.Context, args []string) int {
 		return 1
 	}
 
+	var warnings []string
+	if req.Mode == app.ModeDashboard {
+		req.Dashboard.Warn = func(warning string) {
+			warnings = append(warnings, warning)
+		}
+	}
 	output, runErr := c.Executor.Execute(ctx, req)
+	warningErr := c.writeWarnings(warnings)
 	writeErr := c.writeOutput(output)
-	if writeErr != nil {
+	if writeErr != nil || warningErr != nil {
 		if runErr != nil {
 			return exitCodeForRunError(runErr)
 		}
@@ -61,7 +68,11 @@ func (c *CommandLine) Run(ctx context.Context, args []string) int {
 }
 
 func (c *CommandLine) writeFeatureDeprecationWarnings(req app.Request) error {
-	for _, warning := range featureDeprecationWarnings(req) {
+	return c.writeWarnings(featureDeprecationWarnings(req))
+}
+
+func (c *CommandLine) writeWarnings(warnings []string) error {
+	for _, warning := range warnings {
 		if err := c.writeErrln("warning: " + warning); err != nil {
 			return err
 		}

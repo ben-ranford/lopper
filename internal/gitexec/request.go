@@ -175,7 +175,10 @@ func (r *gitRequest) revParse(args []string) bool {
 	if slices.Equal(args, []string{"--is-inside-work-tree"}) || slices.Equal(args, []string{verifyFlag, "--quiet", "HEAD"}) {
 		return !r.hooks
 	}
-	if slices.Equal(args, []string{"--show-toplevel"}) || slices.Equal(args, []string{"--show-prefix"}) {
+	if slices.Equal(args, []string{"--show-prefix"}) {
+		return true
+	}
+	if slices.Equal(args, []string{"--show-toplevel"}) {
 		return r.hooks
 	}
 	return r.hooks && len(args) == 2 && args[0] == verifyFlag && strings.HasSuffix(args[1], "^{commit}") && ValidObjectID(strings.TrimSuffix(args[1], "^{commit}"))
@@ -225,7 +228,8 @@ func validDiff(args []string) bool {
 	if !ok {
 		return false
 	}
-	if slices.Equal(tail, []string{nameOnlyFlag, "--diff-filter=ACMRD", "HEAD~1..HEAD"}) {
+	if slices.Equal(tail, []string{nameOnlyFlag, "--diff-filter=ACMRD", "HEAD~1..HEAD"}) ||
+		slices.Equal(tail, []string{nameOnlyFlag, "--diff-filter=ACMRD", "--no-relative", "HEAD~1..HEAD"}) {
 		return true
 	}
 	if operands, matched := takePrefix(tail, []string{"--name-status", "-z", "--find-renames", "--find-copies", "--diff-filter=ACMRD"}); matched {

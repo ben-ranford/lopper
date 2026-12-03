@@ -14,20 +14,33 @@ type Config struct {
 }
 
 type ConfigDashboard struct {
-	Repos         []ConfigRepo    `yaml:"repos"`
-	BaselineStore string          `yaml:"baseline_store"`
-	Output        string          `yaml:"output"`
-	Ownership     ConfigOwnership `yaml:"ownership"`
+	Repos         []ConfigRepo         `yaml:"repos"`
+	BaselineStore string               `yaml:"baseline_store"`
+	Output        string               `yaml:"output"`
+	Ownership     ConfigOwnership      `yaml:"ownership"`
+	Analysis      AnalysisOptions      `yaml:"analysis"`
+	Notifications *ConfigNotifications `yaml:"notifications"`
 }
 
 type ConfigRepo struct {
-	Path     string `yaml:"path"`
-	Name     string `yaml:"name"`
-	Language string `yaml:"language"`
-	RepoURL  string `yaml:"repoUrl"`
-	Branch   string `yaml:"branch"`
-	Tag      string `yaml:"tag"`
-	Commit   string `yaml:"commit"`
+	Path     string          `yaml:"path"`
+	Name     string          `yaml:"name"`
+	Language string          `yaml:"language"`
+	RepoURL  string          `yaml:"repoUrl"`
+	Branch   string          `yaml:"branch"`
+	Tag      string          `yaml:"tag"`
+	Commit   string          `yaml:"commit"`
+	Analysis AnalysisOptions `yaml:"analysis"`
+}
+
+type ConfigNotifications struct {
+	On    *string            `yaml:"on"`
+	Slack ConfigChannelRules `yaml:"slack"`
+	Teams ConfigChannelRules `yaml:"teams"`
+}
+
+type ConfigChannelRules struct {
+	On *string `yaml:"on"`
 }
 
 type ConfigOwnership struct {

@@ -135,7 +135,7 @@ func TestScopedCandidateRootsUsesExplicitChangedFilesWithoutWorkspaceFallback(t 
 		ChangedFiles:         []string{"packages/b/b.txt"},
 		ChangedFilesExplicit: true,
 	}
-	roots, warnings := scopedCandidateRootsForRequest(req, []string{rootA, rootB}, repoRoot)
+	roots, warnings := scopedCandidateRootsForRequest(req, []string{rootA, rootB}, repoRoot, repoRoot)
 	if len(warnings) != 0 {
 		t.Fatalf("expected explicit changed-packages roots without warnings, got %#v", warnings)
 	}

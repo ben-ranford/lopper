@@ -3,6 +3,7 @@ package dashboard
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -63,6 +64,15 @@ func ApplyBaselineWithKeys(current, baseline Report, baselineKey, currentKey str
 	return current, nil
 }
 
+// ComparableWasteIncrease returns the percentage-point change in waste candidates
+// across repositories with successful results in both reports.
+func (comparison *BaselineComparison) ComparableWasteIncrease() *float64 {
+	if comparison == nil {
+		return nil
+	}
+	return comparison.comparableWasteIncrease
+}
+
 func ComputeBaselineComparison(current, baseline Report) BaselineComparison {
 	if current.Summary == (Summary{}) {
 		current.Summary = computeSummary(current)
@@ -95,6 +105,7 @@ func ComputeBaselineComparison(current, baseline Report) BaselineComparison {
 	sort.Strings(keys)
 
 	comparison := BaselineComparison{
+		comparableWasteIncrease: comparableWasteIncrease(current.Repos, baseline.Repos),
 		SummaryDelta: SummaryDelta{
 			TotalReposDelta:                  current.Summary.TotalRepos - baseline.Summary.TotalRepos,
 			TotalDepsDelta:                   current.Summary.TotalDeps - baseline.Summary.TotalDeps,
@@ -132,6 +143,64 @@ func ComputeBaselineComparison(current, baseline Report) BaselineComparison {
 		comparison.RemovedRemediationItems = compareRemediationItems(current.RemediationItems, baseline.RemediationItems)
 
 	return comparison
+}
+
+type comparableRepoKey struct {
+	localName     string
+	localPath     string
+	remoteURL     string
+	revisionKind  string
+	revisionValue string
+}
+
+func comparableWasteIncrease(current, baseline []RepoResult) *float64 {
+	currentByKey := comparableReposByKey(current)
+	baselineByKey := comparableReposByKey(baseline)
+	var currentDependencies, baselineDependencies, currentCandidates, baselineCandidates int
+	for key, curr := range currentByKey {
+		base := baselineByKey[key]
+		if curr == nil || base == nil || curr.Error != "" || base.Error != "" {
+			continue
+		}
+		currentDependencies += curr.DependencyCount
+		baselineDependencies += base.DependencyCount
+		currentCandidates += curr.WasteCandidateCount
+		baselineCandidates += base.WasteCandidateCount
+	}
+	if currentDependencies <= 0 || baselineDependencies <= 0 {
+		return nil
+	}
+	increase := 100 * (float64(currentCandidates)/float64(currentDependencies) - float64(baselineCandidates)/float64(baselineDependencies))
+	return &increase
+}
+
+func comparableReposByKey(repos []RepoResult) map[comparableRepoKey]*RepoResult {
+	index := make(map[comparableRepoKey]*RepoResult, len(repos))
+	for i := range repos {
+		repo := &repos[i]
+		key := comparableRepoKey{
+			remoteURL:     repo.RepoURL,
+			revisionKind:  repo.Revision.Kind(),
+			revisionValue: repo.Revision.Value(),
+		}
+		if key.remoteURL == "" {
+			if repo.Path == "" {
+				continue
+			}
+			key.localName = repo.Name
+			key.localPath = repo.Path
+			// Preserve relative paths and avoid folding away a possible symlink traversal.
+			if !strings.Contains("/"+filepath.ToSlash(repo.Path)+"/", "/../") {
+				key.localPath = filepath.Clean(repo.Path)
+			}
+		}
+		if _, duplicate := index[key]; duplicate {
+			index[key] = nil
+			continue
+		}
+		index[key] = repo
+	}
+	return index
 }
 
 func computeRepoDelta(curr RepoResult, hasCurrent bool, base RepoResult, hasBaseline bool) (RepoDelta, bool) {

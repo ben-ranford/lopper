@@ -113,6 +113,83 @@ Notes:
 - CLI flags take precedence over config for `--format` and `--output`; `--language` only fills missing repo language values, and `--top` is CLI-only.
 - `ownership` is preview routing metadata used by `remediation-routing-summaries-preview`; config rules are applied before CODEOWNERS and defaults.
 
+## Analysis policy
+
+In release builds, enable the policy options and notifications with
+`--enable-feature dashboard-analysis-policy-preview`. Rolling builds enable
+them by default.
+
+Dashboard jobs use repo scope, the `node-import` runtime profile and the normal
+per-repo cache by default. Use the dashboard-wide `analysis` block for shared
+settings and a repo's `analysis` block for its overrides.
+
+```yaml
+dashboard:
+  analysis:
+    scope_mode: package
+    include: ["src/**"]
+    exclude: ["src/generated/**"]
+    runtime_profile: node-import
+    cache: true
+    cache_readonly: true
+  repos:
+    - path: ./frontend
+      analysis:
+        runtime_trace: .artifacts/runtime.ndjson
+        cache_path: .analysis-cache
+    - path: ./worker
+      analysis:
+        include: []
+        cache: false
+```
+
+Each explicitly supplied CLI option takes precedence over the per-repo value,
+then the dashboard-wide value, then the built-in default. The matching flags are
+`--scope-mode`, `--include`, `--exclude`, `--runtime-profile`,
+`--runtime-trace`, `--cache`, `--cache-path` and `--cache-readonly`.
+An include or exclude list replaces the lower-priority list. Use an empty YAML
+list or `--include=` or `--exclude=` to clear inherited patterns. Boolean
+overrides can explicitly set false, such as `--cache=false` and
+`--cache-readonly=false`. Use `--runtime-trace=` or `--cache-path=` to
+clear the corresponding configured path. Relative runtime trace paths start at
+the selected repository. Relative cache paths for local repositories start
+there too. Repository-local caches can receive writes. Choose an external
+host directory to reuse reports across runs from a trusted cache. For remote repositories, a relative cache path starts in the
+dashboard host’s analysis cache for that repository and revision. This lets
+the cache survive checkout refreshes. An absolute cache path can select an
+external host directory. Managed checkout directories cannot hold an explicit
+analysis cache.
+
+With `changed-packages`, a remote checkout includes the selected commit and
+its first parent. A root commit has no parent for comparison. The dashboard
+reports the existing fallback to package scope for that case.
+
+`--repos` replaces the configured repo list and keeps the dashboard-wide
+analysis settings.
+
+### Notifications
+
+Dashboard notifications are opt-in and send one summary per configured
+channel. Set `dashboard.notifications.on`, `dashboard.notifications.slack.on`
+or `dashboard.notifications.teams.on` in the config, or supply a notification
+flag. Set webhook targets through `--notify-slack`, `--notify-teams`,
+`LOPPER_NOTIFY_SLACK_WEBHOOK` or `LOPPER_NOTIFY_TEAMS_WEBHOOK`. CLI settings
+override environment settings, which override config triggers.
+`LOPPER_NOTIFY_ON` selects the environment trigger. Config files
+can choose trigger policy. Use the CLI or environment to supply endpoint URLs.
+
+`always` sends a notification after the dashboard run. It is the default
+trigger. `regression` and `improvement` compare the share of dependencies
+classified as waste candidates in the current report and its baseline. The
+comparison uses repositories that appear in both reports with successful
+analyses. Each side needs at least one dependency in those repositories.
+The dashboard matches remote repositories by their URL and requested revision.
+Threshold gating and the `breach` trigger are available with `lopper analyse`.
+
+The dashboard records repository errors in the report. Notification delivery
+failures appear in the JSON report's `warnings` array or on standard error
+for other output formats.
+
 ## JSON Shape
 
 Dashboard JSON emits:

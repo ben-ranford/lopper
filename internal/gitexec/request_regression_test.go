@@ -63,6 +63,8 @@ func TestCommandPreservesSupportedCallerArguments(t *testing.T) {
 	}{
 		{"workspace status", plain, []string{"status", "--porcelain"}},
 		{"workspace previous diff", plain, []string{"diff", "--no-ext-diff", "--no-textconv", "--name-only", "--diff-filter=ACMRD", "HEAD~1..HEAD"}},
+		{"workspace diff relative to Git root", plain, []string{"diff", "--no-ext-diff", "--no-textconv", "--name-only", "--diff-filter=ACMRD", "--no-relative", "HEAD~1..HEAD"}},
+		{"workspace subdirectory prefix", plain, []string{"rev-parse", "--show-prefix"}},
 		{"workspace pair", plain, []string{"diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "--find-renames", "--find-copies", "--diff-filter=ACMRD", "base..HEAD"}},
 		{"lockfile root", safe, []string{"rev-parse", "--is-inside-work-tree"}},
 		{"lockfile head", safe, []string{"rev-parse", "--verify", "--quiet", "HEAD"}},

@@ -247,5 +247,11 @@
     "lifecycle": "preview",
     "explicitOnly": true,
     "firstStableRelease": "v1.8.9"
+  },
+  {
+    "code": "LOP-FEAT-0030",
+    "name": "dashboard-analysis-policy-preview",
+    "description": "Enable dashboard analysis policy overrides and optional notification summaries.",
+    "lifecycle": "preview"
   }
 ]

@@ -280,17 +280,17 @@ func TestRootContainsFileAndUniqueSortedEdges(t *testing.T) {
 	}
 }
 
-func TestRemapAnalyzedRoots(t *testing.T) {
-	roots := []string{"/scoped/packages/a", "/scoped/packages/b", "/outside/path"}
-	got := remapAnalyzedRoots(roots, "/scoped", "/repo")
-	if len(got) != 3 {
+func TestRemapRepositoryPaths(t *testing.T) {
+	roots := []string{"/scoped", "/scoped/packages/a", "/scoped/packages/b", "/outside/path"}
+	got := remapRepositoryPaths(roots, "/scoped", "/repo")
+	if len(got) != 4 {
 		t.Fatalf("expected remapped roots preserved, got %#v", got)
 	}
-	if got[0] != "/outside/path" || got[1] != repoPackageARoot || got[2] != repoPackageBRoot {
+	if got[0] != "/outside/path" || got[1] != "/repo" || got[2] != repoPackageARoot || got[3] != repoPackageBRoot {
 		t.Fatalf("unexpected remapped roots: %#v", got)
 	}
 
-	same := remapAnalyzedRoots([]string{"/repo/pkg"}, "/repo", "/repo")
+	same := remapRepositoryPaths([]string{"/repo/pkg"}, "/repo", "/repo")
 	if len(same) != 1 || same[0] != "/repo/pkg" {
 		t.Fatalf("expected unchanged roots when repo paths match, got %#v", same)
 	}

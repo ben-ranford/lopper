@@ -153,7 +153,7 @@ func (p *analysisPipeline) cacheMetadata() *report.CacheMetadata {
 }
 
 func (p *analysisPipeline) remappedAnalyzedRoots() []string {
-	return remapAnalyzedRoots(p.analyzedRoots, p.analysisRepoPath, p.repoPath)
+	return remapRepositoryPaths(p.analyzedRoots, p.analysisRepoPath, p.repoPath)
 }
 
 func finalizeReportWithContext(ctx context.Context, req Request, repoPath, identityRepoPath string, analyzedRoots []string, reportData report.Report) (report.Report, error) {
@@ -225,22 +225,24 @@ func normalizeScopeMode(mode string) string {
 	}
 }
 
+const ChangedPackagesFallbackWarningPrefix = "unable to resolve changed packages; falling back to package scope: "
+
 func scopedCandidateRoots(scopeMode string, roots []string, repoPath string) ([]string, []string) {
-	return scopedCandidateRootsForRequest(Request{ScopeMode: scopeMode}, roots, repoPath)
+	return scopedCandidateRootsForRequest(Request{ScopeMode: scopeMode}, roots, repoPath, repoPath)
 }
 
-func scopedCandidateRootsForRequest(req Request, roots []string, repoPath string) ([]string, []string) {
+func scopedCandidateRootsForRequest(req Request, roots []string, repoPath, workspacePath string) ([]string, []string) {
 	switch normalizeScopeMode(req.ScopeMode) {
 	case ScopeModeRepo:
 		return []string{repoPath}, nil
 	case ScopeModeChangedPackages:
 		baseRoots := candidateRoots(roots, repoPath)
 		if req.ChangedFilesExplicit {
-			return changedRoots(baseRoots, repoPath, req.ChangedFiles), nil
+			return changedRoots(baseRoots, repoPath, remapRepositoryPaths(req.ChangedFiles, workspacePath, repoPath)), nil
 		}
-		changedFiles, err := workspace.ChangedFiles(repoPath)
+		changedFiles, err := workspace.ChangedFilesInPath(workspacePath)
 		if err != nil {
-			return baseRoots, []string{"unable to resolve changed packages; falling back to package scope: " + err.Error()}
+			return baseRoots, []string{ChangedPackagesFallbackWarningPrefix + err.Error()}
 		}
 		return changedRoots(baseRoots, repoPath, changedFiles), nil
 	default:
@@ -365,15 +367,15 @@ func normalizeCandidateRoot(repoPath, root string) string {
 	return normalized
 }
 
-func remapAnalyzedRoots(roots []string, fromRepoPath, toRepoPath string) []string {
-	if fromRepoPath == toRepoPath || len(roots) == 0 {
-		return roots
+func remapRepositoryPaths(paths []string, fromRepoPath, toRepoPath string) []string {
+	if fromRepoPath == toRepoPath || len(paths) == 0 {
+		return paths
 	}
-	remapped := make([]string, 0, len(roots))
-	for _, root := range roots {
-		rel, err := filepath.Rel(fromRepoPath, root)
-		if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
-			remapped = append(remapped, root)
+	remapped := make([]string, 0, len(paths))
+	for _, pathname := range paths {
+		rel, err := filepath.Rel(fromRepoPath, pathname)
+		if err != nil || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
+			remapped = append(remapped, pathname)
 			continue
 		}
 		remapped = append(remapped, filepath.Join(toRepoPath, rel))

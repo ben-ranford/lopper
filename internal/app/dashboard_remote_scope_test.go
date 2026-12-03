@@ -1,0 +1,103 @@
+package app
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ben-ranford/lopper/internal/analysis"
+	"github.com/ben-ranford/lopper/internal/dashboard"
+	"github.com/ben-ranford/lopper/internal/testutil"
+	"github.com/ben-ranford/lopper/internal/workspace"
+)
+
+func TestDashboardRemoteChangedPackagesUsesPinnedRevisionParent(t *testing.T) {
+	t.Setenv(dashboardRepoCacheEnv, t.TempDir())
+	repo, initialCommit, firstChange, headCommit := dashboardRemoteChangedPackageFixture(t)
+	scope := ScopeModeChangedPackages
+	include := []string{"packages/**"}
+	cache := false
+	changedScope := dashboard.AnalysisOptions{ScopeMode: &scope, Include: &include, Cache: &cache}
+	defaultScope := dashboard.AnalysisOptions{Cache: &cache}
+	repoURL := fileURL(repo)
+	repos := []dashboard.RepoInput{
+		{Name: "head", RepoURL: repoURL, Language: "go", Analysis: changedScope},
+		{Name: "branch", RepoURL: repoURL, Language: "go", Analysis: changedScope, Revision: dashboard.RepoRevision{Branch: "stable"}},
+		{Name: "tag", RepoURL: repoURL, Language: "go", Analysis: changedScope, Revision: dashboard.RepoRevision{Tag: "release"}},
+		{Name: "commit", RepoURL: repoURL, Language: "go", Analysis: changedScope, Revision: dashboard.RepoRevision{Commit: firstChange}},
+		{Name: "root commit", RepoURL: repoURL, Language: "go", Analysis: changedScope, Revision: dashboard.RepoRevision{Commit: initialCommit}},
+		{Name: "default scope", RepoURL: repoURL, Language: "go", Analysis: defaultScope},
+	}
+	want := []struct {
+		commit   string
+		packages []string
+	}{
+		{headCommit, []string{"packages/b"}},
+		{firstChange, []string{"packages/a"}},
+		{firstChange, []string{"packages/a"}},
+		{firstChange, []string{"packages/a"}},
+		{initialCommit, []string{"packages/a", "packages/b"}},
+		{headCommit, []string{"."}},
+	}
+
+	ctx := context.Background()
+	application := &App{Analyzer: analysis.NewService()}
+	for _, phase := range []string{"clone", "refresh"} {
+		t.Run(phase, func(t *testing.T) {
+			plan := application.prepareDashboardExecutionPlan(ctx, DashboardRequest{}, repos)
+			results := application.executeDashboardAnalysisPlan(ctx, plan)
+			for i, result := range results {
+				if result.Err != nil {
+					t.Fatalf("%s: %v", result.Input.Name, result.Err)
+				}
+				if result.Input.ResolvedCommit != want[i].commit {
+					t.Fatalf("%s: commit = %q, want %q", result.Input.Name, result.Input.ResolvedCommit, want[i].commit)
+				}
+				if result.Report.Scope == nil || !slices.Equal(result.Report.Scope.Packages, want[i].packages) {
+					t.Fatalf("%s: scope = %#v, want packages %v (warnings %v)", result.Input.Name, result.Report.Scope, want[i].packages, result.Report.Warnings)
+				}
+				fellBack := slices.ContainsFunc(result.Report.Warnings, func(warning string) bool {
+					return strings.Contains(warning, "unable to resolve changed packages")
+				})
+				if fellBack != (result.Input.Name == "root commit") {
+					t.Fatalf("%s: unexpected fallback state (warnings %v)", result.Input.Name, result.Report.Warnings)
+				}
+			}
+
+			defaultResult := results[len(results)-1]
+			if defaultResult.Input.Path == results[0].Input.Path {
+				t.Fatal("default and changed-package checkouts share a path")
+			}
+			if _, err := workspace.ChangedFiles(defaultResult.Input.Path); err == nil || !strings.Contains(err.Error(), "HEAD~1") {
+				t.Fatalf("expected default checkout to retain depth one, got %v", err)
+			}
+		})
+	}
+}
+
+func dashboardRemoteChangedPackageFixture(t *testing.T) (repo, initialCommit, firstChange, headCommit string) {
+	t.Helper()
+	repo = t.TempDir()
+	testutil.RunGit(t, repo, "init", "-b", "main")
+	testutil.RunGit(t, repo, "config", "user.name", "Lopper Test")
+	testutil.RunGit(t, repo, "config", "user.email", "test@example.invalid")
+	for _, name := range []string{"a", "b"} {
+		testutil.MustWriteFile(t, filepath.Join(repo, "packages", name, "go.mod"), "module example.com/"+name+"\n\ngo 1.22\n")
+		testutil.MustWriteFile(t, filepath.Join(repo, "packages", name, "main.go"), "package "+name+"\n")
+	}
+	testutil.RunGit(t, repo, "add", ".")
+	testutil.RunGit(t, repo, "commit", "-m", "initial")
+	initialCommit = gitHead(t, repo)
+
+	testutil.MustWriteFile(t, filepath.Join(repo, "packages", "a", "main.go"), "package a\n\nconst changed = true\n")
+	testutil.RunGit(t, repo, "commit", "-am", "change a")
+	firstChange = gitHead(t, repo)
+	testutil.RunGit(t, repo, "branch", "stable", firstChange)
+	testutil.RunGit(t, repo, "tag", "-a", "release", "-m", "release")
+
+	testutil.MustWriteFile(t, filepath.Join(repo, "packages", "b", "main.go"), "package b\n\nconst changed = true\n")
+	testutil.RunGit(t, repo, "commit", "-am", "change b")
+	return repo, initialCommit, firstChange, gitHead(t, repo)
+}

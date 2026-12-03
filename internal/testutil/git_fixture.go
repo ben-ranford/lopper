@@ -88,7 +88,7 @@ var fixturePatterns = [][]string{
 	{"config", fixtureConfigToken, fixtureValueToken}, {"config", "--get", fixtureConfigToken}, {"config", "--unset", fixtureConfigToken},
 	{"config", fixtureLocalFlag, fixtureConfigToken, fixtureValueToken}, {"config", fixtureLocalFlag, "--get", fixtureConfigToken}, {"config", fixtureLocalFlag, "--add", fixtureConfigToken, fixtureValueToken},
 	{"checkout", fixtureOperandToken}, {"checkout", "-b", fixtureOperandToken}, {"checkout", "-b", fixtureOperandToken, fixtureOperandToken}, {"checkout", "--orphan", fixtureOperandToken},
-	{"branch", fixtureOperandToken, fixtureOperandToken}, {"tag", fixtureOperandToken}, {"tag", fixtureOperandToken, fixtureOperandToken},
+	{"branch", fixtureOperandToken, fixtureOperandToken}, {"tag", fixtureOperandToken}, {"tag", fixtureOperandToken, fixtureOperandToken}, {"tag", "-a", fixtureOperandToken, "-m", fixtureValueToken},
 	{"clone", fixtureLocalToken, fixtureLocalToken}, {"remote", "add", "origin", fixtureLocalToken}, {"push", fixtureLocalToken, fixtureOperandsToken},
 	{"merge", "--no-edit", fixtureOperandToken}, {"merge", fixtureNoFFFlag, "--no-edit", fixtureOperandToken}, {"merge", "--no-commit", fixtureNoFFFlag, fixtureOperandToken}, {"merge", fixtureNoFFFlag, "-m", fixtureValueToken, fixtureOperandToken},
 	{"mv", fixtureOperandToken, fixtureOperandToken}, {"sparse-checkout", "list"}, {"sparse-checkout", "set", fixtureOperandToken},
