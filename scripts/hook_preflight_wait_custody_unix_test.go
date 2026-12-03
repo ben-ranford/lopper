@@ -136,13 +136,21 @@ printf 'status=%s waits=%s\n' "$test_status" "$test_waits"
 }
 
 func TestHookPreflightWaitRetriesInterruptedLiveChild(t *testing.T) {
-	command := exec.CommandContext(t.Context(), "sh", "-c", `. ./hook-config-preflight.sh
+	for _, test := range []struct{ name, waitMode string }{
+		{name: "cleanup"},
+		{name: "rollback", waitMode: "defer"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := exec.CommandContext(t.Context(), "sh", "-c", `. ./hook-config-preflight.sh
 preflight_state_dir=$1
 trap ': >"$preflight_state_dir/release"' EXIT
+trap ':' HUP INT TERM
+preflight_defer_signals=1
 test_waits=0
 wait() {
 	test_waits=$((test_waits + 1))
-	# An interrupted first wait leaves the real child in the shell job table.
+	# Model the interrupted wait after the no-op trap. The real child stays
+	# in the shell job table and there is no deferred cancellation to deliver.
 	[ "$test_waits" -ne 1 ] || return 143
 	: >"$preflight_state_dir/release"
 	command wait "$@"
@@ -152,11 +160,13 @@ wait() {
 	exit 42
 ) </dev/null >/dev/null 2>&1 & preflight_wait_pid=$!
 test_status=0
-wait_preflight_child || test_status=$?
+wait_preflight_child "$2" || test_status=$?
 printf 'status=%s waits=%s\n' "$test_status" "$test_waits"
-[ "$test_status" -eq 42 ] && [ "$test_waits" -eq 2 ]
-`, "sh", t.TempDir())
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("interrupted wait did not retry the live child: %v\n%s", err, output)
+[ "$test_status" -eq 42 ] && [ "$test_waits" -eq 2 ] && [ -z "$preflight_pending_signal" ]
+`, "sh", t.TempDir(), test.waitMode)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("interrupted wait did not retry the live child: %v\n%s", err, output)
+			}
+		})
 	}
 }
