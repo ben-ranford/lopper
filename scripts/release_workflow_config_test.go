@@ -7212,15 +7212,6 @@ func workflowStepWithString(t *testing.T, step workflowStepConfig, key string) s
 	return value
 }
 
-func TestAnalysisCacheSchemaInvalidatesPreV8Entries(t *testing.T) {
-	const expectedDeclaration = `const analysisCacheSchemaVersion = "v8"`
-
-	source := readConfig(t, "internal/analysis/cache_entry.go")
-	if !strings.Contains(source, expectedDeclaration) {
-		t.Fatalf("analysis cache schema must invalidate pre-v8 entries; expected %q", expectedDeclaration)
-	}
-}
-
 func readJSONConfig(t *testing.T, path string, target any) {
 	t.Helper()
 

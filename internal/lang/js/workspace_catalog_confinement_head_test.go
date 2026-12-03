@@ -60,7 +60,7 @@ func TestDiscoverWorkspacePackageDirsInRootReportsUnavailableRoots(t *testing.T)
 		{name: "invalid path", searchRoot: filepath.Join(repo, "invalid\x00root"), wantWarning: "unable to access workspace search root"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dirs, warnings := discoverWorkspacePackageDirsInRoot(repo, filepath.Join(repo, jsPackageFile), tc.searchRoot, nil)
+			dirs, warnings := testWorkspacePackageDirsInRoot(t, repo, filepath.Join(repo, jsPackageFile), tc.searchRoot, nil)
 			if len(dirs) != 0 {
 				t.Fatalf("expected no package directories, got %v", dirs)
 			}

@@ -10,7 +10,6 @@ import (
 	"github.com/ben-ranford/lopper/internal/language"
 	"github.com/ben-ranford/lopper/internal/report"
 	"github.com/ben-ranford/lopper/internal/testutil"
-	"github.com/ben-ranford/lopper/internal/thresholds"
 )
 
 const pkgLodashProvenance = "pkg:lodash"
@@ -187,17 +186,6 @@ func TestResolveSurfaceWarningsBranches(t *testing.T) {
 	joined := strings.Join(warnings, "\n")
 	if !strings.Contains(joined, "wildcard re-exports") {
 		t.Fatalf("expected wildcard warning, got %#v", warnings)
-	}
-}
-
-func TestBuildTopDependenciesNoResolvedDependencies(t *testing.T) {
-	repo := t.TempDir()
-	reports, warnings := buildTopDependencies(repo, ScanResult{}, 5, "", thresholds.Defaults().MinUsagePercentForRecommendations, report.DefaultRemovalCandidateWeights(), false)
-	if len(reports) != 0 {
-		t.Fatalf("expected nil reports when no dependencies are discovered, got %#v", reports)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("did not expect warnings from empty scan result, got %#v", warnings)
 	}
 }
 

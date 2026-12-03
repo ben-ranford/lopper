@@ -30,10 +30,18 @@ type RootedWalkBudget struct {
 	MaxFiles            int
 	MaxWorkItems        int
 	CountCandidate      func(path string, entry fs.DirEntry) bool
+	// Usage shares the limits across sequential walks when supplied.
+	Usage *RootedWalkUsage
 	// OnSkippedDescendantDirectoryError optionally records a pure permission
 	// error while opening or listing a descendant directory. Root,
 	// budget, cancellation, identity, and cleanup errors remain fatal.
 	OnSkippedDescendantDirectoryError func(path string, err error)
+}
+
+// RootedWalkUsage records the work already consumed by a discovery pass.
+// Use one instance for walks that share the same budget and run in sequence.
+type RootedWalkUsage struct {
+	state rootedWalkBudgetState
 }
 
 // RootedWalkFile identifies a non-directory entry and its pinned parent.
@@ -81,6 +89,14 @@ func walkRepoFilesWithinRootPinnedWithPathSkip(ctx context.Context, repoPath str
 		budget:   budget,
 		skipDir:  skipDir,
 		visit:    visit,
+	}
+	if budget.Usage != nil {
+		walker.state = budget.Usage.state
+		defer func() {
+			// A failed walk may still have read entries it never visited.
+			walker.consumeQueuedTraversalEntries(walker.state.traversalEntriesQueued)
+			budget.Usage.state = walker.state
+		}()
 	}
 	err = walker.walk(ctx, root, ".", walker.repoPath, fs.FileInfoToDirEntry(info))
 	if err != nil {

@@ -12,10 +12,11 @@ import (
 
 type Adapter struct {
 	language.AdapterLifecycle
+	workspaceLimits workspaceCatalogLimits
 }
 
 func NewAdapter() *Adapter {
-	adapter := &Adapter{}
+	adapter := &Adapter{workspaceLimits: defaultWorkspaceCatalogLimits()}
 	adapter.AdapterLifecycle = language.NewAdapterLifecycle("js-ts", []string{"js", "ts", "javascript", "typescript"}, adapter.DetectWithConfidence)
 	return adapter
 }
@@ -61,9 +62,20 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (report.Res
 		}
 		result.Summary = report.ComputeSummary(result.Dependencies)
 	case req.TopN > 0:
-		deps, warnings := buildTopDependencies(repoPath, scanResult, req.TopN, req.RuntimeProfile, resolveMinUsageRecommendationThreshold(req.MinUsagePercentForRecommendations), shared.ResolveRemovalCandidateWeights(req.RemovalCandidateWeights), req.IncludeRegistryProvenance)
+		catalog := loadWorkspaceDependencyCatalog(ctx, repoPath, a.workspaceLimits)
+		if err := ctx.Err(); err != nil {
+			return report.Report{}, err
+		}
+		deps, warnings := buildTopDependencies(repoPath, scanResult, req.TopN, topDependencyOptions{
+			runtimeProfile:                    req.RuntimeProfile,
+			minUsagePercentForRecommendations: resolveMinUsageRecommendationThreshold(req.MinUsagePercentForRecommendations),
+			weights:                           shared.ResolveRemovalCandidateWeights(req.RemovalCandidateWeights),
+			includeRegistryProvenance:         req.IncludeRegistryProvenance,
+			workspaceCatalog:                  catalog,
+		})
 		result.Dependencies = deps
 		result.Warnings = append(result.Warnings, warnings...)
+		result.CoverageGaps = catalog.coverageGaps
 		if len(deps) == 0 {
 			result.Warnings = append(result.Warnings, "no dependency data available for top-N ranking")
 		}

@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-func listDependencies(repoPath string, scanResult ScanResult) ([]string, map[string]string, []string) {
+func listDependencies(repoPath string, scanResult ScanResult, workspaceCatalog workspaceDependencyCatalog) ([]string, map[string]string, []string) {
 	collector := newDependencyCollector()
 	for _, file := range scanResult.Files {
 		importerPath := filepath.Join(repoPath, file.Path)
@@ -15,7 +15,6 @@ func listDependencies(repoPath string, scanResult ScanResult) ([]string, map[str
 			collector.recordImport(repoPath, importerPath, imp)
 		}
 	}
-	workspaceCatalog := loadWorkspaceDependencyCatalog(repoPath)
 	collector.mergeWorkspaceDeclarations(repoPath, workspaceCatalog.declarations)
 
 	deps := make([]string, 0, len(collector.found))
