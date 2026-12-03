@@ -213,13 +213,32 @@ function local() {
 	}
 }
 
+type jsImportUsageCase struct {
+	name   string
+	source string
+	counts map[string]int
+	unused int
+}
+
+func runJSImportUsageCases(t *testing.T, cases []jsImportUsageCase) {
+	t.Helper()
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
+			assertJSImportUsage(t, usage, test.counts, test.unused)
+		})
+	}
+}
+
+func assertJSImportUsage(t *testing.T, usage dependencyImportUsage, counts map[string]int, unused int) {
+	t.Helper()
+	if !maps.Equal(usage.Counts, counts) || len(usage.UnusedImports) != unused {
+		t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), counts, unused)
+	}
+}
+
 func TestJSImportUsagePreservesBareVarRedeclarations(t *testing.T) {
-	cases := []struct {
-		name   string
-		source string
-		counts map[string]int
-		unused int
-	}{
+	cases := []jsImportUsageCase{
 		{"after initializer", `var api = require("library"); var api; api.fetch();`, map[string]int{"fetch": 1}, 0},
 		{"before initializer", `var api; var api = require("library"); api.fetch();`, map[string]int{"fetch": 1}, 0},
 		{"conditional function var", `function run() {
@@ -239,23 +258,11 @@ function shadow() { api.unrelated(); if (ready) { var api; } }
 api.fetch();`, map[string]int{"fetch": 1}, 0},
 	}
 
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
-			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
-				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
-			}
-		})
-	}
+	runJSImportUsageCases(t, cases)
 }
 
 func TestJSImportUsagePreservesVarOverwriteOfHoistedFunction(t *testing.T) {
-	cases := []struct {
-		name   string
-		source string
-		counts map[string]int
-		unused int
-	}{
+	cases := []jsImportUsageCase{
 		{"program declaration first", `function api() {}
 api.call(null);
 var api = require("library");
@@ -319,14 +326,7 @@ api.fetch();`, map[string]int{"fetch": 1}, 0},
 api.fetch();`, map[string]int{"fetch": 1}, 0},
 	}
 
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
-			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
-				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
-			}
-		})
-	}
+	runJSImportUsageCases(t, cases)
 }
 
 func TestJSImportUsageResolvesReadsAroundHoistedOverwrite(t *testing.T) {
@@ -407,20 +407,13 @@ var api = require("library");`, false},
 				want["fetch"] = 1
 				unused = 0
 			}
-			if !maps.Equal(usage.Counts, want) || len(usage.UnusedImports) != unused {
-				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), want, unused)
-			}
+			assertJSImportUsage(t, usage, want, unused)
 		})
 	}
 }
 
 func TestJSImportUsageRecoversBindingsFromIncompleteSource(t *testing.T) {
-	cases := []struct {
-		name   string
-		source string
-		counts map[string]int
-		unused int
-	}{
+	cases := []jsImportUsageCase{
 		{
 			name:   "partially typed named import alias",
 			source: `import { /* documented */ fetch as } from "library"; fetch();`,
@@ -432,23 +425,11 @@ func TestJSImportUsageRecoversBindingsFromIncompleteSource(t *testing.T) {
 			unused: 1,
 		},
 	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
-			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
-				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
-			}
-		})
-	}
+	runJSImportUsageCases(t, cases)
 }
 
 func TestJSImportUsagePreservesCatchVarBindings(t *testing.T) {
-	cases := []struct {
-		name   string
-		source string
-		counts map[string]int
-		unused int
-	}{
+	cases := []jsImportUsageCase{
 		{
 			name: "matching catch parameter",
 			source: `var api = require("library");
@@ -550,12 +531,5 @@ api.unrelated();`,
 		},
 	}
 
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
-			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
-				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
-			}
-		})
-	}
+	runJSImportUsageCases(t, cases)
 }

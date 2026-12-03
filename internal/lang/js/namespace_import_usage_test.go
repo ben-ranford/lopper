@@ -1,9 +1,6 @@
 package js
 
-import (
-	"maps"
-	"testing"
-)
+import "testing"
 
 func TestTypeScriptNamespaceImportUsage(t *testing.T) {
 	cases := []struct {
@@ -113,9 +110,7 @@ namespace Other.Middle.Inner { api.unrelated(); }
 
 			file := analyzeFile(tree, source, "source.ts")
 			usage := collectDependencyImportUsage(ScanResult{Files: []FileScan{file}}, "library")
-			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
-				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
-			}
+			assertJSImportUsage(t, usage, test.counts, test.unused)
 		})
 	}
 }
