@@ -3,11 +3,14 @@ package report_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ben-ranford/lopper/internal/report"
+	"github.com/xeipuuv/gojsonschema"
 )
 
 func TestReportTableViewRetainsCallerAggregates(t *testing.T) {
@@ -55,6 +58,25 @@ func TestReportFormatByteCompatibility(t *testing.T) {
 				t.Fatalf("serialized fixture digest = %s, want %s\n%s", got, tc.want, output)
 			}
 		})
+	}
+}
+
+func TestFormatSARIFValidatesAgainstSchema(t *testing.T) {
+	formatted, err := report.NewFormatter().Format(reportFormatBoundaryFixture(t), report.FormatSARIF)
+	if err != nil {
+		t.Fatalf("format sarif: %v", err)
+	}
+
+	schema, err := os.ReadFile(filepath.Join("..", "..", "testdata", "report", "sarif-2.1.0.schema.json"))
+	if err != nil {
+		t.Fatalf("read pinned SARIF schema: %v", err)
+	}
+	result, err := gojsonschema.Validate(gojsonschema.NewBytesLoader(schema), gojsonschema.NewStringLoader(formatted))
+	if err != nil {
+		t.Fatalf("validate sarif schema: %v", err)
+	}
+	if !result.Valid() {
+		t.Fatalf("sarif output failed schema validation: %v", result.Errors())
 	}
 }
 
