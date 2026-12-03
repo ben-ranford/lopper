@@ -13,6 +13,7 @@ import tempfile
 
 
 KEY = "core.hooksPath"
+CHECKOUT_HOOKS = ".githooks"
 GENERATION = re.compile(r"snapshot-[a-z0-9_]{8}")
 CANCELLED = 0
 
@@ -151,14 +152,14 @@ def refresh(local, effective):
     common = common_directory()
     managed = common / "lopper-hooks"
     current = validate_selection(local, effective)
-    old_dir = managed if not current or current == ".githooks" else Path(current)
+    old_dir = managed if not current or current == CHECKOUT_HOOKS else Path(current)
     if not managed_path(old_dir, managed) or managed.is_symlink() or old_dir.is_symlink():
         raise RefreshError("refusing to refresh an unsafe managed hook path")
     prior = old_dir / "pre-commit"
     prior_record = regular_contents(prior)
     if os.name != "nt" and not prior_record[0].st_mode & 0o111:
         raise RefreshError(f"installed hook is not executable: {prior}")
-    _, source_contents = regular_contents(Path(".githooks") / "pre-commit")
+    _, source_contents = regular_contents(Path(CHECKOUT_HOOKS) / "pre-commit")
     if local == effective == old_dir.as_posix() and prior_record[1] == source_contents:
         return old_dir.as_posix()
 
@@ -214,7 +215,7 @@ def uninstall(local):
     common = common_directory()
     effective = value()
     managed = common / "lopper-hooks"
-    if local != ".githooks" and not managed_path(Path(local), managed):
+    if local != CHECKOUT_HOOKS and not managed_path(Path(local), managed):
         raise RefreshError("refusing to uninstall a path outside the managed snapshot root")
 
     def edit(candidate):
@@ -223,7 +224,7 @@ def uninstall(local):
             raise RefreshError("local managed hook entries disappeared")
         for encoded in dict.fromkeys(current.split(b"\x00")[:-1]):
             path = os.fsdecode(encoded)
-            if path == ".githooks" or managed_path(Path(path), managed):
+            if path == CHECKOUT_HOOKS or managed_path(Path(path), managed):
                 git("config", "--file", candidate, "--fixed-value", "--unset-all", KEY, path)
 
     edit_selected(common / "config", local, effective, edit, verify_active)
