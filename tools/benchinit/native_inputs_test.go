@@ -1,9 +1,11 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/ben-ranford/lopper/internal/benchinit"
 	"github.com/ben-ranford/lopper/internal/testutil"
 )
 
@@ -36,11 +38,21 @@ func TestNativeInputAdmissionRequiresAuthenticatedSource(t *testing.T) {
 		{"different source directory", "differs from the audited archive", func(t *testing.T, _ *compilerSide, pkg *compilerPackage, _ *packageRecord, _ map[string]nativeInputAudit) {
 			pkg.Dir = t.TempDir()
 		}},
+		{"missing module package directory", "differs from the audited archive", func(t *testing.T, _ *compilerSide, pkg *compilerPackage, _ *packageRecord, _ map[string]nativeInputAudit) {
+			pkg.Module.Dir = t.TempDir()
+		}},
+		{"toolchain package outside its source tree", "outside the verified toolchain package", func(t *testing.T, side *compilerSide, pkg *compilerPackage, _ *packageRecord, _ map[string]nativeInputAudit) {
+			pkg.Standard = true
+			side.inventory.Environment["GOTOOLDIR"] = filepath.Join(t.TempDir(), "pkg", "tool", "darwin_arm64")
+		}},
 		{"missing inventory input", "missing native assembly input", func(_ *testing.T, _ *compilerSide, _ *compilerPackage, row *packageRecord, _ map[string]nativeInputAudit) {
 			row.Inputs = nil
 		}},
 		{"extra inventory input", "extra native assembly input", func(_ *testing.T, _ *compilerSide, _ *compilerPackage, row *packageRecord, _ map[string]nativeInputAudit) {
 			row.Inputs = append(row.Inputs, inputRecord{Kind: "assembly", Path: "extra.txt", SHA256: digest})
+		}},
+		{"wrong recorded path", "native assembly input path or order differs", func(_ *testing.T, _ *compilerSide, _ *compilerPackage, row *packageRecord, _ map[string]nativeInputAudit) {
+			row.Inputs[0].Path = "another.txt"
 		}},
 		{"missing selected input", "is missing for " + platform, func(_ *testing.T, _ *compilerSide, pkg *compilerPackage, row *packageRecord, _ map[string]nativeInputAudit) {
 			pkg.SFiles, row.Inputs = nil, nil
@@ -54,6 +66,16 @@ func TestNativeInputAdmissionRequiresAuthenticatedSource(t *testing.T) {
 		}},
 		{"changed source bytes", "differs from the compiler inventory", func(t *testing.T, _ *compilerSide, pkg *compilerPackage, _ *packageRecord, _ map[string]nativeInputAudit) {
 			testutil.MustWriteFile(t, filepath.Join(pkg.Dir, selectedFile), "ordinary replacement\n")
+		}},
+		{"missing selected file", "escapes its package directory", func(t *testing.T, _ *compilerSide, pkg *compilerPackage, _ *packageRecord, _ map[string]nativeInputAudit) {
+			removeNativeTestFile(t, filepath.Join(pkg.Dir, selectedFile))
+		}},
+		{"directory in place of selected file", "read native input", func(t *testing.T, _ *compilerSide, pkg *compilerPackage, _ *packageRecord, _ map[string]nativeInputAudit) {
+			name := filepath.Join(pkg.Dir, selectedFile)
+			removeNativeTestFile(t, name)
+			if err := os.Mkdir(name, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}},
 	}
 	for _, tc := range tests {
@@ -83,4 +105,35 @@ func TestNativeInputAdmissionRequiresAuthenticatedSource(t *testing.T) {
 			}
 		})
 	}
+}
+
+func removeNativeTestFile(t *testing.T, name string) {
+	t.Helper()
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeDirectoryRequiresPackagePath(t *testing.T) {
+	root := t.TempDir()
+	if sameNativeDirectory(root, ".", root) {
+		t.Fatal("module root matched a package source directory")
+	}
+}
+
+func TestCallbackNativeInputErrorIdentifiesRevisionSide(t *testing.T) {
+	const packagePath = "example.org/fixture/native"
+	const inputPath = "selected.txt"
+	forms := benchinit.Comparison{FunctionBodies: []benchinit.SourcePair{{}}}
+	clean := &compilerSide{}
+	unreviewed := &compilerSide{
+		graph: map[string]compilerPackage{packagePath: {ImportPath: packagePath, SFiles: []string{inputPath}}},
+		variants: map[string]packageRecord{packagePath: {Inputs: []inputRecord{
+			{Kind: "assembly", Path: inputPath, SHA256: sha256Digest([]byte("inert input"))},
+		}}},
+	}
+	_, err := verifyFunctionStorage(t.Context(), forms, "fixture.test", unreviewed, clean, nil)
+	wantEvidenceError(t, err, "base native inputs")
+	_, err = verifyFunctionStorage(t.Context(), forms, "fixture.test", clean, unreviewed, nil)
+	wantEvidenceError(t, err, "head native inputs")
 }
