@@ -5079,17 +5079,17 @@ func TestMakefileLockfiledriftHeadContract(t *testing.T) {
 
 	for name, want := range map[string][]string{
 		"test-lockfiledrift-head": {
-			`$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
+			`$(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
 		},
 		"test-leaks-lockfiledrift-head": {
-			`GOLEAK=1 $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
+			`GOLEAK=1 $(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
 		},
 		"test-race-lockfiledrift-head": {
-			`$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -race -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
+			`$(GO_TEST) -race -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
 		},
 		"cov-lockfiledrift-head": {
 			`mkdir -p $$(dirname "$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)")`,
-			`GOFLAGS=-buildvcs=false $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE) -covermode=atomic -coverprofile="$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)"`,
+			`GOFLAGS=-buildvcs=false $(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE) -covermode=atomic -coverprofile="$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)"`,
 		},
 	} {
 		targetPattern := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + `:\n(?:\t.*\n)+`)
