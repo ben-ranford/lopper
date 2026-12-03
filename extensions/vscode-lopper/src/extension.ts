@@ -203,17 +203,10 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     if (registerWithVSCode) {
       disposables.push(
         vscode.commands.registerCommand("lopper.refreshWorkspace", async (folderPath?: string) => {
-          await this.refreshWorkspace({
-            folder: await this.resolveDependencyWorkspaceFolder(folderPath),
-            trigger: "command",
-          });
+          await this.refreshCommandWorkspace(folderPath);
         }),
         vscode.commands.registerCommand("lopper.refreshWorkspace.force", async (folderPath?: string) => {
-          await this.refreshWorkspace({
-            folder: await this.resolveDependencyWorkspaceFolder(folderPath),
-            forceFresh: true,
-            trigger: "command",
-          });
+          await this.refreshCommandWorkspace(folderPath, { forceFresh: true });
         }),
         vscode.commands.registerCommand("lopper.cancelRefresh", () => {
           this.cancelRefresh();
@@ -222,25 +215,13 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
           await this.refreshRuntimeWorkspace(folderPath);
         }),
         vscode.commands.registerCommand("lopper.refreshWorkspace.package", async (folderPath?: string) => {
-          await this.refreshWorkspace({
-            folder: await this.resolveDependencyWorkspaceFolder(folderPath),
-            scopeModeOverride: "package",
-            trigger: "command",
-          });
+          await this.refreshCommandWorkspace(folderPath, { scopeModeOverride: "package" });
         }),
         vscode.commands.registerCommand("lopper.refreshWorkspace.repo", async (folderPath?: string) => {
-          await this.refreshWorkspace({
-            folder: await this.resolveDependencyWorkspaceFolder(folderPath),
-            scopeModeOverride: "repo",
-            trigger: "command",
-          });
+          await this.refreshCommandWorkspace(folderPath, { scopeModeOverride: "repo" });
         }),
         vscode.commands.registerCommand("lopper.refreshWorkspace.changedPackages", async (folderPath?: string) => {
-          await this.refreshWorkspace({
-            folder: await this.resolveDependencyWorkspaceFolder(folderPath),
-            scopeModeOverride: "changed-packages",
-            trigger: "command",
-          });
+          await this.refreshCommandWorkspace(folderPath, { scopeModeOverride: "changed-packages" });
         }),
         vscode.commands.registerCommand("lopper.saveBaseline", async (folderPath?: string) => {
           await this.saveBaselineSnapshot(folderPath);
@@ -849,9 +830,8 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
   }
 
   async refreshRuntimeWorkspace(folderPath?: string): Promise<void> {
-    const folder = await this.resolveDependencyWorkspaceFolder(folderPath);
+    const folder = await this.resolveDependencyWorkspaceFolder(folderPath, "Open a folder before running Lopper runtime analysis.");
     if (!folder) {
-      await vscode.window.showInformationMessage("Open a folder before running Lopper runtime analysis.");
       return;
     }
 
@@ -893,9 +873,8 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
   }
 
   async saveBaselineSnapshot(folderPath?: string): Promise<void> {
-    const folder = await this.resolveDependencyWorkspaceFolder(folderPath);
+    const folder = await this.resolveDependencyWorkspaceFolder(folderPath, "Open a folder before saving a baseline snapshot.");
     if (!folder) {
-      await vscode.window.showInformationMessage("Open a folder before saving a baseline snapshot.");
       return;
     }
 
@@ -922,9 +901,8 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
   }
 
   async compareBaselineSnapshot(folderPath?: string): Promise<void> {
-    const folder = await this.resolveDependencyWorkspaceFolder(folderPath);
+    const folder = await this.resolveDependencyWorkspaceFolder(folderPath, "Open a folder before comparing against a baseline.");
     if (!folder) {
-      await vscode.window.showInformationMessage("Open a folder before comparing against a baseline.");
       return;
     }
 
@@ -989,9 +967,8 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
   }
 
   private async analyseDependency(dependencyName?: string, folderPath?: string): Promise<void> {
-    const folder = await this.resolveDependencyWorkspaceFolder(folderPath);
+    const folder = await this.resolveDependencyWorkspaceFolder(folderPath, "Open a folder before analysing a dependency.");
     if (!folder) {
-      await vscode.window.showInformationMessage("Open a folder before analysing a dependency.");
       return;
     }
 
@@ -1025,12 +1002,8 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     folderPath?: string,
     options: ApplyCodemodCommandOptions = {},
   ): Promise<void> {
-    const folder = folderPath ? findWorkspaceFolder(folderPath) : await this.resolveWorkspaceFolder();
+    const folder = await this.resolveDependencyWorkspaceFolder(folderPath, "Open a folder before applying a Lopper codemod.");
     if (!folder) {
-      const message = folderPath
-        ? "The selected workspace folder is unavailable for the Lopper codemod."
-        : "Open a folder before applying a Lopper codemod.";
-      await vscode.window.showInformationMessage(message);
       return;
     }
     if (!this.isWorkspaceTrusted()) {
@@ -1069,9 +1042,8 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
   }
 
   async exportAnalysis(format: LopperOutputFormat, folderPath?: string): Promise<void> {
-    const folder = await this.resolveDependencyWorkspaceFolder(folderPath);
+    const folder = await this.resolveDependencyWorkspaceFolder(folderPath, "Open a folder before exporting analysis results.");
     if (!folder) {
-      await vscode.window.showInformationMessage("Open a folder before exporting analysis results.");
       return;
     }
     if (format === "cyclonedx-json" && !await this.preflightExplicitOperation(folder, "cyclonedx-export")) {
@@ -1194,14 +1166,29 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     await writeFile(filePath, content, "utf8");
   }
 
-  private async resolveDependencyWorkspaceFolder(folderPath?: string): Promise<vscode.WorkspaceFolder | undefined> {
-    if (folderPath) {
-      const folder = findWorkspaceFolder(folderPath);
-      if (folder) {
-        return folder;
+  private async refreshCommandWorkspace(folderPath?: string, options: RefreshWorkspaceOptions = {}): Promise<void> {
+    if (folderPath === undefined) {
+      await this.refreshWorkspace({ ...options, trigger: "command" });
+      return;
+    }
+    const folder = await this.resolveDependencyWorkspaceFolder(folderPath);
+    if (folder) {
+      await this.refreshWorkspace({ ...options, folder, trigger: "command" });
+    }
+  }
+
+  private async resolveDependencyWorkspaceFolder(
+    folderPath?: string,
+    missingFolderMessage?: string,
+  ): Promise<vscode.WorkspaceFolder | undefined> {
+    const folder = folderPath === undefined ? await this.resolveWorkspaceFolder() : findWorkspaceFolder(folderPath);
+    if (!folder) {
+      const message = folderPath === undefined ? missingFolderMessage : "The selected workspace folder is unavailable for Lopper.";
+      if (message) {
+        await vscode.window.showInformationMessage(message);
       }
     }
-    return this.resolveWorkspaceFolder();
+    return folder;
   }
 
   private async resolveDependencyName(dependencyName?: string): Promise<string | undefined> {
