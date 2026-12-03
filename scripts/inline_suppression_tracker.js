@@ -376,7 +376,7 @@ function advanceShellCommandWord(content, index, frame) {
 
 function isShellAssignment(frame) {
   return frame?.commandStart && frame.wordEligible && !shellInCasePattern(frame) &&
-    /^[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]+\])?\+?=$/.test(frame.word);
+    /^[A-Za-z_]\w*(?:\[\d+\])?\+?=$/.test(frame.word);
 }
 
 function opensLiteralShellAssignment(state) {
