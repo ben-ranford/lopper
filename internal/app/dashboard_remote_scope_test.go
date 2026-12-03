@@ -49,17 +49,22 @@ func TestDashboardRemoteDefaultAnalysisCacheSurvivesCheckoutRefresh(t *testing.T
 			if cache == nil || !cache.Enabled || cache.Hits != test.hits || cache.Writes != test.writes {
 				t.Fatalf("unexpected remote cache metadata: %#v; want %d hits and %d writes", cache, test.hits, test.writes)
 			}
-			if !dashboardAnalysisCachePathWithin(filepath.Join(cacheRoot, "analysis"), cache.Path) {
-				t.Fatalf("cache %q is outside the host analysis directory", cache.Path)
-			}
-			if _, err := os.Lstat(filepath.Join(result.Input.Path, ".lopper-cache")); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("expected the checkout to have no local analysis cache, got %v", err)
-			}
+			assertDashboardRemoteCacheLocation(t, cacheRoot, cache.Path, result.Input.Path)
 		})
 	}
 	legacyPlan := application.prepareDashboardExecutionPlan(ctx, DashboardRequest{}, repos)
 	if len(legacyPlan.jobs) != 1 || legacyPlan.jobs[0].analyseInput.Cache != nil {
 		t.Fatalf("remote cache default changed with the preview disabled: %#v", legacyPlan)
+	}
+}
+
+func assertDashboardRemoteCacheLocation(t *testing.T, cacheRoot, cachePath, checkoutPath string) {
+	t.Helper()
+	if !dashboardAnalysisCachePathWithin(filepath.Join(cacheRoot, "analysis"), cachePath) {
+		t.Fatalf("cache %q is outside the host analysis directory", cachePath)
+	}
+	if _, err := os.Lstat(filepath.Join(checkoutPath, ".lopper-cache")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected the checkout to have no local analysis cache, got %v", err)
 	}
 }
 
