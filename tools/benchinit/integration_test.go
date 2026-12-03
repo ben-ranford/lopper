@@ -57,6 +57,10 @@ func BenchmarkRead(b *testing.B) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	goBin, err = filepath.EvalSymlinks(goBin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	binary, err := os.Open(goBin)
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +77,9 @@ func BenchmarkRead(b *testing.B) {
 	fingerprint := fmt.Sprintf("sha256:%x", digest.Sum(nil))
 	oldInput, baseFlags := fixtureSideFlags(t, selector, fingerprint, outputDir, "base", base)
 	newInput, headFlags := fixtureSideFlags(t, selector, fingerprint, outputDir, "head", head)
-	flags := slices.Concat(baseFlags, headFlags)
+	oldInput.goCommand = generatedGoCommand{bin: goBin, toolchain: "local", digest: fingerprint}
+	newInput.goCommand = oldInput.goCommand
+	flags := slices.Concat([]string{"-go-bin", goBin, "-go-bin-sha256", fingerprint, "-go-toolchain", "local"}, baseFlags, headFlags)
 	variant := fixturePackage + " [" + fixturePackage + ".test]"
 	old := benchinit.Symbol{Package: fixturePackage, Name: "Values"}
 	moved := benchinit.Symbol{Package: "example.org/reviewed/values", Name: "Values"}

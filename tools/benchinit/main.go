@@ -40,6 +40,7 @@ type boundFile struct {
 type sideInput struct {
 	tree, revision   string
 	inventory, graph boundFile
+	goCommand        generatedGoCommand
 }
 
 type alias struct {
@@ -78,6 +79,10 @@ func run(args []string, output, diagnostics io.Writer) error {
 	flags.StringVar(&planFile.digest, "plan-sha256", "", "expected sha256 digest of the reviewed plan bytes")
 	base := bindSideFlags(flags, "base")
 	head := bindSideFlags(flags, "head")
+	var compiler generatedGoCommand
+	flags.StringVar(&compiler.bin, "go-bin", "", "absolute Go executable validated by the protected benchmark gate")
+	flags.StringVar(&compiler.toolchain, "go-toolchain", "", "GOTOOLCHAIN used by the protected benchmark gate")
+	flags.StringVar(&compiler.digest, "go-bin-sha256", "", "expected SHA-256 of the protected Go executable")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -90,6 +95,7 @@ func run(args []string, output, diagnostics io.Writer) error {
 	if err != nil {
 		return err
 	}
+	base.goCommand, head.goCommand = compiler, compiler
 	left, err := loadSide(ctx, base, plan)
 	if err != nil {
 		return fmt.Errorf("base compiler evidence: %w", err)
@@ -232,6 +238,10 @@ func verifyCheckout(ctx context.Context, tree, revision string) error {
 // Select the system Git directly so checkout and blob verification use the
 // same installation regardless of the benchmark environment's search path.
 func gitObjectOutput(ctx context.Context, tree string, args ...string) ([]byte, error) {
+	return gitObjectCommand(ctx, tree, args...).Output()
+}
+
+func gitObjectCommand(ctx context.Context, tree string, args ...string) *exec.Cmd {
 	var command *exec.Cmd
 	if runtime.GOOS == "windows" {
 		command = exec.CommandContext(ctx, `C:\Program Files\Git\cmd\git.exe`)
@@ -242,5 +252,5 @@ func gitObjectOutput(ctx context.Context, tree string, args ...string) ([]byte, 
 	command.Args = append(command.Args, "--no-replace-objects")
 	command.Args = append(command.Args, args...)
 	command.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "LC_ALL=C"}
-	return command.Output()
+	return command
 }

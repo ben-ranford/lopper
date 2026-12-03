@@ -390,7 +390,9 @@ verify_benchmark_move() {
 		(cd "$base_tree" && GOWORK=off GOFLAGS='-buildvcs=false -mod=readonly' run_validated_go "protected benchmark move verifier build" build -trimpath -o "$move_verifier" ./tools/benchinit) || return 1;
 	fi;
 	move_plan_digest=$("$benchmark_harness_selector_bin" sha256 "$bench_dir/move-plan.json") || return 1;
+	move_go_digest=$("$benchmark_harness_selector_bin" sha256 "$go_bin_path") || return 1;
 	set -- -plan "$bench_dir/move-plan.json" -plan-sha256 "$move_plan_digest" \
+		-go-bin "$go_bin_path" -go-bin-sha256 "$move_go_digest" -go-toolchain "$requested_go_toolchain" \
 		-base-tree "$base_tree" -base-revision "$base_commit" -head-tree "$PWD" -head-revision "$init_revision";
 	for move_side in base head; do
 		move_revision="$base_commit";
@@ -406,6 +408,7 @@ verify_benchmark_move() {
 	done;
 	move_proof="$bench_dir/proof-$init_key.json";
 	move_result=0;
+	validate_go_toolchain "protected benchmark move proof" || return 1;
 	"$move_verifier" "$@" > "$move_proof" || move_result=$?;
 	if [ "$move_result" -eq 3 ] && [ "$MEMORY_BENCH_ENFORCE" = "0" ]; then
 		report_harness_change_requires_approval "base benchmark definition for package '$bench_pkg' does not match the reviewed initializer plan.";

@@ -100,13 +100,17 @@ func (cs *compilerSide) readSource(ctx context.Context, pkg compilerPackage, nam
 	if relative != record.Path || !fs.ValidPath(relative) || relative == "." {
 		return benchinit.Source{}, fmt.Errorf("compiler source path or order differs")
 	}
+	isTestMain := pkg.ImportPath == cs.inventory.Package+".test" && pkg.Name == "main"
+	if isTestMain && !generated {
+		return benchinit.Source{}, fmt.Errorf("test main source is not a generated compiler input")
+	}
 	var data []byte
 	var err error
 	if generated {
-		if pkg.ImportPath != cs.inventory.Package+".test" || pkg.Name != "main" {
+		if !isTestMain {
 			return benchinit.Source{}, fmt.Errorf("unsupported generated source outside the test main")
 		}
-		data, err = safeio.ReadRegularFileLimit(name, maxCompilerSource)
+		data, err = cs.readGeneratedSource(ctx, relative)
 		relative += ".go"
 	} else {
 		data, err = cs.readGitInput(ctx, pkg.Dir, relative, 1)

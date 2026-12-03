@@ -253,19 +253,25 @@ func TestGeneratedSourcesAndExportsAreBoundToCompilerRoles(t *testing.T) {
 	side := compilerSide{inventory: initInventory{Package: pkg}}
 	root := compilerPackage{ImportPath: pkg + ".test", Name: "main", Dir: t.TempDir()}
 	record := inputRecord{"compiled-go", "@generated/compiled-go/0000", generated.digest}
+	_, err := side.readSource(ctx, root, generated.path, record, record.Kind, 0)
+	wantEvidenceError(t, err, "validated Go executable and toolchain are required")
+	_, err = side.readSource(ctx, root, "tracked.go", inputRecord{record.Kind, "tracked.go", record.SHA256}, record.Kind, 0)
+	wantEvidenceError(t, err, "test main source is not a generated compiler input")
+	side.generated = map[string][]byte{record.Path: []byte(content)}
 	if file, err := side.readSource(ctx, root, generated.path, record, record.Kind, 0); err != nil ||
 		file.Name != record.Path+".go" || string(file.Bytes) != content {
 		t.Fatalf("expected exact generated test-main bytes: %+v %v", file, err)
 	}
 	nonGenerated := root
 	nonGenerated.ImportPath, nonGenerated.Name = pkg, "fixture"
-	_, err := side.readSource(ctx, nonGenerated, generated.path, record, record.Kind, 0)
+	_, err = side.readSource(ctx, nonGenerated, generated.path, record, record.Kind, 0)
 	wantEvidenceError(t, err, "unsupported generated source outside the test main")
 	if err := os.Remove(generated.path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := side.readSource(ctx, root, generated.path, record, record.Kind, 0); err == nil {
-		t.Fatal("accepted a missing generated test-main source")
+	_, err = side.readSource(ctx, root, generated.path, record, record.Kind, 0)
+	if err != nil {
+		t.Fatalf("exact synthesized source still relied on the original cache: %v", err)
 	}
 
 	archive := fixture(t, "dep.a", "compiler export bytes")

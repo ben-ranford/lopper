@@ -54,6 +54,7 @@ type compilerSide struct {
 	variants   map[string]packageRecord
 	byCompiler map[string]string
 	checked    map[string]*benchinit.Package
+	generated  map[string][]byte
 }
 
 func loadSide(ctx context.Context, input *sideInput, plan movePlan) (*compilerSide, error) {
