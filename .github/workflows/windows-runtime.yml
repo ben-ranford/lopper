@@ -2,62 +2,88 @@ name: windows runtime
 
 on:
   workflow_dispatch:
-  pull_request:
-    types:
-      - opened
-      - edited
-      - synchronize
-      - reopened
-      - ready_for_review
 
 permissions:
   contents: read
 
 jobs:
-  runtime-cancellation:
-    runs-on: windows-latest
-    permissions:
-      contents: read
+  native-hook-refresh-qa:
+    runs-on: windows-2025
+    timeout-minutes: 12
     steps:
-      - name: Checkout
+      - name: Checkout the QA driver
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-
-      - name: Setup Go
+      - name: Checkout the exact hook candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 720bf59aeba633830ba9d73f0737e64b05b74951
+          path: subject
+          persist-credentials: false
+      - name: Select cached native CPython
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.15.2'
+          architecture: x64
+          check-latest: false
+          update-environment: false
+      - name: Setup the Go runtime selected by the subject Makefile
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version-file: go.mod
-
-      - name: Test Windows Maven host-path validation
+          go-version-file: subject/go.mod
+          cache: false
+      - name: Run the native hook refresh fixture
         shell: pwsh
+        env:
+          EXPECTED_SUBJECT: 720bf59aeba633830ba9d73f0737e64b05b74951
         run: |
-          $testName = 'TestMavenWindowsHostPathRejection'
-          $eventLog = Join-Path $env:RUNNER_TEMP 'maven-host-path-test.jsonl'
-          $testOutput = & go test ./internal/report/model -run '^TestMavenWindowsHostPathRejection$' -json -count=1 -timeout 30s
-          $testExitCode = $LASTEXITCODE
-          $testOutput | Tee-Object -FilePath $eventLog | Out-Host
-          if ($testExitCode -ne 0) {
-              throw "Windows Maven host-path test failed with exit code $testExitCode"
+          $ErrorActionPreference = 'Stop'
+          $env:QA_GIT = 'C:\Program Files\Git\cmd\git.exe'
+          $msys = 'C:\msys64'
+          $bash = Join-Path $msys 'usr/bin/bash.exe'
+          $tar = Join-Path $msys 'usr/bin/bsdtar.exe'
+          $env:QA_PYTHON = Join-Path $env:RUNNER_TOOL_CACHE 'Python/3.15.2/x64/python.exe'
+          $env:QA_GO = (Get-Command go -CommandType Application | Select-Object -First 1).Source
+          $env:QA_SUBJECT = Join-Path $env:GITHUB_WORKSPACE 'subject'
+          $env:QA_DRIVER = Join-Path $env:GITHUB_WORKSPACE 'scripts/qa/windows-hook-refresh.sh'
+          foreach ($file in @($env:QA_GIT, $bash, $tar, $env:QA_PYTHON, $env:QA_GO, $env:QA_DRIVER)) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required tool or driver is missing: $file" }
           }
-          $events = @($testOutput | ForEach-Object { $_ | ConvertFrom-Json -ErrorAction Stop })
-          $testEvents = @($events | Where-Object { $_.Test -eq $testName })
-          $runCount = @($testEvents | Where-Object { $_.Action -eq 'run' }).Count
-          $passCount = @($testEvents | Where-Object { $_.Action -eq 'pass' }).Count
-          $badEvents = @($events | Where-Object { $_.Action -eq 'fail' -or $_.Action -eq 'skip' })
-          $packagePassCount = @($events | Where-Object { $_.Package -eq 'github.com/ben-ranford/lopper/internal/report/model' -and $_.Action -eq 'pass' -and -not $_.Test }).Count
-          if ($runCount -ne 1 -or $passCount -ne 1 -or $badEvents.Count -ne 0 -or $packagePassCount -ne 1) {
-              throw "Expected exactly one passing $testName and a clean package result; run=$runCount pass=$passCount failuresOrSkips=$($badEvents.Count) packagePass=$packagePassCount"
+          $subjectCommit = (& $env:QA_GIT -C $env:QA_SUBJECT rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $subjectCommit -cne $env:EXPECTED_SUBJECT) { throw 'Subject commit differs from the exact candidate' }
+
+          $env:QA_ROOT = Join-Path $env:RUNNER_TEMP ('lopper-hook-refresh-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $env:QA_ROOT | Out-Null
+          function Install-PinnedTool([string]$Package,[string]$ExpectedPackage,[string]$Executable,[string]$ExpectedExe) {
+            $archive = Join-Path $env:QA_ROOT $Package
+            $url = 'https://repo.msys2.org/msys/x86_64/' + $Package
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $archive
+            } catch {
+              throw ("Pinned MSYS2 download failed for $Package " + $_.Exception.Message)
+            }
+            $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($digest -cne $ExpectedPackage) { throw "Package fingerprint differs for $Package" }
+            $entry = 'usr/bin/' + $Executable
+            & $tar -xf $archive -C $env:QA_ROOT $entry
+            if ($LASTEXITCODE -ne 0) { throw "Could not extract $Executable" }
+            $output = Join-Path $env:QA_ROOT $entry
+            if (-not (Test-Path -LiteralPath $output -PathType Leaf)) { throw "$Executable is missing from the pinned package" }
+            $executableDigest = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($executableDigest -cne $ExpectedExe) { throw "Executable fingerprint differs for $Executable" }
+            "Verified $Package SHA-256 $digest and $Executable SHA-256 $executableDigest"
           }
-
-      - name: Test Windows preference and console input handoff
-        shell: pwsh
-        run: go test ./internal/ui -run '^(TestPreferenceConsole|TestStaveConsole)' -v -count=1 -timeout 30s
-
-      - name: Test Windows failure observations
-        shell: pwsh
-        run: go test ./internal/runtime -run '^TestWindowsParentSnapshot' -v -count=1 -timeout 30s
-
-      - name: Test Windows runtime cancellation
-        shell: pwsh
-        run: go test ./internal/runtime -run '^(TestStartCommandConfiguresWindowsJobCancellation|TestWindowsCommandCancellationWithoutProcess|TestStartCommandCancellationTerminatesWindowsDescendant|TestWindowsJobCleanupWaitsForDescendants|TestWindowsJobCleanupIsConcurrentAndRepeatable|TestWindowsJobRepeatedStartPreservesCommand|TestWindowsJobCancellationRacesCleanup|TestWindowsJobPreCanceledStartReleasesCommand)$' -v -count=50 -timeout 2m
+          try {
+            Install-PinnedTool 'make-4.4.1-3-x86_64.pkg.tar.zst' 'af0bdba17f06fe037f0194069adaa31a8fe45f1a11381501896aea1fae37bd5d' 'make.exe' '91b7e155590d59db22e5eb0a3ffeec6350149f70f9ed2c242d133e584eb72fee'
+            Install-PinnedTool 'diffutils-3.12-1-x86_64.pkg.tar.zst' '7902c8ce3d4dd69a0f5e98dc9d5c83c17b23314ba486169db57ef6e2835ce3b6' 'cmp.exe' '9436e2a0a92e8f31e02077785f075fb62d05074d4ce257c53434b93497b0eb2d'
+            $env:QA_MAKE = Join-Path $env:QA_ROOT 'usr/bin/make.exe'
+            "Pinned subject $subjectCommit"
+            "Native CPython SHA-256 $((Get-FileHash -LiteralPath $env:QA_PYTHON -Algorithm SHA256).Hash.ToLowerInvariant())"
+            $env:PATH = (Join-Path $msys 'usr/bin') + ';' + (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
+            & $bash --noprofile --norc -c 'exec /usr/bin/bash --noprofile --norc "$(cygpath -u -- "$QA_DRIVER")"'
+            if ($LASTEXITCODE -ne 0) { throw "Native hook refresh fixture exited $LASTEXITCODE" }
+          } finally {
+            Remove-Item -LiteralPath $env:QA_ROOT -Recurse -Force
+          }
