@@ -1689,7 +1689,17 @@ const TYPESCRIPT_TYPE_GROUP_CLOSE = new Map([['(', ')'], ['[', ']'], ['{', '}']]
 const TYPESCRIPT_TYPE_GROUP_PUNCTUATION = /[<>,;:|&.?]/;
 const TYPESCRIPT_TYPE_PREFIX = new Set(['keyof', 'readonly', 'typeof', 'unique']);
 const TYPESCRIPT_PREFIXED_NUMBER = /-?0(?:[xX][\da-fA-F_]+|[oO][0-7_]+|[bB][01_]+)n?/y;
-const TYPESCRIPT_DECIMAL_NUMBER = /-?(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?n?/y;
+const TYPESCRIPT_DECIMAL_NUMBER = /-?(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)/y;
+const TYPESCRIPT_DECIMAL_SUFFIX = /(?:[eE][+-]?\d[\d_]*)?n?/y;
+
+function typeScriptNumericLiteralEnd(content, index) {
+  const prefixed = matchAt(TYPESCRIPT_PREFIXED_NUMBER, content, index);
+  if (prefixed) return index + prefixed[0].length;
+  const decimal = matchAt(TYPESCRIPT_DECIMAL_NUMBER, content, index);
+  if (!decimal) return undefined;
+  const suffix = matchAt(TYPESCRIPT_DECIMAL_SUFFIX, content, index + decimal[0].length);
+  return index + decimal[0].length + suffix[0].length;
+}
 
 function typeScriptTypeLiteralEnd(content, index, probe) {
   const char = content[index];
@@ -1698,9 +1708,7 @@ function typeScriptTypeLiteralEnd(content, index, probe) {
     probe.scanned = end;
     return end > index + 1 && content[end - 1] === char ? end : undefined;
   }
-  const number = matchAt(TYPESCRIPT_PREFIXED_NUMBER, content, index) ??
-    matchAt(TYPESCRIPT_DECIMAL_NUMBER, content, index);
-  return number ? index + number[0].length : undefined;
+  return typeScriptNumericLiteralEnd(content, index);
 }
 
 function typeScriptTypeGroupTokenEnd(content, index, probe) {
