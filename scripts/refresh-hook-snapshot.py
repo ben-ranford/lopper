@@ -5,6 +5,7 @@ import argparse
 import os
 import re
 from pathlib import Path
+import secrets
 import signal
 import stat
 import subprocess
@@ -156,6 +157,31 @@ def edit_selected(config, local, effective, edit, check):
             pass
 
 
+def stage_activation(candidate, selected):
+    scoped = git("config", "--null", "--show-scope", "--get", KEY, missing_ok=True)
+    if scoped is not None and scoped.partition(b"\0")[0] in (b"worktree", b"command"):
+        raise RefreshError("higher-priority core.hooksPath prevents shared hook activation")
+
+    # Git's --add can insert into an earlier [core] section before a
+    # later include. Append a Git-encoded section after all local entries.
+    activation = candidate.with_name("activation")
+    git("config", "--file", activation, "--add", KEY, selected)
+    with candidate.open("ab") as output:
+        output.write(b"\n\n" + activation.read_bytes())
+    if value("--file", candidate, "--no-includes") != selected:
+        raise RefreshError("candidate config does not select the new hook")
+
+
+def new_generation(managed):
+    while True:
+        directory = managed / ("snapshot-" + secrets.token_hex(4))
+        try:
+            directory.mkdir(mode=0o700)
+            return directory
+        except FileExistsError:
+            continue
+
+
 def refresh(local, effective):
     common = common_directory()
     managed = common / "lopper-hooks"
@@ -175,10 +201,10 @@ def refresh(local, effective):
         verify_file(prior, prior_record, "installed hook")
 
     def edit(candidate):
-        git("config", "--file", candidate, "--add", KEY, selected)
+        stage_activation(candidate, selected)
 
     verify_active()
-    directory = Path(tempfile.mkdtemp(prefix="snapshot-", dir=managed))
+    directory = new_generation(managed)
     hook = directory / "pre-commit"
     selected = directory.as_posix()
     committed = False
