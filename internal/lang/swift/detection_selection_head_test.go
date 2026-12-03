@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ben-ranford/lopper/internal/language"
@@ -149,6 +150,43 @@ func TestSwiftNestedCarthageCancellationReleasesCorroboratedSibling(t *testing.T
 	_, entries, err := findSwiftSourceWithinResumableSubtrees(testutil.CanceledContext(), nil, []*rootCarthageSourceSubtree{sibling}, 1)
 	if !errors.Is(err, context.Canceled) || entries != 0 || !directory.closed || handles.used != 0 {
 		t.Fatalf("canceled corroborated sibling read %d entries, closed=%v, handles=%d, error=%v", entries, directory.closed, handles.used, err)
+	}
+}
+
+func TestSwiftNestedCarthageProbeSkipsUnavailableCandidates(t *testing.T) {
+	for _, kind := range []string{"missing", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			repo := t.TempDir()
+			candidate := filepath.Join(repo, "candidate")
+			if kind == "symlink" {
+				outside := t.TempDir()
+				testutil.MustWriteFile(t, filepath.Join(outside, swiftMainFileName), "import Foundation\n")
+				if err := os.Symlink(outside, candidate); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+
+			var detection language.Detection
+			roots := make(map[string]struct{})
+			err := applyCarthageDetectionRoots(t.Context(), repo, &detection, roots, map[string]int{candidate: 10}, nil)
+			if err != nil || detection.Matched || detection.Incomplete || len(roots) != 0 {
+				t.Fatalf("%s nested candidate = %#v, roots=%v, error=%v", kind, detection, roots, err)
+			}
+		})
+	}
+}
+
+func TestSwiftNestedCarthageProbeKeepsResourceExhaustionIncomplete(t *testing.T) {
+	probe := &nestedCarthageSourceProbe{}
+	subtree := &rootCarthageSourceSubtree{
+		pending: []rootCarthageSourceDirectory{{path: "candidate"}},
+		nested:  probe,
+	}
+	root := &swiftEMFILEProbeRoot{openErr: syscall.EMFILE}
+
+	found, entries, err := findSwiftSourceWithinResumableSubtrees(t.Context(), root, []*rootCarthageSourceSubtree{subtree}, 1)
+	if err != nil || found || probe.confirmed || !probe.incomplete || entries != 0 {
+		t.Fatalf("resource exhaustion = found=%v, probe=%#v, entries=%d, error=%v", found, probe, entries, err)
 	}
 }
 

@@ -221,7 +221,8 @@ type nestedCarthageSourceProbe struct {
 // finishNestedProbe records a result for this root so the shared scheduler
 // can spend the remaining budget on other roots.
 func (s *rootCarthageSourceSubtree) finishNestedProbe(found bool, err error) bool {
-	if !found && !isIgnorableNestedCarthageProbeError(err) && !isIgnorableCarthageProbeResourceError(err) {
+	resourceExhausted := isIgnorableCarthageProbeResourceError(err)
+	if !found && !isIgnorableNestedCarthageProbeError(err) && !resourceExhausted {
 		return false
 	}
 	if found && err != nil {
@@ -230,7 +231,7 @@ func (s *rootCarthageSourceSubtree) finishNestedProbe(found bool, err error) boo
 	if found {
 		s.nested.confirmAncestors(s.current.candidate.path)
 	}
-	s.nested.incomplete = s.nested.incomplete || err != nil
+	s.nested.incomplete = s.nested.incomplete || resourceExhausted
 	s.current = nil
 	s.pending = nil
 	return true
