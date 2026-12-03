@@ -25,6 +25,9 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 	if before.input.revision == after.input.revision || !sameToolchain(before.inventory, after.inventory) {
 		return moveProof{}, fmt.Errorf("distinct revisions and matching compiler environments are required")
 	}
+	if err := verifyLinkerAssignments(before.inventory.LinkerFlags, plan); err != nil {
+		return moveProof{}, err
+	}
 	root := plan.Package + ".test"
 	left, right, err := changedPackages(before, after, root, plan)
 	if err != nil {
