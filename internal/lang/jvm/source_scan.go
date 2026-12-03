@@ -158,13 +158,13 @@ func scanJVMSourceFileWithReader(repoPath, path string, entry fs.DirEntry, depPr
 	}
 
 	source := shared.NewJVMSourceLines(content, relativePath)
-	filePackage := parsePackage(source.Content)
+	filePackage := source.Package(parsePackage)
 	imports := parseSourceImports(source, filePackage, depPrefixes, depAliases)
 	result.Files = append(result.Files, fileScan{
 		Path:    relativePath,
 		Package: filePackage,
 		Imports: imports,
-		Usage:   countUsage(source.Content, imports),
+		Usage:   source.CountUsage(imports, countUsage),
 	})
 	return nil
 }

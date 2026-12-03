@@ -1,6 +1,10 @@
 package kotlinandroid
 
-import "testing"
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestParseJavaImportsWithTextBlock(t *testing.T) {
 	source := []byte(`package example;
@@ -36,5 +40,28 @@ func TestAndroidJavaAndKotlinLogicalLineBoundaries(t *testing.T) {
 		if len(imports) != 1 || imports[0].Location.Line != 1 || imports[0].Location.Column != 44 {
 			t.Fatalf("wrong Java import position: %#v", imports)
 		}
+	}
+}
+
+func TestAndroidJavaScanIgnoresPackageInsideTextBlock(t *testing.T) {
+	const header = `// lead\u000a\u0020import com.acme.Widget;`
+	const body = `class Example { String text = """\u000apackage com.acme;\u000a Widget\u000a"""; }`
+	const name = "Example.java"
+	repo := t.TempDir()
+	writeRepoFiles(t, repo, map[string]string{name: header + "\r\n" + body})
+	got := newScanResult()
+	if err := scanKotlinAndroidSourceFile(repo, filepath.Join(repo, name), dependencyLookups{}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Files) != 1 || got.Files[0].Package != "" {
+		t.Fatalf("source files = %#v, want default package", got.Files)
+	}
+	file := got.Files[0]
+	if len(file.Imports) != 1 || file.Imports[0].Module != "com.acme.Widget" ||
+		file.Imports[0].Location.Line != 1 || file.Imports[0].Location.Column != strings.Index(header, "import")+1 {
+		t.Fatalf("imports = %#v, want external Widget import on physical line 1", file.Imports)
+	}
+	if file.Usage["Widget"] != 0 {
+		t.Errorf("usage = %#v, want unused Widget", file.Usage)
 	}
 }

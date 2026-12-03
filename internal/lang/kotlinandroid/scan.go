@@ -130,13 +130,13 @@ func scanKotlinAndroidSourceFile(repoPath, path string, lookups dependencyLookup
 		return err
 	}
 	source := shared.NewJVMSourceLines(content, relativePath)
-	filePackage := parsePackage(source.Content)
+	filePackage := source.Package(parsePackage)
 	imports := parseSourceImports(source, filePackage, lookups, result)
 	result.Files = append(result.Files, fileScan{
 		ScannedFile: shared.ScannedFile{
 			Path:    relativePath,
 			Imports: imports,
-			Usage:   countUsage(source.Content, imports),
+			Usage:   source.CountUsage(imports, countUsage),
 		},
 		Package: filePackage,
 	})
