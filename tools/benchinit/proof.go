@@ -18,6 +18,7 @@ type moveProof struct {
 	TypedInitializers                        benchinit.Comparison
 	BaseAliases, HeadAliases                 []benchinit.SourcePair
 	HarnessSources                           harnessSourceDigests
+	BaseModuleSources, HeadModuleSources     moduleProvenance
 	GeneratedStartup                         benchinit.GeneratedStartup
 	FunctionStorage                          *benchinit.FunctionStorageProof
 }
@@ -81,6 +82,7 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 		BaseInventorySHA256: before.input.inventory.digest, HeadInventorySHA256: after.input.inventory.digest,
 		BaseChanged: left, HeadChanged: right, RetainedBasicStorage: identities, TypedInitializers: forms, BaseAliases: baseAliases, HeadAliases: headAliases,
 		HarnessSources: harness, GeneratedStartup: generated, FunctionStorage: callbacks,
+		BaseModuleSources: before.modules, HeadModuleSources: after.modules,
 	}, nil
 }
 

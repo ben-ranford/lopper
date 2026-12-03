@@ -38,10 +38,10 @@ func TestReconstructTestMainUsesCommittedBenchmarkRegistrations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(files) == 0 {
+		if len(files.files) == 0 {
 			t.Fatal("Go did not generate any test main source")
 		}
-		for _, data := range files {
+		for _, data := range files.files {
 			if !bytes.Contains(data, []byte(example.expected)) ||
 				bytes.Contains(data, []byte("BenchmarkInWorkingTree")) || bytes.Contains(data, []byte("BenchmarkUntracked")) {
 				t.Fatalf("generated test main used the wrong benchmark registrations for %s", example.revision)
@@ -145,7 +145,7 @@ func checkRecordedToolDigests(t *testing.T, input sideInput, inventory initInven
 			candidate.CompilerSHA256, candidate.LinkerSHA256 = tc.compiler, tc.linker
 			files, err := reconstructTestMain(t.Context(), input, candidate)
 			wantEvidenceError(t, err, "verify recorded "+tc.name)
-			if len(files) != 0 {
+			if files != nil {
 				t.Fatal("returned generated sources with a mismatched tool fingerprint")
 			}
 		})
