@@ -272,21 +272,26 @@ missing artifact alone cannot prove that no request was sent.
 
 ### Admission and writer cutover
 
-Review admission separately before granting the job write permission. Keep the
-required status context and demonstrate that its admission consumers recheck the
-exact pull request evidence and hold while the journal has an unresolved write
-for that head. The native status API has no conditional write using the previous
-status ID. Branch protection sees the latest commit status. The protected
-admission path also needs the journal evidence.
+Review admission separately before granting the job write permission. The
+`queue-me` controller checks the live pair, review and suppression evidence
+through `scripts/queue_me_reuse.py` in its normal audit and again before the
+guarded merge. The current bridge does not read the scheduled status journal.
+It needs a read-only journal check for the exact head at both boundaries.
+Verify that unresolved writes and unavailable custody hold admission, and that
+unrelated heads can advance. Keep the required status context in force. The
+native status API has no conditional write using the previous status ID. Branch
+protection sees the latest commit status. Review any other allowed route to
+merge to ensure it also checks custody in the activated configuration.
 
-Cutover must pin the authenticated seed run ID in the protected workflow and
-move status write authority from the event controller to the serialized job.
-Existing runs keep their original permissions. Check that all older write-capable
+During cutover, pin the authenticated seed run ID in the protected workflow and
+move status write authority from the three event controller jobs
+(`invalidate-base`, `prepare`, and `publish`) to the serialized job. Existing
+runs keep their original permissions. Check that all older write-capable
 attempts are terminal before giving the new job write permission. Verify actual
-scheduled displacement, cursor advance after a terminal writer, and recovery from
-the retained copy in hosted evidence. If the provider does not give enough step
-evidence to prove that a displaced attempt never applied, hold pending review of
-the protected journal.
+scheduled displacement, cursor advance after a terminal writer, and recovery
+from the retained copy in hosted evidence. If the provider does not give enough
+step evidence to prove that a displaced attempt never applied, hold pending
+review of the protected journal.
 
 ## Trusted suppression caller
 
