@@ -16,8 +16,7 @@ func TestReconstructTestMainUsesCommittedBenchmarkRegistrations(t *testing.T) {
 	testutil.RunGit(t, worktree, "init", "-q")
 	testutil.MustWriteFile(t, filepath.Join(worktree, "go.mod"), "module example.org/reviewed\n\ngo 1.23\n")
 	testFile := filepath.Join(worktree, "measure/read_test.go")
-	command, env := verifiedGoFixture(t, worktree)
-	inventory := initInventory{Package: fixturePackage, Environment: env}
+	command, inventory := verifiedGoFixture(t, worktree)
 	writeBenchmark := func(name string) {
 		testutil.MustWriteFile(t, testFile, "package measure\nimport \"testing\"\nfunc "+name+"(b *testing.B) {}\n")
 	}
@@ -50,6 +49,7 @@ func TestReconstructTestMainUsesCommittedBenchmarkRegistrations(t *testing.T) {
 		}
 	}
 
+	checkRecordedToolDigests(t, input, inventory)
 	side := compilerSide{input: input, inventory: inventory}
 	_, err := side.readGeneratedSource(t.Context(), "@generated/go/0099")
 	wantEvidenceError(t, err, "no independently generated source")
@@ -130,5 +130,24 @@ func TestGeneratedGoProcessRejectsMissingExecutableIdentity(t *testing.T) {
 	_, err = newGeneratedGoProcess(t.Context(), filepath.Join(t.TempDir(), "missing-go"), sha256Digest([]byte("fixture")))
 	if err == nil {
 		t.Fatal("constructed a process for a missing executable")
+	}
+}
+
+func checkRecordedToolDigests(t *testing.T, input sideInput, inventory initInventory) {
+	t.Helper()
+	wrong := sha256Digest([]byte("different tool bytes"))
+	for _, tc := range []struct{ name, compiler, linker string }{
+		{"compiler", wrong, inventory.LinkerSHA256},
+		{"linker", inventory.CompilerSHA256, wrong},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := inventory
+			candidate.CompilerSHA256, candidate.LinkerSHA256 = tc.compiler, tc.linker
+			files, err := reconstructTestMain(t.Context(), input, candidate)
+			wantEvidenceError(t, err, "verify recorded "+tc.name)
+			if len(files) != 0 {
+				t.Fatal("returned generated sources with a mismatched tool fingerprint")
+			}
+		})
 	}
 }

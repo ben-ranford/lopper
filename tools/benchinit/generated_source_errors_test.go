@@ -19,7 +19,7 @@ func TestReconstructTestMainRejectsUnavailableWorkload(t *testing.T) {
 	testutil.RunGit(t, tree, "add", "go.mod")
 	testutil.RunGit(t, tree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "module without benchmark")
 	revision := strings.TrimSpace(testutil.GitOutput(t, tree, "rev-parse", "HEAD"))
-	command, env := verifiedGoFixture(t, tree)
+	command, inventory := verifiedGoFixture(t, tree)
 
 	for _, tc := range []struct {
 		name, packagePath, revision, diagnostic string
@@ -30,7 +30,9 @@ func TestReconstructTestMainRejectsUnavailableWorkload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := sideInput{tree: tree, revision: tc.revision, goCommand: command}
-			files, err := reconstructTestMain(t.Context(), input, initInventory{Package: tc.packagePath, Environment: env})
+			current := inventory
+			current.Package = tc.packagePath
+			files, err := reconstructTestMain(t.Context(), input, current)
 			wantEvidenceError(t, err, tc.diagnostic)
 			if files != nil {
 				t.Fatal("unavailable workload supplied generated files")
@@ -39,7 +41,7 @@ func TestReconstructTestMainRejectsUnavailableWorkload(t *testing.T) {
 	}
 }
 
-func verifiedGoFixture(t *testing.T, tree string) (generatedGoCommand, map[string]string) {
+func verifiedGoFixture(t *testing.T, tree string) (generatedGoCommand, initInventory) {
 	t.Helper()
 	binary, err := exec.LookPath("go")
 	if err != nil {
@@ -59,7 +61,21 @@ func verifiedGoFixture(t *testing.T, tree string) (generatedGoCommand, map[strin
 	if err := json.Unmarshal(raw, &env); err != nil {
 		t.Fatal(err)
 	}
-	return generatedGoCommand{bin: binary, toolchain: "local", digest: sha256Digest(data)}, env
+	suffix := ""
+	if env["GOHOSTOS"] == "windows" {
+		suffix = ".exe"
+	}
+	fingerprint := func(name string) string {
+		t.Helper()
+		contents, err := os.ReadFile(filepath.Join(env["GOTOOLDIR"], name+suffix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha256Digest(contents)
+	}
+	return generatedGoCommand{bin: binary, toolchain: "local", digest: sha256Digest(data)}, initInventory{
+		Package: fixturePackage, Environment: env, CompilerSHA256: fingerprint("compile"), LinkerSHA256: fingerprint("link"),
+	}
 }
 
 func TestReconstructedGraphRequiresTestMainAndPrivateCacheFile(t *testing.T) {

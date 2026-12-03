@@ -66,6 +66,10 @@ func reconstructTestMain(ctx context.Context, input sideInput, inventory initInv
 			"GOWORK=off", "GOFLAGS=-buildvcs=false", "GOTMPDIR="+scratch)
 		return boundedCommandOutput(cmd, maxCompilerEvidence)
 	}
+	return verifiedTestMainGraph(run, inventory, tree, cache)
+}
+
+func verifiedTestMainGraph(run func(...string) ([]byte, error), inventory initInventory, tree, cache string) (map[string][]byte, error) {
 	raw, err := run("env", "-json", "GOVERSION", "GOHOSTOS", "GOOS", "GOARCH", "GOAMD64", "GOARM64",
 		"GOEXPERIMENT", "GOTOOLDIR", "CGO_ENABLED", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS")
 	if err != nil {
@@ -75,11 +79,37 @@ func reconstructTestMain(ctx context.Context, input sideInput, inventory initInv
 	if err := json.Unmarshal(raw, &actual); err != nil || !maps.Equal(actual, inventory.Environment) {
 		return nil, fmt.Errorf("reconstructed Go environment differs from the recorded compiler")
 	}
+	if err := inventory.verifyToolchainComponents(actual); err != nil {
+		return nil, err
+	}
 	graph, err := run("list", "-test", "-compiled", "-json", inventory.Package)
 	if err != nil {
 		return nil, fmt.Errorf("list reconstructed test package: %w", err)
 	}
+	if err := inventory.verifyToolchainComponents(actual); err != nil {
+		return nil, err
+	}
 	return readReconstructedMain(graph, inventory.Package, tree, cache)
+}
+
+// The authenticated launcher reports its tool directory. Check the two binary
+// identities from the inventory on both sides of test-main reconstruction.
+func (in *initInventory) verifyToolchainComponents(environment map[string]string) error {
+	dir, host := environment["GOTOOLDIR"], environment["GOHOSTOS"]
+	if !filepath.IsAbs(dir) || host == "" {
+		return fmt.Errorf("missing toolchain directory or host")
+	}
+	suffix := ""
+	if host == "windows" {
+		suffix = ".exe"
+	}
+	if err := verifyGeneratedGoDigest(filepath.Join(dir, "compile"+suffix), in.CompilerSHA256); err != nil {
+		return fmt.Errorf("verify recorded compiler: %w", err)
+	}
+	if err := verifyGeneratedGoDigest(filepath.Join(dir, "link"+suffix), in.LinkerSHA256); err != nil {
+		return fmt.Errorf("verify recorded linker: %w", err)
+	}
+	return nil
 }
 
 // Each process is attached to the executable authenticated by the protected
