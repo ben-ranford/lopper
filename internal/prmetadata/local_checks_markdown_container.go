@@ -58,9 +58,9 @@ func (b *markdownBlock) inlineContainerLines(following []string) []string {
 	return lines
 }
 
-func (c markdownContainer) continuation(line string) (string, bool) {
+func (c *markdownContainer) continuation(line string) (string, bool) {
 	if c.quote {
-		if prefix := markdownQuoteMarker.FindStringIndex(line); prefix != nil {
+		if prefix := markdownQuoteMarker.FindStringIndex(line); len(prefix) > 0 {
 			return line[prefix[1]:], true
 		}
 		return line, false
@@ -99,7 +99,7 @@ func (b *markdownBlock) startContainers(line string) string {
 }
 
 func openingContainer(line string, paragraph bool) (markdownContainer, int) {
-	if prefix := markdownQuoteMarker.FindStringIndex(line); prefix != nil {
+	if prefix := markdownQuoteMarker.FindStringIndex(line); len(prefix) > 0 {
 		return markdownContainer{quote: true}, prefix[1]
 	}
 	columns, position := listItemContentStart(line, paragraph)

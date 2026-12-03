@@ -59,7 +59,7 @@ type htmlLookahead struct {
 	block *markdownBlock
 }
 
-func (h htmlLookahead) content(index int) string {
+func (h *htmlLookahead) content(index int) string {
 	line := strings.TrimSuffix(h.lines[index], "\r")
 	if h.block != nil && len(h.block.containers) > 0 {
 		line, _ = h.block.contentWithinContainers(line)
@@ -67,7 +67,7 @@ func (h htmlLookahead) content(index int) string {
 	return line
 }
 
-func (h htmlLookahead) endsParagraph(line string, index int) bool {
+func (h *htmlLookahead) endsParagraph(line string, index int) bool {
 	return breaksMarkdownParagraph(line) ||
 		index+1 < len(h.lines) && startsMarkdownTable(line, h.content(index+1))
 }
@@ -144,7 +144,7 @@ func (s *htmlTagSearch) endColumn(line string) (int, bool) {
 	return 0, false
 }
 
-func (h htmlLookahead) completeTag(first string, lastIndex int, last string) bool {
+func (h *htmlLookahead) completeTag(first string, lastIndex int, last string) bool {
 	var tag strings.Builder
 	tag.WriteString(first)
 	for i := 0; i < lastIndex; i++ {
