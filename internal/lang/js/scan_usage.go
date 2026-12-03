@@ -133,6 +133,9 @@ func isIdentifierUsage(node *sitter.Node) bool {
 	case "variable_declarator", "function_declaration", "class_declaration":
 		nameNode := parent.ChildByFieldName("name")
 		return nameNode == nil || nameNode.ID() != node.ID()
+	case "catch_clause":
+		parameter := parent.ChildByFieldName("parameter")
+		return parameter == nil || parameter.ID() != node.ID()
 	case "required_parameter", "optional_parameter":
 		value := parent.ChildByFieldName("value")
 		return value != nil && value.ID() == node.ID()

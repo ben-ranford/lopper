@@ -13,8 +13,16 @@ type importScope struct {
 	bindings         scopeBindings
 	varScope         *importScope
 	bareVars         map[string]struct{}
+	catchParameter   *catchParameter
 	namespaces       map[string]*importScope
 	namespaceExports *importScope
+}
+
+type catchParameter struct {
+	name     string
+	scope    *importScope
+	outer    *catchParameter
+	assigned bool
 }
 
 type importScopeIndex struct {
@@ -68,8 +76,14 @@ func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *import
 	}
 	ix.declareNodeBindings(node, scope, declarationParent)
 	outsideName := methodName(node)
+	walkMethodParameterDecorators(node, func(decorator *sitter.Node) {
+		ix.collectDeclarations(decorator, declarationParent)
+	})
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
+		if isMethodParameterDecorator(child) {
+			continue
+		}
 		childScope := scope
 		if outsideName != nil && child.ID() == outsideName.ID() {
 			childScope = declarationParent
@@ -95,6 +109,7 @@ func (ix *importScopeIndex) scopeForNode(node *sitter.Node, outer *importScope) 
 		scope.varScope = scope
 	} else {
 		scope.varScope = outer.varScope
+		scope.catchParameter = outer.catchParameter
 	}
 	if kind == "statement_block" {
 		if parent := node.Parent(); parent != nil && parent.Type() == "internal_module" {
@@ -228,6 +243,41 @@ func methodName(node *sitter.Node) *sitter.Node {
 	return nil
 }
 
+func walkMethodParameterDecorators(node *sitter.Node, visit func(*sitter.Node)) {
+	if node.Type() != "method_definition" {
+		return
+	}
+	parameters := node.ChildByFieldName("parameters")
+	if parameters == nil {
+		return
+	}
+	// Parameter decorators resolve in the method's enclosing scope.
+	for i := 0; i < int(parameters.NamedChildCount()); i++ {
+		parameter := parameters.NamedChild(i)
+		for j := 0; j < int(parameter.NamedChildCount()); j++ {
+			if child := parameter.NamedChild(j); child.Type() == "decorator" {
+				visit(child)
+			}
+		}
+	}
+}
+
+func isMethodParameterDecorator(node *sitter.Node) bool {
+	if node.Type() != "decorator" {
+		return false
+	}
+	parameter := node.Parent()
+	if parameter == nil || (parameter.Type() != "required_parameter" && parameter.Type() != "optional_parameter") {
+		return false
+	}
+	parameters := parameter.Parent()
+	if parameters == nil || parameters.Type() != "formal_parameters" {
+		return false
+	}
+	method := parameters.Parent()
+	return method != nil && method.Type() == "method_definition"
+}
+
 func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer *importScope) {
 	switch node.Type() {
 	case "import_statement":
@@ -246,8 +296,10 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 		if parent := node.Parent(); parent != nil && isFunctionScope(parent.Type()) {
 			ix.declarePattern(scope, node, nil)
 		}
-	case "arrow_function", "catch_clause":
+	case "arrow_function":
 		ix.declarePattern(scope, node.ChildByFieldName("parameter"), nil)
+	case "catch_clause":
+		ix.declareCatchParameter(scope, node.ChildByFieldName("parameter"))
 	case "for_in_statement":
 		if kind := node.ChildByFieldName("kind"); kind != nil {
 			left := node.ChildByFieldName("left")
@@ -257,6 +309,17 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 				ix.declarePattern(scope, left, nil)
 			}
 		}
+	}
+}
+
+func (ix *importScopeIndex) declareCatchParameter(scope *importScope, parameter *sitter.Node) {
+	ix.declarePattern(scope, parameter, nil)
+	if parameter == nil || parameter.Type() != "identifier" {
+		return
+	}
+	name := nodeText(parameter, ix.content)
+	if _, relevant := ix.names[name]; relevant {
+		scope.catchParameter = &catchParameter{name: name, scope: scope, outer: scope.catchParameter}
 	}
 }
 
@@ -279,7 +342,7 @@ func (ix *importScopeIndex) declareVarPattern(scope *importScope, node *sitter.N
 		if _, relevant := ix.names[name]; !relevant {
 			return
 		}
-		if writes && !ix.writesCatchParameter(identifier, name) {
+		if writes && !scope.assignCatchParameter(name, imports[name]) {
 			ix.declare(varScope, name, imports[name])
 			return
 		}
@@ -291,15 +354,17 @@ func (ix *importScopeIndex) declareVarPattern(scope *importScope, node *sitter.N
 	})
 }
 
-func (ix *importScopeIndex) writesCatchParameter(identifier *sitter.Node, name string) bool {
-	for parent := identifier.Parent(); parent != nil && !createsVarScope(parent); parent = parent.Parent() {
-		if parent.Type() != "catch_clause" {
+func (s *importScope) assignCatchParameter(name string, binding *ImportBinding) bool {
+	for parameter := s.catchParameter; parameter != nil; parameter = parameter.outer {
+		if parameter.name != name {
 			continue
 		}
-		parameter := parent.ChildByFieldName("parameter")
-		if parameter != nil && parameter.Type() == "identifier" && nodeText(parameter, ix.content) == name {
-			return true
+		if parameter.assigned {
+			binding = nil
 		}
+		parameter.scope.bindings[name] = binding
+		parameter.assigned = true
+		return true
 	}
 	return false
 }
@@ -358,6 +423,9 @@ func walkImportScopes(node *sitter.Node, scopes map[uintptr]scopeBindings, activ
 	if outsideName != nil {
 		walkImportScopes(outsideName, scopes, active, visit)
 	}
+	walkMethodParameterDecorators(node, func(decorator *sitter.Node) {
+		walkImportScopes(decorator, scopes, active, visit)
+	})
 	skipName := outsideName
 	if node.Type() == "internal_module" {
 		// A dotted namespace name declares namespaces.
@@ -371,7 +439,7 @@ func walkImportScopes(node *sitter.Node, scopes map[uintptr]scopeBindings, activ
 	visit(node)
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
-		if skipName == nil || child.ID() != skipName.ID() {
+		if (skipName == nil || child.ID() != skipName.ID()) && !isMethodParameterDecorator(child) {
 			walkImportScopes(child, scopes, active, visit)
 		}
 	}

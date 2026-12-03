@@ -122,6 +122,24 @@ const generator = function* value() { yield value.unrelated; };
 			counts: map[string]int{"value": 1},
 		},
 		{
+			name: "TypeScript parameter decorators use the outer scope",
+			file: "source.ts",
+			source: `import * as api from "library"; import { tag } from "library";
+class Example {
+  constructor(@api.inject public api: unknown) {}
+  [api.label](@api.decorator api: any, @api.optional @api.second @tag other?: unknown, value = api.unrelated()) {
+    api.unrelated();
+  }
+}
+function local(api: any) {
+  class Example {
+    method(@api.unrelated api: any) {}
+  }
+}
+`,
+			counts: map[string]int{"inject": 1, "label": 1, "decorator": 1, "optional": 1, "second": 1, "tag": 1},
+		},
+		{
 			name: "TypeScript runtime namespaces and class declarations",
 			file: "source.ts",
 			source: `import { value } from "library";
@@ -296,6 +314,46 @@ other.unrelated();`,
 try { throw {}; } catch (api) { for (var api of values) { api.unrelated(); } }
 api.fetch();`,
 			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name: "require initializes the catch binding only",
+			source: `try { throw {}; } catch (api) { var api = require("library"); api.fetch(); }
+api.unrelated();`,
+			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name: "catch and outer bindings retain distinct imports",
+			source: `var api = require("library");
+try { throw {}; } catch (api) { var api = require("local-library"); api.unrelated(); }
+api.fetch();`,
+			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name: "nested catch initializes the matching outer parameter",
+			source: `try { throw {}; } catch (api) {
+  try { throw {}; } catch (other) { var api = require("library"); }
+  api.fetch();
+}
+api.unrelated();`,
+			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name: "nested catch can shadow an imported catch binding",
+			source: `try { throw {}; } catch (api) {
+  var api = require("library");
+  try { throw {}; } catch (api) { var api = fallback; api.unrelated(); }
+  api.fetch();
+}`,
+			counts: map[string]int{"fetch": 1},
+		},
+		{
+			name: "multiple catch writes are ambiguous",
+			source: `try { throw {}; } catch (api) {
+  var api = require("library");
+  var api = fallback;
+  api.unrelated();
+}`,
+			unused: 1,
 		},
 	}
 
