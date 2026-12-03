@@ -2205,7 +2205,35 @@ jobs:
                 shell_word = ""
                 shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "y"
               }
+              # Keep one pending word per frame, including the word interrupted by a child.
+              # Escape the snapshot separators before joining the words in frame order.
+              function shell_encode_word(word) {
+                gsub(/%/, "%25", word)
+                gsub(/\//, "%2F", word)
+                gsub(SUBSEP, "%1C", word)
+                return word
+              }
+              function shell_decode_word(word) {
+                gsub(/%1C/, SUBSEP, word)
+                gsub(/%2F/, "/", word)
+                gsub(/%25/, "%", word)
+                return word
+              }
+              function shell_restore_words(saved,    depth, i, words) {
+                depth = length(shell_frames)
+                for (i in shell_saved_words) delete shell_saved_words[i]
+                split(saved, words, "/")
+                for (i = 1; i < depth; i++) shell_saved_words[i] = shell_decode_word(words[i])
+                shell_word = shell_decode_word(words[depth])
+              }
+              function shell_snapshot_words(    depth, i, words) {
+                depth = length(shell_frames)
+                for (i = 1; i < depth; i++) words = words shell_encode_word(shell_saved_words[i]) "/"
+                return words shell_encode_word(shell_word)
+              }
               function shell_push(kind) {
+                shell_saved_words[length(shell_frames)] = shell_word
+                shell_word = ""
                 shell_frames = shell_frames kind
                 shell_returns = shell_returns (shell_quote == "" ? "n" : shell_quote)
                 shell_modes = shell_modes "n"
@@ -2220,7 +2248,8 @@ jobs:
                 shell_modes = substr(shell_modes, 1, length(shell_modes) - 1)
                 shell_starts = substr(shell_starts, 1, length(shell_frames))
                 shell_eligibles = substr(shell_eligibles, 1, length(shell_frames))
-                shell_word = ""
+                shell_word = shell_saved_words[length(shell_frames)]
+                delete shell_saved_words[length(shell_frames)]
               }
               function shell_open_group(top) {
                 if (top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("f"); return }
@@ -2238,7 +2267,7 @@ jobs:
                 shell_frames = state_parts[2]
                 shell_returns = state_parts[3]
                 shell_modes = state_parts[4]
-                shell_word = state_parts[5]
+                shell_restore_words(state_parts[5])
                 shell_starts = state_parts[6]
                 shell_eligibles = state_parts[7]
                 result = ""; n = length(s); i = 1; shell_expansion_close = 0; line_continues = 0
@@ -2279,7 +2308,7 @@ jobs:
                   result = result c; i++
                 }
                 if (shell_quote == "" && !line_continues) { shell_finish_word(); if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" }
-                final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_word SUBSEP shell_starts SUBSEP shell_eligibles
+                final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_snapshot_words() SUBSEP shell_starts SUBSEP shell_eligibles
                 return result
               }
               function go_colon_match(s, initial_state,    i, c, state, quote, prefix) {
