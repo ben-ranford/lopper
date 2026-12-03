@@ -452,6 +452,7 @@ def scheduled_writer(api, repository, repository_id, current, source, checker):
     cursor, manifests, receipts, unstarted = custody.retained(
         api, repository, repository_id, current, activation, source, checker,
         read_journal=read_journal, names=artifact_name, never_applied=apply_was_skipped,
+        writer_committed=writer_committed, seed_committed=seed_committed,
     )
     origins = {}
     history = replay_history(manifests, receipts, unstarted, origins=origins, checker=checker)
@@ -481,27 +482,47 @@ def compact_operations(api, repository, unresolved, origins):
     return checkpoint
 
 
-def require_live_writer_step(api, repository, source, run_id, attempt, step_name):
+def writer_job(api, repository, source, run_id, attempt):
     endpoint = f"/repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=1"
     response = api.request(endpoint)
     jobs, total = response["jobs"], response["total_count"]
     if not isinstance(jobs, list) or type(total) is not int or total != len(jobs) or not 1 <= total <= 100:
         raise controller.EventError("Protected scheduled writer job inventory is incomplete")
-    writers = [job for job in jobs if job["name"] == WRITER_JOB]
-    if len(writers) != 1:
-        raise controller.EventError("Protected scheduled writer job is missing or ambiguous")
-    writer = writers[0]
-    if (writer["status"] != "in_progress" or writer["head_sha"] != source
-            or controller.number(writer["run_id"]) != run_id or controller.number(writer["run_attempt"]) != attempt):
-        raise controller.EventError("Protected scheduled writer job does not match the active attempt")
-    steps = [step for step in writer["steps"] if step["name"] == step_name]
-    if len(steps) != 1 or steps[0]["status"] != "in_progress":
+    writer = ownership.named_job(jobs, WRITER_JOB)
+    if (writer["head_sha"] != source or controller.number(writer["run_id"]) != run_id
+            or controller.number(writer["run_attempt"]) != attempt):
+        raise controller.EventError("Protected scheduled writer job does not match its attempt")
+    return writer
+
+
+def successful_steps(writer, *names):
+    steps = (ownership.step_named(writer, name) for name in names)
+    return all((step["status"], step["conclusion"]) == ("completed", "success") for step in steps)
+
+
+def writer_committed(api, repository, item, source):
+    writer = writer_job(api, repository, source, *item)
+    return writer["status"] == "completed" and successful_steps(
+        writer, STAGE_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP, APPLY_STEP, ownership.RECEIPT_STEP,
+    )
+
+
+def seed_committed(api, repository, item, source):
+    checkout = Path(__file__).resolve().parents[1]
+    ownership.verify_seed_workflow(ownership.protected_workflow(source, checkout))
+    writer = writer_job(api, repository, source, *item)
+    apply = ownership.step_named(writer, APPLY_STEP)
+    return (writer["status"] == "completed" and successful_steps(
+                writer, ownership.SEED_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP)
+            and (apply["status"], apply["conclusion"], apply["started_at"]) == ("completed", "skipped", None))
+
+
+def require_live_writer_step(api, repository, source, run_id, attempt, step_name):
+    writer = writer_job(api, repository, source, run_id, attempt)
+    if writer["status"] != "in_progress" or ownership.step_named(writer, step_name)["status"] != "in_progress":
         raise controller.EventError("Protected scheduled writer step is not active")
-    if step_name == APPLY_STEP:
-        for name in (STAGE_STEP, ownership.MANIFEST_STEP):
-            committed = [step for step in writer["steps"] if step["name"] == name]
-            if len(committed) != 1 or (committed[0]["status"], committed[0]["conclusion"]) != ("completed", "success"):
-                raise controller.EventError("Protected status manifest was not staged and retained by this writer")
+    if step_name == APPLY_STEP and not successful_steps(writer, STAGE_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP):
+        raise controller.EventError("Protected status manifest and cursor were not staged and retained by this writer")
 
 
 def stage_seed(api, repository, repository_id, run_id, attempt, source, checker, root):

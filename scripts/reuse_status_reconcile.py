@@ -87,13 +87,13 @@ def cursor_record(observation, run_id, attempt):
     }
 
 
-def read_pr_cursor(api, repository, repository_id, locator, source_is_protected):
+def read_pr_cursor(api, repository, repository_id, locator, source_is_protected, *, writer_committed=False):
     run_id, attempt, artifact_id = map(controller.number, locator)
     run, archive = artifacts.read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_id,
                                                cursor_artifact_name(run_id, attempt))
-    if (run["event"] != "schedule" or run["status"] != "completed" or run["conclusion"] != "success"
-            or controller.number(run["head_repository"]["id"]) != repository_id):
-        raise controller.EventError("Pull request cursor requires a successful protected scheduler")
+    if (run["event"] != "schedule" or controller.number(run["head_repository"]["id"]) != repository_id
+            or (not writer_committed and (run["status"], run["conclusion"]) != ("completed", "success"))):
+        raise controller.EventError("Pull request cursor requires a committed protected writer")
     document = artifacts.load_document(archive, CURSOR_FILE, 1024)
     expected = {"version": 1, "repository": repository, "repository_id": repository_id,
                 "run_id": run_id, "attempt": attempt, "source": run["head_sha"]}
