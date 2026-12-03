@@ -267,17 +267,17 @@ func dependencyUsageWarnings(dependency string, usedExports map[string]struct{},
 // hasDirectIdentifierUsage checks if an import's local name is used directly
 // (not just through property access), which makes wildcard/default imports ambiguous
 func hasDirectIdentifierUsage(imp ImportBinding, file FileScan) bool {
-	// Check if the identifier is used directly (not through property access)
-	directCount := file.IdentifierUsage[imp.LocalName]
+	return scopedBindingUsage(imp, file).direct > 0
+}
 
-	// If there's namespace property usage, check if there's also direct usage beyond that
-	if props, hasProps := file.NamespaceUsage[imp.LocalName]; hasProps && len(props) > 0 {
-		// If we only have property access and no direct identifier usage, it's not ambiguous
-		return directCount > 0
+func scopedBindingUsage(imp ImportBinding, file FileScan) importBindingUsage {
+	if file.importUsageByLocation != nil {
+		return file.importUsageByLocation[imp.Location]
 	}
-
-	// No property usage, so any direct usage is ambiguous
-	return directCount > 0
+	return importBindingUsage{
+		direct:    file.IdentifierUsage[imp.LocalName],
+		namespace: file.NamespaceUsage[imp.LocalName],
+	}
 }
 
 func buildTopSymbols(counts map[string]int) []report.SymbolUsage {
@@ -336,19 +336,19 @@ func applyNamedImportUsage(imp ImportBinding, file FileScan, usedExports map[str
 }
 
 func namedImportUsageCount(imp ImportBinding, file FileScan) int {
-	return file.IdentifierUsage[imp.LocalName] + file.namedImportUsageByLocation[imp.Location]
+	usage := scopedBindingUsage(imp, file)
+	return usage.direct + usage.namedObject
 }
 
 func applyNamespaceOrDefaultImportUsage(imp ImportBinding, file FileScan, usedExports map[string]struct{}, counts map[string]int) bool {
+	usage := scopedBindingUsage(imp, file)
 	used := false
-	if props, ok := file.NamespaceUsage[imp.LocalName]; ok {
-		for prop, count := range props {
-			used = true
-			usedExports[prop] = struct{}{}
-			counts[prop] += count
-		}
+	for prop, count := range usage.namespace {
+		used = true
+		usedExports[prop] = struct{}{}
+		counts[prop] += count
 	}
-	if count := file.IdentifierUsage[imp.LocalName]; count > 0 && hasDirectIdentifierUsage(imp, file) {
+	if count := usage.direct; count > 0 {
 		used = true
 		if imp.Kind == ImportDefault {
 			usedExports["default"] = struct{}{}

@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const analysisCacheSchemaVersion = "v9"
+const analysisCacheSchemaVersion = "v10"
 
 type cacheEntryDescriptor struct {
 	AdapterID   string

@@ -50,6 +50,13 @@ func parseImportStatement(node *sitter.Node, content []byte, relPath string) []I
 		bindings = []ImportBinding{makeImportBinding(module, sideEffectImportName, "", ImportSideEffect, relPath, node)}
 	}
 
+	return attachDeclaration(bindings, node)
+}
+
+func attachDeclaration(bindings []ImportBinding, node *sitter.Node) []ImportBinding {
+	for i := range bindings {
+		bindings[i].declarationID = node.ID()
+	}
 	return bindings
 }
 
@@ -194,10 +201,10 @@ func parseRequireBinding(call *sitter.Node, content []byte, module, relPath stri
 	switch nameNode.Type() {
 	case "identifier":
 		local := nodeText(nameNode, content)
-		return []ImportBinding{makeImportBinding(module, "*", local, ImportNamespace, relPath, nameNode)}
+		bindings := []ImportBinding{makeImportBinding(module, "*", local, ImportNamespace, relPath, nameNode)}
+		return attachDeclaration(bindings, declarator)
 	case "object_pattern":
-		bindings := parseObjectPattern(nameNode, content, module, relPath)
-		return bindings
+		return attachDeclaration(parseObjectPattern(nameNode, content, module, relPath), declarator)
 	default:
 		return nil
 	}
