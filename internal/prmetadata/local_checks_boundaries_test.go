@@ -35,6 +35,22 @@ func TestImageLabelWithNestedLink(t *testing.T) {
 	}
 }
 
+func TestSpecialHTMLInImageDescription(t *testing.T) {
+	for _, node := range []string{"<?catalog ] ?>", "<![CDATA[item ] text]]>", "<!NOTE item ]>", "<?catalog\n] ?>", "<!NOTE\nitem ]>"} {
+		label := "Diagram " + node + " overview"
+		if got := imageLabelEnd(label+"](diagram.png)", nil); got != len(label)+1 {
+			t.Errorf("image containing %q closed at %d, want %d", node, got, len(label)+1)
+		}
+	}
+	if got := imageLabelMarkupLength("<![CDATA[item ]]]>"); got != 1 {
+		t.Errorf("incomplete CDATA consumed %d bytes, want 1", got)
+	}
+	const incomplete = "Diagram <?catalog ]"
+	if got := imageLabelEnd(incomplete+" overview](diagram.png)", nil); got != len(incomplete) {
+		t.Errorf("unfinished instruction closed at %d, want %d", got, len(incomplete))
+	}
+}
+
 func TestNestedLinkDeactivatesOuterLinkInImage(t *testing.T) {
 	const label = "chart [outer [inner](/p)](/example/]"
 	if got := imageLabelEnd(label+") text](image.png)", nil); got != len(label) {

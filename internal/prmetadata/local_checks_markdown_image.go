@@ -112,6 +112,9 @@ func imageLabelMarkupLength(source string) int {
 			return len("<!--") + end
 		}
 	}
+	if node := markdownInlineSpecialHTML.FindString(source); node != "" {
+		return len(node)
+	}
 	if link := markdownAutolink.FindString(source); link != "" {
 		return len(link)
 	}
