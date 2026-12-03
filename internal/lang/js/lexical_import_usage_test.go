@@ -189,3 +189,39 @@ function local() {
 		t.Errorf("local scope usage = %#v, want exactly one fetch reference", inner)
 	}
 }
+
+func TestJSImportUsagePreservesBareVarRedeclarations(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		counts map[string]int
+		unused int
+	}{
+		{"after initializer", `var api = require("library"); var api; api.fetch();`, map[string]int{"fetch": 1}, 0},
+		{"before initializer", `var api; var api = require("library"); api.fetch();`, map[string]int{"fetch": 1}, 0},
+		{"conditional function var", `function run() {
+  var api = require("library");
+  if (ready) { var api; }
+  api.fetch();
+}`, map[string]int{"fetch": 1}, 0},
+		{"mixed declarations", `var api = require("library"), visible = true;
+for (var api, cycle = 0; cycle < 1; cycle++) { api.fetch(); }`, map[string]int{"fetch": 1}, 0},
+		{"destructured require", `var {fetch: read} = require("library"); var read; read();`, map[string]int{"fetch": 1}, 0},
+		{"destructured declaration without use", `var {fetch: read} = require("library"); var read;`, nil, 1},
+		{"conditional initialization", `var api = require("library"); if (ready) { var api = fallback; } api.fetch();`, nil, 1},
+		{"two initializers", `var api = require("library"); var api; var api = require("library"); api.fetch();`, nil, 1},
+		{"loop assignment", `var api = require("library"); for (var api of values) { api.fetch(); }`, nil, 1},
+		{"separate function", `var api = require("library");
+function shadow() { api.unrelated(); if (ready) { var api; } }
+api.fetch();`, map[string]int{"fetch": 1}, 0},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
+			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
+				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
+			}
+		})
+	}
+}

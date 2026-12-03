@@ -140,10 +140,7 @@ func isIdentifierUsage(node *sitter.Node) bool {
 		return false
 	case "shorthand_property_identifier_pattern", "property_identifier":
 		return false
-	case "pair_pattern":
-		key := parent.ChildByFieldName("key")
-		return key == nil || key.ID() != node.ID()
-	case "object_pattern", "array_pattern":
+	case "pair_pattern", "object_pattern", "array_pattern":
 		return false
 	case "member_expression", "subscript_expression":
 		// The object side (e.g. `util` in `util.map`) is tracked via namespace

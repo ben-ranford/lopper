@@ -8,6 +8,7 @@ type scopeBindings map[string]*ImportBinding
 type importScope struct {
 	bindings scopeBindings
 	varScope *importScope
+	bareVars map[string]struct{}
 }
 
 type importScopeIndex struct {
@@ -75,8 +76,15 @@ func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *import
 		}
 		ix.collectDeclarations(child, childScope)
 	}
-	if scope != outer && len(scope.bindings) > 0 {
-		ix.scopes[node.ID()] = scope.bindings
+	if scope != outer {
+		for name := range scope.bareVars {
+			if _, declared := scope.bindings[name]; !declared {
+				ix.declare(scope, name, nil)
+			}
+		}
+		if len(scope.bindings) > 0 {
+			ix.scopes[node.ID()] = scope.bindings
+		}
 	}
 }
 
@@ -126,10 +134,7 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 			ix.declare(scope, name, binding)
 		}
 	case "variable_declarator":
-		if parent := node.Parent(); parent != nil && parent.Type() == "variable_declaration" {
-			scope = scope.varScope
-		}
-		ix.declarePattern(scope, node.ChildByFieldName("name"), ix.declarations[node.ID()])
+		ix.declareVariable(node, scope)
 	case "function_declaration", "generator_function_declaration", "internal_module":
 		ix.declarePattern(outer, node.ChildByFieldName("name"), nil)
 	case "function_expression", "generator_function", "class", "class_declaration", "abstract_class_declaration", "enum_declaration":
@@ -148,6 +153,26 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 			ix.declarePattern(scope, node.ChildByFieldName("left"), nil)
 		}
 	}
+}
+
+func (ix *importScopeIndex) declareVariable(node *sitter.Node, scope *importScope) {
+	name := node.ChildByFieldName("name")
+	parent := node.Parent()
+	if parent != nil && parent.Type() == "variable_declaration" {
+		scope = scope.varScope
+		if name != nil && name.Type() == "identifier" && node.ChildByFieldName("value") == nil {
+			// A bare var shadows outer scopes but never writes to a binding in its own scope.
+			local := nodeText(name, ix.content)
+			if _, relevant := ix.names[local]; relevant {
+				if scope.bareVars == nil {
+					scope.bareVars = make(map[string]struct{})
+				}
+				scope.bareVars[local] = struct{}{}
+			}
+			return
+		}
+	}
+	ix.declarePattern(scope, name, ix.declarations[node.ID()])
 }
 
 func (ix *importScopeIndex) declarePattern(scope *importScope, node *sitter.Node, imports scopeBindings) {
