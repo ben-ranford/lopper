@@ -132,7 +132,7 @@ func consumeSwiftCodeContent(content []byte, index int, builder *strings.Builder
 		state.lastCodeEnd = index + 1
 	}
 	if content[index] == '/' {
-		if end := swiftBareRegexEnd(content, index, contextEnd); end > index {
+		if end := swiftBareRegexEnd(content, index, builder.String()[:contextEnd]); end > index {
 			blankSwiftLiteral(content[index:end], builder)
 			return end
 		}
@@ -163,13 +163,17 @@ func consumeSwiftCodeContent(content []byte, index int, builder *strings.Builder
 }
 
 // A bare slash may open a regex in expression position, not after an operand.
-func swiftBareRegexPosition(content []byte, pos int) bool {
+func swiftBareRegexPosition(content []byte, maskedPrefix string) bool {
+	pos := len(maskedPrefix)
 	if pos == 0 {
 		return true
 	}
 	switch content[pos-1] {
-	case '\n', '\r', '=', '(', '[', '{', ',', ':', ';', '?', '!', '&', '|':
+	case '\n', '\r', '=', '(', '[', '{', ',', ':', ';', '?', '&', '|':
 		return true
+	case '!':
+		// A prefix bang and the forced try keyword can introduce a regex.
+		return pos == 1 || strings.ContainsRune(" \t\r\n\v\f([{,;:", rune(maskedPrefix[pos-2])) || followsSwiftTryKeyword(maskedPrefix[:pos-1])
 	}
 	end := pos
 	for pos > 0 && swiftRegexContextWordByte(content[pos-1]) {
@@ -183,6 +187,15 @@ func swiftBareRegexPosition(content []byte, pos int) bool {
 	}
 }
 
+func followsSwiftTryKeyword(prefix string) bool {
+	before, found := strings.CutSuffix(prefix, "try")
+	if !found || (len(before) > 0 && swiftRegexContextWordByte(before[len(before)-1])) {
+		return false
+	}
+	// After a dot, try names a member. Comments in the prefix are already masked.
+	return !strings.HasSuffix(strings.TrimRight(before, " \t\r\n\v\f"), ".")
+}
+
 func swiftRegexContextWordByte(ch byte) bool {
 	return ch >= 0x80 || ch == '_' || ('0' <= ch && ch <= '9') ||
 		('A' <= ch && ch <= 'Z') || ('a' <= ch && ch <= 'z')
@@ -192,9 +205,9 @@ func swiftHorizontalSpace(ch byte) bool {
 	return ch == ' ' || ch == '\t'
 }
 
-func swiftBareRegexEnd(content []byte, start, contextEnd int) int {
+func swiftBareRegexEnd(content []byte, start int, maskedPrefix string) int {
 	first := start + 1
-	if first >= len(content) || swiftHorizontalSpace(content[first]) || !swiftBareRegexPosition(content, contextEnd) {
+	if first >= len(content) || swiftHorizontalSpace(content[first]) || !swiftBareRegexPosition(content, maskedPrefix) {
 		return start
 	}
 
