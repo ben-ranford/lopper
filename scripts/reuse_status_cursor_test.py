@@ -62,10 +62,13 @@ class CursorAPI(RunAPI):
                 return {"total_count": len(items), "artifacts": deepcopy(items)}
         return super().request(path, data)
 
-    def artifact_archive(self, repository, artifact_id):
+    def artifact_archive(self, repository, artifact_id, *, size_limit=65536):
         if repository != REPO:
             raise AssertionError("Cursor selector read outside its repository")
-        return self.archives[artifact_id]
+        archive = self.archives[artifact_id]
+        if len(archive) > size_limit:
+            raise AssertionError("Fixture archive exceeds its configured download bound")
+        return archive
 
 
 def choose(api, current=(30, 1), **options):

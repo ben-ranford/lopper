@@ -299,7 +299,7 @@ def inspect_selected(api, repository, repository_id, pulls, statuses, selected, 
     return inspected
 
 
-def observe(api, repository, repository_id, source, *, cursor=0, limit=BATCH_SIZE):
+def observe(api, repository, repository_id, source, *, cursor=0, limit=BATCH_SIZE, excluded_heads=frozenset()):
     """Return advice for proof jobs and a serialized writer to revalidate."""
     document = controller.live_repository(api, repository, repository_id)
     default, reviewer = document["default_branch"], document["owner"]["login"]
@@ -307,7 +307,8 @@ def observe(api, repository, repository_id, source, *, cursor=0, limit=BATCH_SIZ
     if controller.branch_sha(api, repository, default) != source:
         raise controller.EventError("Protected policy changed before open pull discovery")
     pulls = open_pulls(api, repository, repository_id)
-    selected = rotated_pulls(pulls, cursor, limit)
+    eligible = {number: pull for number, pull in pulls.items() if pull["head"]["sha"] not in excluded_heads}
+    selected = rotated_pulls(eligible, cursor, limit)
     statuses = status_inventory(api, repository, pulls)
     ineligible = ineligible_pulls(pulls, repository_id, default, source)
     stale = stale_successes(repository, repository_id, pulls, statuses, ineligible, source)
