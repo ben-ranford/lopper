@@ -54,16 +54,44 @@ def bind(api, ticket, environment, snapshot_path):
     return result, values
 
 
-with tempfile.TemporaryDirectory(prefix="lopper-reuse-recovery-") as directory:
-    api, ticket, env, target = prepared_invalidation(Path(directory))
-    outcome, outputs = bind(api, ticket, env, target)
-    assert outcome == 0 and outputs["readiness"] == "ready", outputs
-    assert json.loads(target.read_text()) == SNAPSHOT
-    assert [data["state"] for _, data in api.posts] == ["pending"], api.posts
-    with patch.dict(os.environ, env):
-        controller.publish(api, SNAPSHOT, result_document(), "success", [OWNER],
-                           suppression_document(), "success", recovery=ticket)
-    assert [data["state"] for _, data in api.posts] == ["pending", "success"], api.posts
+def publish_from_workflow(api, ticket, environment, target, workflow_sha):
+    runner_context = {
+        "${{ github.token }}": "unused-test-token",
+        "${{ github.workflow_sha }}": workflow_sha,
+        "${{ inputs.recovery }}": json.dumps(ticket),
+        "${{ needs.analyze.result }}": "success",
+        "${{ needs.suppression.result }}": "success",
+    }
+    step_env = json.loads(sys.argv[2])
+    environment = {
+        key: value for key, value in environment.items()
+        if key.startswith("GITHUB_") or key == "RUNNER_TEMP"
+    }
+    environment.update({key: runner_context[value] for key, value in step_env.items()})
+    result = target.with_name("reuse-result.json")
+    suppression = target.with_name("reuse-suppression.json")
+    deferred = target.with_name("reuse-deferred.json")
+    result.write_text(json.dumps(result_document()))
+    suppression.write_text(json.dumps(suppression_document()))
+    deferred.write_text("{}")
+    with patch.dict(os.environ, environment, clear=True), patch.object(controller, "GitHub", return_value=api):
+        return controller.main([
+            "publish", "--snapshot", str(target), "--result", str(result),
+            "--analysis-result", os.environ["REUSE_ANALYSIS_RESULT"], "--reviewer", OWNER,
+            "--suppression", str(suppression), "--suppression-result", os.environ["REUSE_SUPPRESSION_RESULT"],
+            "--deferred", str(deferred),
+        ])
+
+
+for workflow_sha, states in ((BASE, ["pending", "success"]), ("d" * 40, ["pending"])):
+    with tempfile.TemporaryDirectory(prefix="lopper-reuse-recovery-") as directory:
+        api, ticket, env, target = prepared_invalidation(Path(directory))
+        outcome, outputs = bind(api, ticket, env, target)
+        assert outcome == 0 and outputs["readiness"] == "ready", outputs
+        assert json.loads(target.read_text()) == SNAPSHOT
+        assert [data["state"] for _, data in api.posts] == ["pending"], api.posts
+        assert publish_from_workflow(api, ticket, env, target, workflow_sha) == 0
+        assert [data["state"] for _, data in api.posts] == states, api.posts
 
 for changed in ("current head", "protected base", "required CI evidence", "failed CI", "pending proof"):
     with tempfile.TemporaryDirectory(prefix="lopper-reuse-negative-") as directory:

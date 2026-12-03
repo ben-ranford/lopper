@@ -549,7 +549,7 @@ def ci_pull_number(api, event, repository, identifier):
 
 def recovery_marker():
     run = os.environ.get("GITHUB_RUN_ID", "")
-    if re.fullmatch(r"[1-9][0-9]{0,15}", run):
+    if re.fullmatch(r"[1-9]\d{0,15}", run, flags=re.ASCII):
         return f"CI wakeup unresolved; exact recovery pending from run {run}"
     return ""
 
@@ -560,8 +560,12 @@ def add_recovery_request(requests, pull, pulls, identifier, default_branch, prot
     target = live_target(pulls, identifier, pull, default_branch, protected)
     if record != (target, protected) or pull["base"]["sha"] != target:
         return
-    requests.append(dict(pull_number=number(pull["number"]), head=policy.immutable_sha(pull["head"]["sha"]),
-                         base=policy.immutable_sha(target), policy_source=protected))
+    requests.append({
+        "pull_number": number(pull["number"]),
+        "head": policy.immutable_sha(pull["head"]["sha"]),
+        "base": policy.immutable_sha(target),
+        "policy_source": protected,
+    })
 
 
 def recover_snapshot(api, repository, identifier, request):
@@ -1100,26 +1104,30 @@ def suppression_evidence(api, snapshot, receipt):
     return artifact
 
 
+def validate_publication_inputs(snapshot, result, analysis_result, suppression, suppression_result, deferred):
+    if analysis_result != "success":
+        raise EventError("Read-only analysis job did not succeed")
+    validate_result(result, snapshot)
+    if result["detector_exit"] != 0:
+        raise EventError("Protected reuse detectors did not pass")
+    if suppression_result != "success":
+        raise EventError("Read-only suppression provenance job did not succeed")
+    if deferred:
+        validate_deferred(deferred, snapshot)
+        if suppression not in (None, {}):
+            raise EventError("Suppression deferral cannot also supply an approval receipt")
+    else:
+        if deferred not in (None, {}):
+            raise EventError("Malformed suppression deferral")
+        validate_suppression(suppression, snapshot)
+
+
 def publish(api, snapshot, result, analysis_result, reviewers, suppression=None, suppression_result="failure",
             deferred=None, *, recovery=None):
     validate_snapshot(snapshot)
     try:
         require_recovery_ownership(api, snapshot, recovery)
-        if analysis_result != "success":
-            raise EventError("Read-only analysis job did not succeed")
-        validate_result(result, snapshot)
-        if result["detector_exit"] != 0:
-            raise EventError("Protected reuse detectors did not pass")
-        if suppression_result != "success":
-            raise EventError("Read-only suppression provenance job did not succeed")
-        if deferred:
-            validate_deferred(deferred, snapshot)
-            if suppression not in (None, {}):
-                raise EventError("Suppression deferral cannot also supply an approval receipt")
-        else:
-            if deferred not in (None, {}):
-                raise EventError("Malformed suppression deferral")
-            validate_suppression(suppression, snapshot)
+        validate_publication_inputs(snapshot, result, analysis_result, suppression, suppression_result, deferred)
         first = review_evidence(api, snapshot, result, reviewers)
         second = review_evidence(api, snapshot, result, reviewers)
         if first != second:
@@ -1214,6 +1222,26 @@ def publication_deferred(path, outcome):
     return {"invalid": True} if document is None else document
 
 
+def handle_controller_event(api, args):
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    event_arguments = (api, event, os.environ["GITHUB_EVENT_NAME"],
+                       os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_REPOSITORY_ID"]))
+    if args.command == "invalidate-base":
+        print(f"Invalidated {invalidate_base(*event_arguments)} open PR statuses")
+        return
+    if args.command == "invalidate-stack":
+        print(f"Invalidated {invalidate_stack_event(*event_arguments)} dependent PR statuses")
+        return
+    try:
+        snapshot = prepare(*event_arguments, args.signal_workflow, args.refresh_actor)
+    except RecoveryRequired as recovery:
+        emit_recovery(recovery.requests)
+        print(f"{recovery}; scheduled {len(recovery.requests)} exact pair checks")
+        return
+    emit(args.snapshot, "snapshot", snapshot)
+    emit_readiness(prepare_readiness(api, snapshot))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1239,41 +1267,27 @@ def main(argv=None):
     try:
         api = GitHub(os.environ.get("GH_TOKEN"))
         if args.command in ("prepare", "invalidate-base", "invalidate-stack"):
-            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-            event_arguments = (api, event, os.environ["GITHUB_EVENT_NAME"],
-                               os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_REPOSITORY_ID"]))
-            if args.command == "invalidate-base":
-                print(f"Invalidated {invalidate_base(*event_arguments)} open PR statuses")
-            elif args.command == "invalidate-stack":
-                print(f"Invalidated {invalidate_stack_event(*event_arguments)} dependent PR statuses")
-            else:
-                try:
-                    snapshot = prepare(*event_arguments, args.signal_workflow, args.refresh_actor)
-                except RecoveryRequired as recovery:
-                    emit_recovery(recovery.requests)
-                    print(f"{recovery}; scheduled {len(recovery.requests)} exact pair checks")
-                    return 0
-                emit(args.snapshot, "snapshot", snapshot)
-                emit_readiness(prepare_readiness(api, snapshot))
-        elif args.command == "bind":
+            handle_controller_event(api, args)
+            return 0
+        if args.command == "bind":
             snapshot, readiness = bind_proof_inputs(api)
             emit(args.snapshot, "snapshot", snapshot)
             emit_readiness(readiness)
-        else:
-            snapshot = validate_snapshot(json.loads(evidence_path(args.snapshot, "snapshot").read_text()))
-            if args.command == "analyze":
-                result = analyze(api, snapshot, Path(__file__).resolve().parents[1])
-                emit(args.result, "result", result)
-                return 0 if result["detector_exit"] == 0 else 1
-            result = publication_document(args.result, "result", args.analysis_result)
-            suppression = publication_document(args.suppression, "suppression", args.suppression_result)
-            deferred = publication_deferred(args.deferred, args.suppression_result)
-            incoming = os.environ.get("REUSE_RECOVERY", "")
-            recovery = json.loads(incoming, object_pairs_hook=policy.unique_object) if incoming else None
-            if incoming and not isinstance(recovery, dict):
-                raise EventError("Invalid recovery request at publication")
-            publish(api, snapshot, result, args.analysis_result, args.reviewer,
-                    suppression, args.suppression_result, deferred, recovery=recovery)
+            return 0
+        snapshot = validate_snapshot(json.loads(evidence_path(args.snapshot, "snapshot").read_text()))
+        if args.command == "analyze":
+            result = analyze(api, snapshot, Path(__file__).resolve().parents[1])
+            emit(args.result, "result", result)
+            return 0 if result["detector_exit"] == 0 else 1
+        result = publication_document(args.result, "result", args.analysis_result)
+        suppression = publication_document(args.suppression, "suppression", args.suppression_result)
+        deferred = publication_deferred(args.deferred, args.suppression_result)
+        incoming = os.environ.get("REUSE_RECOVERY", "")
+        recovery = json.loads(incoming, object_pairs_hook=policy.unique_object) if incoming else None
+        if incoming and not isinstance(recovery, dict):
+            raise EventError("Invalid recovery request at publication")
+        publish(api, snapshot, result, args.analysis_result, args.reviewer,
+                suppression, args.suppression_result, deferred, recovery=recovery)
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         print("Protected reuse controller failed: " + str(error), file=sys.stderr)

@@ -245,6 +245,7 @@ jobs:
       - name: Revalidate review and publish exact-head result
         env:
           GH_TOKEN: ${{ github.token }}
+          REUSE_SOURCE_SHA: ${{ github.workflow_sha }}
           REUSE_RECOVERY: ${{ inputs.recovery }}
           REUSE_ANALYSIS_RESULT: ${{ needs.analyze.result }}
           REUSE_SUPPRESSION_RESULT: ${{ needs.suppression.result }}
