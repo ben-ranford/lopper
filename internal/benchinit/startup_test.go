@@ -1,0 +1,191 @@
+package benchinit
+
+import (
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"strings"
+	"testing"
+)
+
+const ownerSource = `package owner
+type store struct { Apply func(int) int }
+var Config = store{Apply: mapper}
+var Later = func() int { return Config.Apply(3) }
+func mapper(value int) int { return value + 2 }
+`
+
+func ownerComparison(t *testing.T, before, after *Package) Comparison {
+	t.Helper()
+	comparison, err := CompareForms([]*Package{before}, []*Package{after},
+		[]Pair{pair("fixture/owner", "Config", "fixture/owner", "Config")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return comparison
+}
+
+func startupGraph(owner, dependent *Package) StartupGraph {
+	packages := []StartupPackage{{Path: "fixture/owner", Checked: owner}}
+	root := "fixture/owner"
+	if dependent != nil {
+		root = "fixture/runner"
+		packages = append(packages, StartupPackage{Path: root, Imports: []string{"fixture/owner"}, Checked: dependent})
+	}
+	return StartupGraph{Root: root, Packages: packages}
+}
+
+func runnerSource(t *testing.T, source, runner string) *Package {
+	t.Helper()
+	positions := token.NewFileSet()
+	node, err := parser.ParseFile(positions, "source.go", source, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := types.Config{Importer: importer.Default()}
+	owner, err := cfg.Check("fixture/owner", positions, []*ast.File{node}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return checked(t, "fixture/runner", runner, fixtureImporter{owner})
+}
+
+func TestProveFunctionStorageDoesNotRequireRuntimeBodyEquality(t *testing.T) {
+	newSource := strings.Replace(ownerSource, "value + 2", "value - 3", 1)
+	old := checked(t, "fixture/owner", ownerSource, importer.Default())
+	new := checked(t, "fixture/owner", newSource, importer.Default())
+	comparison := ownerComparison(t, old, new)
+	const runner = `package runner
+import "fixture/owner"
+var registry = []func() int{owner.Later}
+var label string
+func init() {label = "benchmarks"}
+`
+	result, err := ProveFunctionStorage(comparison,
+		startupGraph(old, runnerSource(t, ownerSource, runner)),
+		startupGraph(new, runnerSource(t, newSource, runner)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, proof := range []StartupProof{result.Before, result.After} {
+		if proof.Initializers != 3 || proof.InitFunctions != 1 ||
+			len(proof.Packages) != 2 || len(proof.Functions) != 1 || len(proof.Functions[0].StoredAt) != 1 {
+			t.Fatalf("unexpected startup proof %#v", proof)
+		}
+	}
+	if result.Before.Functions[0].Declaration.SpanSHA256 == result.After.Functions[0].Declaration.SpanSHA256 {
+		t.Fatal("runtime body change was not captured by declaration evidence")
+	}
+}
+
+func TestProveFunctionStorageRejectsPossibleStartupInvocation(t *testing.T) {
+	tests := []struct {
+		name   string
+		local  string
+		runner string
+		err    string
+	}{
+		{
+			name:  "direct call",
+			local: "var invoked = mapper(3)",
+			err:   "may invoke a callback",
+		},
+		{
+			name:  "call through struct",
+			local: "var invoked = Config.Apply(3)",
+			err:   "may invoke a callback",
+		},
+		{
+			name:  "call in explicit init",
+			local: "func init() { _ = Config.Apply(3) }",
+			err:   "nonconstant package assignment",
+		},
+		{
+			name:   "call through importing package",
+			runner: `package runner; import "fixture/owner"; var invoked = owner.Later()`,
+			err:    "may invoke a callback",
+		},
+		{
+			name:  "callback used by immediately invoked literal",
+			local: "var invoked = func() int { return Config.Apply(3) }()",
+			err:   "may invoke a callback",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			withStartup := ownerSource + "\n" + tc.local
+			old := checked(t, "fixture/owner", ownerSource, importer.Default())
+			new := checked(t, "fixture/owner", withStartup, importer.Default())
+			comparison := ownerComparison(t, old, new)
+			var runner *Package
+			if tc.runner != "" {
+				runner = runnerSource(t, withStartup, tc.runner)
+			}
+			_, err := ProveFunctionStorage(comparison, startupGraph(old, nil), startupGraph(new, runner))
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("expected %q rejection, got %v", tc.err, err)
+			}
+		})
+	}
+}
+
+func TestProveFunctionStorageRejectsUnverifiedGraphOrSource(t *testing.T) {
+	owner := checked(t, "fixture/owner", ownerSource, importer.Default())
+	comparison := ownerComparison(t, owner, owner)
+	withRunner := startupGraph(owner, runnerSource(t, ownerSource,
+		`package runner; import "fixture/owner"; var registry = []func() int{owner.Later}`))
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*StartupGraph)
+	}{
+		{"owner not reachable", "outside the linked closure", func(graph *StartupGraph) {
+			graph.Packages[1].Imports = nil
+		}},
+		{"opaque dependent", "has no checked startup source", func(graph *StartupGraph) {
+			graph.Packages[1].Checked = nil
+		}},
+		{"missing transitive import", "missing startup import", func(graph *StartupGraph) {
+			graph.Packages[1].Imports = []string{"fixture/owner", "fixture/absent"}
+		}},
+		{"wrong typed owner", "unrelated checked source", func(graph *StartupGraph) {
+			graph.Packages[1].Checked = owner
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := StartupGraph{Root: withRunner.Root, Packages: append([]StartupPackage(nil), withRunner.Packages...)}
+			tc.mutate(&bad)
+			if _, err := ProveFunctionStorage(comparison, withRunner, bad); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q rejection, got %v", tc.want, err)
+			}
+		})
+	}
+	comparison.FunctionBodies[0].After.SpanSHA256 = strings.Repeat("0", 64)
+	if _, err := ProveFunctionStorage(comparison, withRunner, withRunner); err == nil || !strings.Contains(err.Error(), "function source differs") {
+		t.Fatalf("mismatched callback evidence should fail, got %v", err)
+	}
+}
+
+func TestProveFunctionStorageChecksSourceImportEdges(t *testing.T) {
+	owner := checked(t, "fixture/owner", ownerSource, importer.Default())
+	comparison := ownerComparison(t, owner, owner)
+	runner := runnerSource(t, ownerSource, `package runner
+import ("fixture/owner"; "strings")
+var registry = []func() int{owner.Later}
+var replace = strings.NewReplacer("a", "b")
+`)
+	// The root actually imports strings. An unsupported or incomplete compiler
+	// graph cannot justify its startup behavior.
+	withoutStrings := startupGraph(owner, runner)
+	if _, err := ProveFunctionStorage(comparison, withoutStrings, withoutStrings); err == nil ||
+		!strings.Contains(err.Error(), "checked startup import strings is absent") {
+		t.Fatalf("expected omitted compiler import rejection, got %v", err)
+	}
+	withStrings := withoutStrings
+	withStrings.Packages[1].Imports = append(withStrings.Packages[1].Imports, "strings")
+	withStrings.Packages = append(withStrings.Packages, StartupPackage{Path: "strings"})
+	if _, err := ProveFunctionStorage(comparison, withStrings, withStrings); err != nil {
+		t.Fatalf("constructor-only import is not callback-reachable: %v", err)
+	}
+}

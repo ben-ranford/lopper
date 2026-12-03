@@ -44,12 +44,14 @@ type initializer struct {
 }
 
 type Package struct {
-	path         string
-	positions    *token.FileSet
-	info         types.Info
-	sources      map[string]Source
-	initializers map[string]initializer
-	functions    map[string]*ast.FuncDecl
+	path          string
+	positions     *token.FileSet
+	info          types.Info
+	sources       map[string]Source
+	initializers  map[string]initializer
+	functions     map[string]*ast.FuncDecl
+	initFunctions []*ast.FuncDecl
+	imports       []string
 }
 
 // CheckPackage parses hash-verified bytes and type-checks the selected files in
@@ -74,8 +76,12 @@ func CheckPackage(packagePath string, sources []Source, config types.Config) (*P
 		}
 		files = append(files, file)
 	}
-	if _, err := config.Check(packagePath, pkg.positions, files, &pkg.info); err != nil {
+	checked, err := config.Check(packagePath, pkg.positions, files, &pkg.info)
+	if err != nil {
 		return nil, fmt.Errorf("type-check %s: %w", packagePath, err)
+	}
+	for _, dependency := range checked.Imports() {
+		pkg.imports = append(pkg.imports, dependency.Path())
 	}
 	for ordinal, init := range pkg.info.InitOrder {
 		if len(init.Lhs) == 1 && init.Lhs[0].Name() != "_" {
@@ -85,7 +91,12 @@ func CheckPackage(packagePath string, sources []Source, config types.Config) (*P
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if ok && fn.Recv == nil && fn.Name.Name != "init" && fn.Body != nil {
+			if !ok || fn.Recv != nil || fn.Body == nil {
+				continue
+			}
+			if fn.Name.Name == "init" {
+				pkg.initFunctions = append(pkg.initFunctions, fn)
+			} else {
 				pkg.functions[fn.Name.Name] = fn
 			}
 		}
