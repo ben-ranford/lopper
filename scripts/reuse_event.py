@@ -56,6 +56,7 @@ DEFERRED_KEYS = frozenset(("version", "snapshot", "reason", "runId", "runAttempt
 CI_WORKFLOW = ".github/workflows/ci.yml"
 CI_REUSABLE_WORKFLOW = ".github/workflows/ci-tests.yml"
 CI_WORKFLOW_PATHS = (CI_WORKFLOW, CI_REUSABLE_WORKFLOW)
+REUSE_RUNS_ENDPOINT = ("actions", "workflows", "reuse-check.yml", "runs")
 CI_NONTERMINAL = frozenset(("queued", "in_progress", "waiting", "pending", "requested"))
 CI_BLOCKED = ("failure", "cancelled", "timed_out", "neutral", "skipped", "action_required", "stale", "startup_failure")
 CONTEXT = "reuse-check"
@@ -117,6 +118,14 @@ def api_segments(segments):
     return [urllib.parse.quote(segment, safe="") for segment in decoded]
 
 
+def validate_created_filter(values, endpoint):
+    if tuple(endpoint) != REUSE_RUNS_ENDPOINT or len(values) != 1:
+        raise EventError("Created filter requires the fixed reuse workflow runs endpoint")
+    bounds = values[0].split("..")
+    if len(bounds) != 2 or producer_time(bounds[0]) > producer_time(bounds[1]):
+        raise EventError("Invalid reuse workflow run window")
+
+
 def api_query(raw, endpoint):
     if not raw:
         return ""
@@ -130,7 +139,8 @@ def api_query(raw, endpoint):
             raise EventError("Immutable ref requires a fixed CI workflow contents endpoint")
         policy.immutable_sha(query["ref"][0])
         return urllib.parse.urlencode(query, doseq=True)
-    if (set(query) not in ({"per_page", "page"}, {"per_page", "page", "head_sha", "event"})
+    if (set(query) not in ({"per_page", "page"}, {"per_page", "page", "head_sha", "event"},
+                           {"per_page", "page", "created"}, {"per_page", "page", "created", "event"})
             or query["per_page"] != ["100"]
             or len(query["page"]) != 1
             or not re.fullmatch(r"[1-9]\d{0,2}", query["page"][0], flags=re.ASCII)):
@@ -139,6 +149,10 @@ def api_query(raw, endpoint):
         if len(query["head_sha"]) != 1 or query["event"] != ["pull_request"]:
             raise EventError("Unsupported CI run query")
         policy.immutable_sha(query["head_sha"][0])
+    if "created" in query:
+        validate_created_filter(query["created"], endpoint)
+        if "event" in query and query["event"] != ["schedule"]:
+            raise EventError("Protected reuse run filter only accepts scheduled producers")
     return urllib.parse.urlencode(query, doseq=True)
 
 
@@ -724,12 +738,12 @@ def certification(snapshot):
     return f"Reuse, suppression and policy review passed; base={snapshot['base']} policy={snapshot['policy_source']}"
 
 
-def current_statuses(api, repository):
+def current_statuses(api, repository, *, max_pages=100):
     """Map open PR numbers to their head and current reuse-check state, or None when incomplete."""
     owner, name = repository_name(repository).split("/")
-    found, after = {}, None
+    found, after, cursors = {}, None, set()
     try:
-        for _ in range(100):
+        for _ in range(max_pages):
             document = api.graphql(STATUS_QUERY, {"owner": owner, "name": name, "after": after})
             if document.get("errors"):
                 return None
@@ -737,10 +751,16 @@ def current_statuses(api, repository):
             for node in connection["nodes"]:
                 commit = node["commits"]["nodes"][0]["commit"]
                 context = (commit["status"] or {}).get("context") or {}
-                found[number(node["number"])] = (commit["oid"], context.get("state"), context.get("description"))
+                pull = number(node["number"])
+                if pull in found:
+                    return None
+                found[pull] = (commit["oid"], context.get("state"), context.get("description"))
             if not connection["pageInfo"]["hasNextPage"]:
                 return found
             after = connection["pageInfo"]["endCursor"]
+            if not isinstance(after, str) or not after or after in cursors:
+                return None
+            cursors.add(after)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         return None
     return None

@@ -14,11 +14,184 @@ on:
 
 permissions: {}
 
+env:
+  # A reviewed cutover must pin a real protected read-only activation run.
+  REUSE_WRITER_ACTIVATION_RUN_ID: ""
+
 concurrency:
   group: protected-reuse-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha || github.run_id }}
   cancel-in-progress: false
 
 jobs:
+  prepare-scheduled-proof:
+    name: Commit protected status proofs
+    if: ${{ github.event_name == 'schedule' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - name: Checkout protected proof source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin immutable protected source
+        env:
+          REUSE_SOURCE_SHA: ${{ github.workflow_sha }}
+        run: |
+          python3 -I -S -B - <<'PY'
+          import os
+          import re
+          import subprocess
+          revision = os.environ["REUSE_SOURCE_SHA"]
+          if not re.fullmatch(r"[0-9a-f]{40}", revision):
+              raise SystemExit("Protected source must be a full immutable SHA")
+          environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+          environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
+          origin = subprocess.check_output(["git", "remote", "get-url", "--all", "origin"], env=environment, text=True).strip()
+          if origin not in ("https://github.com/ben-ranford/lopper", "https://github.com/ben-ranford/lopper.git"):
+              raise SystemExit("Checkout origin is not the protected repository")
+          for arguments in (["merge-base", "--is-ancestor", revision, "refs/remotes/origin/main"],
+                            ["checkout", "--detach", revision]):
+              subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *arguments], env=environment, check=True)
+          actual = subprocess.check_output(["git", "rev-parse", "HEAD"], env=environment, text=True).strip()
+          if actual != revision:
+              raise SystemExit("Protected source selection drifted")
+          PY
+      - name: Setup protected Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Analyze the next scheduled proof batch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -E -S -B scripts/reuse_status_drain.py prepare-positive-proof
+      - name: Verify suppression evidence for the exact batch
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const { constants, openSync, readSync, closeSync, writeFileSync } = require('node:fs');
+            const { join } = require('node:path');
+            const verify = require('./scripts/reuse_suppression.js');
+            const root = process.env.RUNNER_TEMP;
+            const filename = join(root, 'reuse-status-proof-candidates.json');
+            const file = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
+            const bytes = Buffer.alloc(32769);
+            let length = 0;
+            try {
+              while (length < bytes.length) {
+                const count = readSync(file, bytes, length, bytes.length - length, null);
+                if (count === 0) break;
+                length += count;
+              }
+            } finally {
+              closeSync(file);
+            }
+            if (length > 32768) throw new Error('Protected proof batch exceeds its size bound');
+            const { candidates } = JSON.parse(bytes.subarray(0, length).toString('utf8'));
+            if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('Invalid protected proof batch');
+            const receipts = Object.create(null);
+            for (const { snapshot } of candidates) {
+              if (!Number.isSafeInteger(snapshot?.pull_number) || snapshot.pull_number < 1) continue;
+              try {
+                receipts[snapshot.pull_number] = await verify({ github, context, snapshot, token: process.env.GH_TOKEN });
+              } catch {
+                core.notice('A pull in the scheduled batch requires fresh suppression evidence.');
+              }
+            }
+            writeFileSync(join(root, 'reuse-status-proof-suppression.json'), JSON.stringify(receipts), { flag: 'wx', mode: 0o600 });
+      - name: Bind analyzed and suppression evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -E -S -B scripts/reuse_status_drain.py commit-positive-proof
+      - name: Retain protected status proofs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: reuse-status-positive-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reuse-status-positive-proof.json
+          if-no-files-found: error
+          retention-days: 2
+
+  drain-scheduled-status:
+    name: Drain protected reuse statuses
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    # The reviewed cutover installs the schedule and moves the legacy grants.
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    concurrency:
+      group: protected-reuse-status-writer
+      cancel-in-progress: false
+    steps:
+      - name: Checkout protected status source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin immutable protected source
+        env:
+          REUSE_SOURCE_SHA: ${{ github.workflow_sha }}
+        run: |
+          python3 -I -S -B - <<'PY'
+          import os
+          import re
+          import subprocess
+          revision = os.environ["REUSE_SOURCE_SHA"]
+          if not re.fullmatch(r"[0-9a-f]{40}", revision):
+              raise SystemExit("Protected source must be a full immutable SHA")
+          environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+          environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
+          origin = subprocess.check_output(["git", "remote", "get-url", "--all", "origin"], env=environment, text=True).strip()
+          if origin not in ("https://github.com/ben-ranford/lopper", "https://github.com/ben-ranford/lopper.git"):
+              raise SystemExit("Checkout origin is not the protected repository")
+          for arguments in (["merge-base", "--is-ancestor", revision, "refs/remotes/origin/main"],
+                            ["checkout", "--detach", revision]):
+              subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *arguments], env=environment, check=True)
+          actual = subprocess.check_output(["git", "rev-parse", "HEAD"], env=environment, text=True).strip()
+          if actual != revision:
+              raise SystemExit("Protected source selection drifted")
+          PY
+      - name: Stage protected status manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -E -S -B scripts/reuse_status_drain.py plan-desired
+      - name: Retain protected status manifest
+        id: status-manifest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: reuse-status-drain-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reuse-status-drain-manifest.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Retain protected pull request cursor
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: reuse-status-pr-cursor-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reuse-status-pr-cursor.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Apply authenticated status manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_MANIFEST_ARTIFACT_ID: ${{ steps.status-manifest.outputs.artifact-id }}
+        run: python3 -E -S -B scripts/reuse_status_drain.py apply-desired --manifest-artifact-id "${REUSE_MANIFEST_ARTIFACT_ID}"
+      - name: Retain protected status receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: reuse-status-drain-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reuse-status-drain-receipt.json
+          if-no-files-found: error
+          retention-days: 2
+
   invalidate-base:
     if: ${{ github.event_name == 'push' || github.event_name == 'delete' || (github.event_name == 'workflow_run' && github.event.action == 'requested') }}
     runs-on: ubuntu-latest
@@ -67,7 +240,8 @@ jobs:
 
   prepare:
     if: >-
-      ${{ github.event_name != 'push' && github.event_name != 'delete' && github.event.action != 'closed' &&
+      ${{ github.event_name != 'schedule' && github.event_name != 'push' &&
+          github.event_name != 'delete' && github.event.action != 'closed' &&
           (github.event_name != 'issue_comment' ||
            (github.event.issue.pull_request &&
             github.event.comment.user.login == 'ben-ranford' &&
