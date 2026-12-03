@@ -297,6 +297,11 @@ func TestParseSwiftImportsIgnoresLiteralSemicolons(t *testing.T) {
 	}{
 		{"bare regex", `let pattern = /x; import NIO; y/; internal import RealKit`},
 		{"bare regex escaped slash", `let pattern = /x\/; import NIO; y/; internal import RealKit`},
+		{"block comment after forced try", `let match = try! /* comment */ /x; import Phantom; y/.wholeMatch(in: "x; import Phantom; y"); internal import RealKit`},
+		{"prefix bang after comment", `let b = try! /* comment */!/x; import Phantom; y/.wholeMatch(in: "x; import Phantom; y")!.output.isEmpty; internal import RealKit`},
+		{"bare regex after forced try", `let match = try! /x; import Phantom; y/.wholeMatch(in: "x"); internal import RealKit`},
+		{"bare regex after prefix bang", `let test = !/x; import Phantom; y/.isEmpty; internal import RealKit`},
+		{"prefix bang after parenthesis", `let test = f(!/x; import Phantom; y/.isEmpty); internal import RealKit`},
 		{"bare regex in call", `let pattern = f(/x; import NIO; y/); internal import RealKit`},
 		{"bare regex after division", `let q = n/d/d; internal import RealKit`},
 		{"unapplied division", `let op = f(/); internal import RealKit; let q = n/d`},
@@ -351,6 +356,13 @@ func TestSwiftAdapterScansStatementsAfterImport(t *testing.T) {
 		wantUsed bool
 	}{
 		{"same line", "internal import Foundation; let session = Session.default", true},
+		{"regex after comment and prefix bang", `let b = try! /* outer /* inner */ */!/Session.default/.wholeMatch(in: "x")!.output.isEmpty`, false},
+		{"regex after forced try", `let match = try! /Session.default/.wholeMatch(in: "x")`, false},
+		{"division after an identifier ending in try", `let value = entry!/Session.default.value/2`, true},
+		{"division after a member with comment trivia", `let value = object. /* name */ try!/Session.default.value/2`, true},
+		{"division after a member named try", `let value = object.try!/Session.default.value/2`, true},
+		{"regex after forced try and comment", `let match = try! /* try */ /Session.default/.wholeMatch(in: "x")`, false},
+		{"division after unwrapped member and comment", `let x = object.try! /* divisor */ /Session.default.value/2`, true},
 		{"division after comment", "let q = n /* comment */ /Session.default/d", true},
 		{"division after string operand", `let q = "a" /* trivia */ /Session.default/d`, true},
 		{"division after regex operand", `let q = /a/ /* trivia */ /Session.default/d`, true},
@@ -380,6 +392,18 @@ func TestSwiftAdapterScansStatementsAfterImport(t *testing.T) {
 				t.Errorf("dependency usage for Alamofire = %t, want %t", used, tc.wantUsed)
 			}
 		})
+	}
+}
+
+func TestSwiftAdapterCreditsDivisionAfterForceUnwrap(t *testing.T) {
+	repo := t.TempDir()
+	dependency := swiftNIOFixtureDependency()
+	dependency.productName = "NIOCore"
+	writeSwiftDemoPackage(t, repo, []swiftFixtureDependency{dependency},
+		"import NIOCore\nlet n: Int64? = 12\nlet result = n!/TimeAmount.milliseconds(1).nanoseconds/2")
+	got := mustSingleSwiftDependencyReport(t, language.Request{RepoPath: repo, Dependency: swiftNIOID})
+	if got.UsedExportsCount != 1 {
+		t.Fatalf("used NIOCore exports = %d, want 1", got.UsedExportsCount)
 	}
 }
 
