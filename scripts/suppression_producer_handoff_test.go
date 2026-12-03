@@ -13,22 +13,41 @@ func TestSuppressionTrackingDeadlineLeavesPublicationMargin(t *testing.T) {
 	if start < 0 {
 		t.Fatal("missing shared suppression deadline")
 	}
+	guardStart := strings.Index(gate.Run, "\nassert_patchless_snapshot() {")
+	guardEnd := strings.Index(gate.Run, `if [ "${patchless_count}" -gt 0 ] && {`)
+	if guardStart < 0 || guardEnd <= guardStart {
+		t.Fatal("missing exact snapshot guard")
+	}
 	script := `set -e
 fingerprints=(first second)
+patchless_count=1
+changed_files=2
+PR_BASE_SHA=base
+PR_HEAD_SHA=expected
 date() { printf '%s\n' "$FIXTURE_NOW"; }
-gh() { printf '%s\n' 42; }
+gh() {
+  case "$1" in
+    issue) printf '%s\n' 42;;
+    api) printf '%s\t%s\t%s\n' "$PR_BASE_SHA" "$FIXTURE_HEAD" "$changed_files";;
+    *) return 1;;
+  esac
+}
 sleep() { echo 'unexpected polling sleep' >&2; exit 97; }
 trap 'printf "deadline=%s\n" "$job_deadline_ms"' EXIT
-` + gate.Run[start:]
+` + gate.Run[guardStart:guardEnd] + gate.Run[start:]
 	for _, fixture := range []struct {
-		name, now, message string
-		success            bool
+		name, now, head, message string
+		success                  bool
 	}{
-		{"published-before-deadline", "1109999", "Verified a trusted tracking issue", true},
-		{"deadline-with-missing-records", "1110000", "No trusted inline suppression tracking issue", false},
+		{"published-before-deadline", "1109999", "expected", "Verified a trusted tracking issue", true},
+		{"deadline-with-missing-records", "1110000", "expected", "No trusted inline suppression tracking issue", false},
+		{"snapshot-changed-during-poll", "1109999", "changed", "changed during missing patch verification", false},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			output, err := runShellCommand(t.TempDir(), script, map[string]string{"JOB_START_MS": "0", "FIXTURE_NOW": fixture.now, "PR_NUMBER": "1749"})
+			output, err := runShellCommand(t.TempDir(), script, map[string]string{
+				"JOB_START_MS": "0", "FIXTURE_NOW": fixture.now, "FIXTURE_HEAD": fixture.head,
+				"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "1749",
+			})
 			if (err == nil) != fixture.success || !strings.Contains(output, fixture.message) || !strings.Contains(output, "deadline=1110000") {
 				t.Fatalf("unexpected deadline outcome: %v\n%s", err, output)
 			}
