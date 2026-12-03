@@ -1,29 +1,37 @@
 package js
 
-import sitter "github.com/smacker/go-tree-sitter"
+import (
+	"maps"
+
+	sitter "github.com/smacker/go-tree-sitter"
+)
 
 // A nil binding records a local declaration or an ambiguous redeclaration.
 type scopeBindings map[string]*ImportBinding
 
 type importScope struct {
-	bindings scopeBindings
-	varScope *importScope
-	bareVars map[string]struct{}
+	bindings         scopeBindings
+	varScope         *importScope
+	bareVars         map[string]struct{}
+	namespaces       map[string]*importScope
+	namespaceExports *importScope
 }
 
 type importScopeIndex struct {
-	content      []byte
-	names        map[string]struct{}
-	declarations map[uintptr]scopeBindings
-	scopes       map[uintptr]scopeBindings
+	content         []byte
+	names           map[string]struct{}
+	declarations    map[uintptr]scopeBindings
+	scopes          map[uintptr]scopeBindings
+	namespaceScopes map[uintptr][]*importScope
 }
 
 func indexImportScopes(root *sitter.Node, content []byte, imports []ImportBinding) map[uintptr]scopeBindings {
 	index := importScopeIndex{
-		content:      content,
-		names:        make(map[string]struct{}),
-		declarations: make(map[uintptr]scopeBindings),
-		scopes:       make(map[uintptr]scopeBindings),
+		content:         content,
+		names:           make(map[string]struct{}),
+		declarations:    make(map[uintptr]scopeBindings),
+		scopes:          make(map[uintptr]scopeBindings),
+		namespaceScopes: make(map[uintptr][]*importScope),
 	}
 	for i := range imports {
 		binding := &imports[i]
@@ -41,6 +49,7 @@ func indexImportScopes(root *sitter.Node, content []byte, imports []ImportBindin
 	if len(index.names) > 0 {
 		index.collectDeclarations(root, nil)
 	}
+	index.recordNamespaceScopes()
 	return index.scopes
 }
 
@@ -53,12 +62,20 @@ func (b scopeBindings) declare(name string, binding *ImportBinding) {
 
 func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *importScope) {
 	scope := outer
-	if outer == nil || createsImportScope(node.Type()) {
+	kind := node.Type()
+	if kind == "internal_module" && outer != nil {
+		scope = ix.declareNamespace(node, namespaceDeclarationScope(node, outer))
+	} else if outer == nil || createsImportScope(kind) {
 		scope = &importScope{}
 		if outer == nil || createsVarScope(node) {
 			scope.varScope = scope
 		} else {
 			scope.varScope = outer.varScope
+		}
+		if kind == "statement_block" {
+			if parent := node.Parent(); parent != nil && parent.Type() == "internal_module" {
+				scope.namespaceExports = outer
+			}
 		}
 	}
 
@@ -76,26 +93,100 @@ func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *import
 		}
 		ix.collectDeclarations(child, childScope)
 	}
-	if scope != outer {
+	if scope != outer && kind != "internal_module" {
 		ix.recordScope(node.ID(), scope)
 	}
 }
 
-func (ix *importScopeIndex) recordScope(id uintptr, scope *importScope) {
-	for name := range scope.bareVars {
-		if _, declared := scope.bindings[name]; !declared {
-			ix.declare(scope, name, nil)
+func (ix *importScopeIndex) declareNamespace(node *sitter.Node, owner *importScope) *importScope {
+	parts := namespaceNameParts(node.ChildByFieldName("name"), nil)
+	path := make([]*importScope, 0, len(parts))
+	for _, part := range parts {
+		key := nodeText(part, ix.content)
+		ix.declare(owner, key, nil)
+		if owner.namespaces == nil {
+			owner.namespaces = make(map[string]*importScope)
+		}
+		scope := owner.namespaces[key]
+		if scope == nil {
+			scope = &importScope{}
+			scope.varScope = scope
+			owner.namespaces[key] = scope
+		}
+		path = append(path, scope)
+		owner = scope
+	}
+	if len(path) == 0 {
+		scope := &importScope{}
+		scope.varScope = scope
+		path = append(path, scope)
+	}
+	ix.namespaceScopes[node.ID()] = path
+	return path[len(path)-1]
+}
+
+func namespaceNameParts(node *sitter.Node, parts []*sitter.Node) []*sitter.Node {
+	if node == nil {
+		return parts
+	}
+	switch node.Type() {
+	case "nested_identifier", "member_expression":
+		parts = namespaceNameParts(node.ChildByFieldName("object"), parts)
+		return namespaceNameParts(node.ChildByFieldName("property"), parts)
+	case "identifier", "property_identifier":
+		return append(parts, node)
+	}
+	return parts
+}
+
+func namespaceDeclarationScope(node *sitter.Node, scope *importScope) *importScope {
+	if scope.namespaceExports != nil && node != nil {
+		if parent := node.Parent(); parent != nil && parent.Type() == "export_statement" {
+			return scope.namespaceExports
 		}
 	}
+	return scope
+}
+
+func (ix *importScopeIndex) recordScope(id uintptr, scope *importScope) {
+	ix.finishBareVars(scope)
 	if len(scope.bindings) > 0 {
 		ix.scopes[id] = scope.bindings
 	}
 }
 
+func (ix *importScopeIndex) recordNamespaceScopes() {
+	// Record namespace exports after all declarations have contributed to them.
+	for id, path := range ix.namespaceScopes {
+		if len(path) == 1 {
+			ix.recordScope(id, path[0])
+			continue
+		}
+		// Dotted declarations look up names from the innermost namespace first.
+		bindings := make(scopeBindings)
+		for _, scope := range path {
+			ix.finishBareVars(scope)
+			maps.Copy(bindings, scope.bindings)
+		}
+		if len(bindings) > 0 {
+			ix.scopes[id] = bindings
+		}
+	}
+}
+
+func (ix *importScopeIndex) finishBareVars(scope *importScope) {
+	for name := range scope.bareVars {
+		if _, declared := scope.bindings[name]; !declared {
+			ix.declare(scope, name, nil)
+		}
+	}
+	scope.bareVars = nil
+}
+
 func createsImportScope(kind string) bool {
 	switch kind {
 	case "program", "statement_block", "for_statement", "for_in_statement", "switch_body", "catch_clause",
-		"class", "class_static_block", "internal_module":
+		"class", "class_static_block":
 		return true
 	default:
 		return isFunctionScope(kind)
@@ -113,12 +204,12 @@ func isFunctionScope(kind string) bool {
 
 func createsVarScope(node *sitter.Node) bool {
 	switch node.Type() {
-	case "program", "class_static_block", "internal_module":
+	case "program", "class_static_block":
 		return true
 	case "statement_block":
-		// Function-body variables are outside the parameter initializer scope.
 		parent := node.Parent()
-		return parent != nil && isFunctionScope(parent.Type())
+		// Function-body variables stay outside parameter initializers. Namespace-body variables stay private.
+		return parent != nil && (isFunctionScope(parent.Type()) || parent.Type() == "internal_module")
 	}
 	return false
 }
@@ -139,9 +230,11 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 		}
 	case "variable_declarator":
 		ix.declareVariable(node, scope)
-	case "function_declaration", "generator_function_declaration", "internal_module":
-		ix.declarePattern(outer, node.ChildByFieldName("name"), nil)
-	case "function_expression", "generator_function", "class", "class_declaration", "abstract_class_declaration", "enum_declaration":
+	case "function_declaration", "generator_function_declaration":
+		ix.declarePattern(namespaceDeclarationScope(node, outer), node.ChildByFieldName("name"), nil)
+	case "class_declaration", "abstract_class_declaration", "enum_declaration":
+		ix.declarePattern(namespaceDeclarationScope(node, scope), node.ChildByFieldName("name"), nil)
+	case "function_expression", "generator_function", "class":
 		ix.declarePattern(scope, node.ChildByFieldName("name"), nil)
 	case "formal_parameters":
 		if parent := node.Parent(); parent != nil && isFunctionScope(parent.Type()) {
@@ -162,6 +255,7 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 func (ix *importScopeIndex) declareVariable(node *sitter.Node, scope *importScope) {
 	name := node.ChildByFieldName("name")
 	parent := node.Parent()
+	scope = namespaceDeclarationScope(parent, scope)
 	if parent != nil && parent.Type() == "variable_declaration" {
 		scope = scope.varScope
 		if name != nil && name.Type() == "identifier" && node.ChildByFieldName("value") == nil {
@@ -227,6 +321,11 @@ func walkImportScopes(node *sitter.Node, scopes map[uintptr]scopeBindings, activ
 	if outsideName != nil {
 		walkImportScopes(outsideName, scopes, active, visit)
 	}
+	skipName := outsideName
+	if node.Type() == "internal_module" {
+		// A dotted namespace name declares namespaces.
+		skipName = node.ChildByFieldName("name")
+	}
 
 	local := scopes[node.ID()]
 	for name, binding := range local {
@@ -235,7 +334,7 @@ func walkImportScopes(node *sitter.Node, scopes map[uintptr]scopeBindings, activ
 	visit(node)
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
-		if outsideName == nil || child.ID() != outsideName.ID() {
+		if skipName == nil || child.ID() != skipName.ID() {
 			walkImportScopes(child, scopes, active, visit)
 		}
 	}
