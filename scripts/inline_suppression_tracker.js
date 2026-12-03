@@ -285,7 +285,9 @@ function finishShellWord(state) {
   if (frame.word === 'case' && frame.commandStart && frame.wordEligible && !shellInCasePattern(frame)) frame.caseMode = 'word';
   else if (frame.word === 'in' && frame.caseMode === 'word') frame.caseMode = 'pattern';
   else if (shellWordClosesCase(frame)) frame.caseMode = undefined;
-  frame.commandStart = frame.assignmentPrefix || shellWordStartsCommand(frame);
+  frame.commandStart = shellWordStartsCommand(frame);
+  // An assignment prefix permits another assignment before the command name.
+  frame.afterAssignment = frame.assignmentPrefix;
   frame.assignmentPrefix = false;
   frame.timeOption = state.allowTimeOption && frame.commandStart && frame.word === 'time';
   frame.word = '';
@@ -347,10 +349,16 @@ function closeShellFrame(state, frame) {
   state.quote = frame.returnQuote;
 }
 
+function resetShellCommandStart(frame) {
+  frame.commandStart = true;
+  frame.afterAssignment = false;
+  frame.timeOption = false;
+}
+
 function closeShellCommandFrame(state, frame, index, expansionClosers) {
   if (shellInCasePattern(frame)) {
     frame.caseMode = 'body';
-    frame.commandStart = true;
+    resetShellCommandStart(frame);
     return 1;
   }
   if (frame.kind === 'root') return 1;
@@ -366,8 +374,7 @@ function advanceShellCommandWord(content, index, frame) {
     return;
   }
   if (';|&'.includes(char)) {
-    frame.commandStart = true;
-    frame.timeOption = false;
+    resetShellCommandStart(frame);
   } else if (!shellWordBoundary(char)) {
     frame.word += char;
     if (char === '=' && isShellAssignment(frame)) frame.assignmentPrefix = true;
@@ -375,7 +382,7 @@ function advanceShellCommandWord(content, index, frame) {
 }
 
 function isShellAssignment(frame) {
-  return frame?.commandStart && frame.wordEligible && !shellInCasePattern(frame) &&
+  return frame && (frame.commandStart || frame.afterAssignment) && frame.wordEligible && !shellInCasePattern(frame) &&
     /^[A-Za-z_]\w*(?:\[\d+\])?\+?=$/.test(frame.word);
 }
 
@@ -445,10 +452,7 @@ function finishShellLine(state, lineContinues) {
   if (state.quote || lineContinues) return;
   finishShellWord(state);
   const frame = shellCurrentCommandFrame(state);
-  if (frame) {
-    frame.commandStart = true;
-    frame.timeOption = false;
-  }
+  if (frame) resetShellCommandStart(frame);
 }
 
 function isShellCommentStart(content, index, state, expansionClosers, literalHashIndices) {

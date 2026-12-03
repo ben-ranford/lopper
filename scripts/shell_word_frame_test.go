@@ -18,8 +18,10 @@ BEGIN { file = fname = "fixture.zsh" }
 	state = final_shell_state
 	split(state, snapshot, SUBSEP)
 	words = snapshot[5]
-	# The array scanner can retain an empty root frame.
-	if (substr(snapshot[2], 1, 1) == "r") sub(/^\//, "", words)
+	# The array scanner also tracks the root assignment word.
+	if (substr(snapshot[2], 1, 1) == "r" && length(snapshot[2]) > 1) {
+		if (!sub(/^payload=\//, "", words)) exit 2
+	}
 	print words
 }
 `

@@ -676,14 +676,16 @@ function shell_word_starts_command() {
 	return substr(shell_starts, length(shell_frames), 1) ~ /^[yt]$/ && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() != "w" && shell_top_mode() !~ /^[pf]$/ && (shell_word ~ /^(if|then|elif|else|while|until|do|time|!|\{)$/ || (substr(shell_starts, length(shell_frames), 1) == "t" && shell_word == "-p"))
 }
 function shell_is_assignment() {
-	return substr(shell_frames, length(shell_frames), 1) ~ /[cur]/ && substr(shell_starts, length(shell_frames), 1) ~ /^[yte]$/ && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() !~ /^[pf]$/ && shell_word ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[0-9]+\])?\+?=$/
+	return substr(shell_frames, length(shell_frames), 1) ~ /[cur]/ && substr(shell_starts, length(shell_frames), 1) ~ /^[ytea]$/ && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() !~ /^[pf]$/ && shell_word ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[0-9]+\])?\+?=$/
 }
 function shell_finish_word(    start) {
 	if (substr(shell_frames, length(shell_frames), 1) !~ /[cur]/ || (shell_word == "" && substr(shell_eligibles, length(shell_frames), 1) == "y")) return
 	if (shell_word == "case" && substr(shell_starts, length(shell_frames), 1) ~ /^[yt]$/ && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() !~ /^[pf]$/) shell_set_top_mode("w")
 	else if (shell_word == "in" && shell_top_mode() == "w") shell_set_top_mode("p")
 	else if (shell_word_closes_case()) shell_set_top_mode("n")
-	start = (substr(shell_starts, length(shell_frames), 1) == "e" || shell_word_starts_command()) ? "y" : "n"
+	# After an assignment, allow another assignment. Reserved words require y or t.
+	if (substr(shell_starts, length(shell_frames), 1) == "e") start = "a"
+	else start = shell_word_starts_command() ? "y" : "n"
 	if (start == "y" && shell_word == "time" && current_shell_dialect ~ /^(bash|sh)$/) start = "t"
 	shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) start
 	shell_word = ""
