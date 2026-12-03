@@ -72,6 +72,9 @@ func (c *analysisCache) prepareEntryWithSchemaVersionAndIsolationRoots(req Reque
 	case "swift":
 		baseKey["swiftUsagePolicy"] = "v2"
 	}
+	if adapterID == "dart" {
+		baseKey["dartDirectiveLiterals"] = "v1"
+	}
 	if command := strings.TrimSpace(req.RuntimeTestCommand); command != "" {
 		baseKey["runtimeTestCommand"] = command
 		baseKey["runtimeTracePathExplicit"] = req.RuntimeTracePathExplicit
