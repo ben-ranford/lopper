@@ -5997,9 +5997,7 @@ func TestReleaseProvenancePredicateRecordsWorkflowAndSourceCommits(t *testing.T)
 		"run_id": "99", "run_attempt": "1",
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte("#!/bin/sh\nprintf '%s' \"$FIXTURE_JWT\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeFileMode(t, filepath.Join(dir, "curl"), "#!/bin/sh\nprintf '%s' \"$FIXTURE_JWT\"\n", 0o700)
 	runPredicate := func(t *testing.T, releaseSHA, githubSHA, sourceRef string) ([]byte, error) {
 		t.Helper()
 		payload, err := json.Marshal(claims)
