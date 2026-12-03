@@ -203,6 +203,10 @@ function shellFile(path, content) {
   return /\.(?:ba|k|z)?sh$/i.test(path) || path.startsWith('.githooks/') || /^#![^\n]*\b(?:ba|k|z)?sh\b/.test(content);
 }
 
+function shellScannerPath(path) {
+  return /\.(?:ba|k|z)?sh$/i.test(path) ? path : `${path}.sh`;
+}
+
 // Only a literal heredoc delivered directly to cat is proven inert here.
 // Interpreter input, substitutions, pipes, expansions, and complex delimiters
 // retain their marker text and therefore cannot silently become exemptions.
@@ -429,11 +433,26 @@ function commentAt(content, cursor, prefixes, shell) {
   return prefix === '/*' ? index + 2 : index;
 }
 
+function maskShellRegexHashes(content, path) {
+  const lines = content.split('\n');
+  // The verifier's existing shell passes remain conservative outside the
+  // hashes classified as operand text by the file's actual shell dialect.
+  let state = {};
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const scan = tracker.scanShellLine(line.replace(/\r$/, ''), path, state);
+    state = scan.state;
+    if (scan.regexHashes.size > 0) {
+      lines[index] = line.replace(/#/g, (hash, offset) => scan.regexHashes.has(offset) ? '_' : hash);
+    }
+  }
+  return lines.join('\n');
+}
+
 // Supplement the inherited diff lexer's quote heuristic with a bounded walk:
 // quotes inside comments cannot start strings, and ordinary JS/Go quotes do
 // not cross physical lines. Only closed literals are accepted as data.
-function supplementalMarkers(content, path, shell) {
-  const normalized = normalizeMarkers(content, path);
+function supplementalMarkers(normalized, path, shell) {
   const prefixes = tracker.commentPrefixesFor(shell ? `${path}.sh` : path);
   const lines = [];
   let cursor = 0;
@@ -490,8 +509,9 @@ function scanFile(entry) {
   if (!source) return [{ file: path, line: 1, reason: 'possible suppression in unsupported syntax requires review' }];
   const prepared = shell ? maskLiteralHeredocs(content) : content;
   const normalized = normalizeMarkers(prepared, path);
-  const scannerPath = shell ? `${path}.sh` : path;
-  const lines = new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell)]);
+  const scannerPath = shell ? shellScannerPath(path) : path;
+  const scanContent = shell ? maskShellRegexHashes(normalized, scannerPath) : normalized;
+  const lines = new Set([...tracker.scanFullFileMarkers(scanContent, scannerPath), ...supplementalMarkers(scanContent, path, shell)]);
   return [...lines].map((line) => ({ file: path, line, reason: 'active or ambiguous analysis suppression (tracking metadata does not waive it)' }));
 }
 

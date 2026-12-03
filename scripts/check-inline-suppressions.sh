@@ -678,18 +678,66 @@ function shell_word_starts_command() {
 function shell_is_assignment() {
 	return substr(shell_frames, length(shell_frames), 1) ~ /[cur]/ && substr(shell_starts, length(shell_frames), 1) ~ /^[ytea]$/ && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() !~ /^[pf]$/ && shell_word ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[0-9]+\])?\+?=$/
 }
-function shell_finish_word(    start) {
-	if (substr(shell_frames, length(shell_frames), 1) !~ /[cur]/ || (shell_word == "" && substr(shell_eligibles, length(shell_frames), 1) == "y")) return
-	if (shell_word == "case" && substr(shell_starts, length(shell_frames), 1) ~ /^[yt]$/ && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() !~ /^[pf]$/) shell_set_top_mode("w")
-	else if (shell_word == "in" && shell_top_mode() == "w") shell_set_top_mode("p")
-	else if (shell_word_closes_case()) shell_set_top_mode("n")
-	# After an assignment, allow another assignment. Reserved words require y or t.
-	if (substr(shell_starts, length(shell_frames), 1) == "e") start = "a"
-	else start = shell_word_starts_command() ? "y" : "n"
-	if (start == "y" && shell_word == "time" && current_shell_dialect ~ /^(bash|sh)$/) start = "t"
-	shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) start
+# Preserve conditional state for each command frame across
+# substitutions, physical lines and independently seeded hunks.
+function shell_read_conditional_state(encoded,    frame, records, fields) {
+	split(encoded, records, ",")
+	for (frame = 1; frame <= length(shell_frames); frame++) {
+		split(records[frame], fields, "/")
+		shell_test_phase[frame] = fields[1]
+		shell_regex_started[frame] = fields[2] + 0
+		shell_regex_groups[frame] = fields[3] + 0
+		shell_regex_class[frame] = fields[4]
+		shell_regex_special[frame] = fields[5]
+	}
+}
+function shell_write_conditional_state(    frame, result) {
+	for (frame = 1; frame <= length(shell_frames); frame++) {
+		if (frame > 1) result = result ","
+		result = result shell_test_phase[frame]
+		if (shell_test_phase[frame] == "regex") {
+			result = result "/" (shell_regex_started[frame] + 0) "/" (shell_regex_groups[frame] + 0) "/" shell_regex_class[frame] "/" shell_regex_special[frame]
+		}
+	}
+	return result
+}
+function shell_begins_conditional(frame) {
+	return shell_word == "[[" && substr(shell_frames, frame, 1) ~ /^[cur]$/ &&
+		substr(shell_starts, frame, 1) ~ /^[yt]$/ && substr(shell_eligibles, frame, 1) == "y" &&
+		shell_top_mode() ~ /^[nb]$/ && current_shell_dialect ~ /^(bash|ksh|sh|zsh)$/
+}
+function shell_finish_conditional_word(frame,    phase, word) {
+	if (shell_begins_conditional(frame)) {
+		shell_test_phase[frame] = "left"
+		return 1
+	}
+	phase = shell_test_phase[frame]
+	if (phase == "") return 0
+	word = substr(shell_eligibles, frame, 1) == "y" ? shell_word : ""
+	if (word == "]]") shell_test_phase[frame] = ""
+	else if (phase == "left" && word != "!") shell_test_phase[frame] = word ~ /^-[A-Za-z]$/ ? "value" : "operator"
+	else if (phase == "operator") {
+		shell_test_phase[frame] = word == "=~" ? "regex" : "value"
+		shell_regex_started[frame] = shell_regex_groups[frame] = 0
+		shell_regex_class[frame] = shell_regex_special[frame] = ""
+	} else if (phase == "value") shell_test_phase[frame] = "after"
+	return 1
+}
+function shell_finish_word(    start, frame) {
+	frame = length(shell_frames)
+	if (substr(shell_frames, frame, 1) !~ /[cur]/ || (shell_word == "" && substr(shell_eligibles, frame, 1) == "y")) return
+	if (shell_finish_conditional_word(frame)) start = "n"
+	else {
+		if (shell_word == "case" && substr(shell_starts, frame, 1) ~ /^[yt]$/ && substr(shell_eligibles, frame, 1) == "y" && shell_top_mode() !~ /^[pf]$/) shell_set_top_mode("w")
+		else if (shell_word == "in" && shell_top_mode() == "w") shell_set_top_mode("p")
+		else if (shell_word_closes_case()) shell_set_top_mode("n")
+		if (substr(shell_starts, frame, 1) == "e") start = "a"
+		else start = shell_word_starts_command() ? "y" : "n"
+		if (start == "y" && shell_word == "time" && current_shell_dialect ~ /^(bash|sh)$/) start = "t"
+	}
+	shell_starts = substr(shell_starts, 1, frame - 1) start
 	shell_word = ""
-	shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "y"
+	shell_eligibles = substr(shell_eligibles, 1, frame - 1) "y"
 }
 # Keep one pending word per frame, including the word interrupted by a child.
 # Escape the snapshot separators before joining the words in frame order.
@@ -725,6 +773,7 @@ function shell_push(kind) {
 	shell_modes = shell_modes "n"
 	shell_starts = shell_starts "y"
 	shell_eligibles = shell_eligibles "y"
+	shell_test_phase[length(shell_frames)] = ""
 }
 function shell_pop() {
 	shell_quote = substr(shell_returns, length(shell_returns), 1)
@@ -744,6 +793,79 @@ function shell_open_group(top) {
 		shell_push("u")
 	} else shell_push("g")
 }
+function shell_regex_continues(frame) {
+	return shell_regex_groups[frame] > 0 || (current_shell_dialect == "ksh" && shell_regex_class[frame] != "")
+}
+function shell_finish_regex(frame) {
+	shell_test_phase[frame] = "after"
+	shell_word = ""
+	shell_eligibles = substr(shell_eligibles, 1, frame - 1) "y"
+}
+function shell_regex_class_width(frame, c, next_char) {
+	if (shell_regex_special[frame] != "") {
+		if (c != shell_regex_special[frame] || next_char != "]") return 1
+		shell_regex_special[frame] = ""
+		return 2
+	}
+	if (c == "[" && next_char ~ /^[:.=]$/) {
+		shell_regex_class[frame] = "body"
+		shell_regex_special[frame] = next_char
+		return 2
+	}
+	if (c == "^" && shell_regex_class[frame] == "first") shell_regex_class[frame] = "member"
+	else if (c == "]" && shell_regex_class[frame] == "body") shell_regex_class[frame] = ""
+	else shell_regex_class[frame] = "body"
+	return 1
+}
+function shell_regex_uses_lexer(c, next_char) {
+	return c == "\\" || c == sprintf("%c", 39) || c == "\"" || c == sprintf("%c", 96) ||
+		(c == "$" && (next_char ~ /^[({]$/ || next_char == sprintf("%c", 39))) ||
+		(c ~ /^[<>]$/ && next_char == "(")
+}
+function shell_regex_width(s, i, frame,    c, next_char, pair) {
+	c = substr(s, i, 1)
+	next_char = substr(s, i + 1, 1)
+	pair = c next_char
+	if (!shell_regex_continues(frame) && (c ~ /[[:space:]]/ ||
+			(shell_regex_class[frame] == "" && (c ~ /^[);]$/ || pair ~ /^(&&|\|\|)$/)))) {
+		if (shell_regex_started[frame]) shell_finish_regex(frame)
+		return 0
+	}
+	if ((c == "#" && !shell_regex_started[frame]) || (c == "\\" && next_char == "")) return 0
+	shell_regex_started[frame] = 1
+	if (shell_regex_uses_lexer(c, next_char)) {
+		if (shell_regex_class[frame] != "") shell_regex_class[frame] = "body"
+		return 0
+	}
+	if (shell_regex_class[frame] != "") return shell_regex_class_width(frame, c, next_char)
+	if (c == "[") shell_regex_class[frame] = "first"
+	else if (c == "(") shell_regex_groups[frame]++
+	else if (c == ")") shell_regex_groups[frame]--
+	return 1
+}
+function shell_conditional_width(s, i,    frame, c, pair, width) {
+	frame = length(shell_frames)
+	if (shell_quote != "" || (shell_test_phase[frame] == "" && !shell_begins_conditional(frame))) return 0
+	c = substr(s, i, 1)
+	if (shell_test_phase[frame] != "regex" && shell_word_boundary(c)) shell_finish_word()
+	if (shell_test_phase[frame] == "regex") {
+		width = shell_regex_width(s, i, frame)
+		if (width || shell_test_phase[frame] == "regex") return width
+	}
+	if (shell_test_phase[frame] == "") return 0
+	pair = substr(s, i, 2)
+	if (pair == "&&" || pair == "||") { shell_test_phase[frame] = "left"; return 2 }
+	if (c == "(" || c == ")") { shell_test_phase[frame] = c == "(" ? "left" : "after"; return 1 }
+	return 0
+}
+function shell_finish_line(frame) {
+	if (shell_test_phase[frame] == "regex" && shell_regex_started[frame]) {
+		if (shell_regex_continues(frame)) return
+		shell_finish_regex(frame)
+	}
+	shell_finish_word()
+	if (substr(shell_frames, frame, 1) ~ /^[cur]$/ && shell_test_phase[frame] == "") shell_starts = substr(shell_starts, 1, frame - 1) "y"
+}
 function shell_mask_expansion_closers(s, initial_state,    i, c, n, top, arithmetic, result, line_continues, width) {
 	shell_comment_index = 0
 	if (tolower(file) !~ /\.(bash|ksh|sh|zsh)$/) { final_shell_state = ""; return s }
@@ -757,6 +879,7 @@ function shell_mask_expansion_closers(s, initial_state,    i, c, n, top, arithme
 	shell_starts = state_parts[6]
 	shell_eligibles = state_parts[7]
 	if (shell_frames == "") shell_push("r")
+	shell_read_conditional_state(state_parts[8])
 	result = ""; n = length(s); i = 1; shell_expansion_close = 0; line_continues = 0
 	while (i <= n) {
 		c = substr(s, i, 1)
@@ -764,6 +887,12 @@ function shell_mask_expansion_closers(s, initial_state,    i, c, n, top, arithme
 			if (c == "\\" && shell_quote != "s" && i < n) { result = result c substr(s, i + 1, 1); i += 2; continue }
 			if (((shell_quote == "s" || shell_quote == "a") && c == sprintf("%c", 39)) || (shell_quote == "d" && c == "\"") || (shell_quote == "b" && c == "`")) { shell_quote = ""; result = result c; i++; continue }
 			if (shell_quote != "d" || c != "$") { result = result c; i++; continue }
+		}
+		width = shell_conditional_width(s, i)
+		if (width) {
+			result = result (c == "#" ? "x" : substr(s, i, width))
+			i += width
+			continue
 		}
 		if (shell_quote == "" && c == "#" && substr(shell_frames, length(shell_frames), 1) == "p") { result = result "x"; i++; continue }
 		if (shell_quote == "" && c == "#" && shell_hash_boundary(s, i)) { shell_comment_index = i; result = result substr(s, i); break }
@@ -799,8 +928,8 @@ function shell_mask_expansion_closers(s, initial_state,    i, c, n, top, arithme
 		}
 		result = result c; i++
 	}
-	if (shell_quote == "" && !line_continues) { shell_finish_word(); if (substr(shell_frames, length(shell_frames), 1) ~ /[cur]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" }
-	final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_snapshot_words() SUBSEP shell_starts SUBSEP shell_eligibles
+	if (shell_quote == "" && !line_continues) shell_finish_line(length(shell_frames))
+	final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_snapshot_words() SUBSEP shell_starts SUBSEP shell_eligibles SUBSEP shell_write_conditional_state()
 	return result
 }
 function go_colon_match(s, initial_state,    i, c, state, quote, prefix) {
