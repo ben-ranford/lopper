@@ -889,7 +889,8 @@ function rubyWordBefore(content, index) {
   return { start, word: content.slice(start, end) };
 }
 
-const RUBY_PARAMETER_BINDING = /^(?:\*\*?|&)?([\p{ID_Start}_]\p{ID_Continue}*)(?=[ \t]*(?::(?!:)|=(?![=>~])|$))/u;
+const RUBY_PARAMETER_BINDING = /^(?:\*{1,2}|&)?([\p{ID_Start}_]\p{ID_Continue}*)/u;
+const RUBY_PARAMETER_TRAILER = /^[ \t]*(?::(?!:)|=(?![=>~])|$)/u;
 const RUBY_PARAMETER_ANONYMOUS = new Set(['', '*', '**', '&', '...']);
 const RUBY_PARAMETER_DEFAULT_CLOSE = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
 
@@ -910,19 +911,19 @@ function rubyParameterEntries(text, closing) {
   const entries = [];
   const closers = [];
   let start = 0;
-  for (let cursor = 0; cursor < text.length; cursor += 1) {
+  let cursor = 0;
+  while (cursor < text.length) {
     const char = text[cursor];
-    if (closers.length === 0) {
-      if (char === closing) return [...entries, text.slice(start, cursor)];
-      if (',;'.includes(char)) {
-        entries.push(text.slice(start, cursor));
-        start = cursor + 1;
-        continue;
-      }
+    if (closers.length === 0 && char === closing) return [...entries, text.slice(start, cursor)];
+    if (closers.length === 0 && ',;'.includes(char)) {
+      entries.push(text.slice(start, cursor));
+      cursor += 1;
+      start = cursor;
+      continue;
     }
     const next = advanceRubyParameterDefault(text, cursor, closers);
     if (next === undefined) return [];
-    cursor = next;
+    cursor = next + 1;
   }
   return closing === undefined && closers.length === 0 ? [...entries, text.slice(start)] : [];
 }
@@ -933,8 +934,10 @@ function rubyParameterNames(argumentsText, closing) {
   for (const entry of rubyParameterEntries(argumentsText, closing)) {
     const parameter = entry.trim();
     if (RUBY_PARAMETER_ANONYMOUS.has(parameter)) continue;
-    const name = RUBY_PARAMETER_BINDING.exec(parameter)?.[1];
-    if (name === undefined || !RUBY_LOCAL_NAME.test(name)) return [];
+    const binding = RUBY_PARAMETER_BINDING.exec(parameter);
+    if (!binding || !RUBY_PARAMETER_TRAILER.test(parameter.slice(binding[0].length))) return [];
+    const name = binding[1];
+    if (!RUBY_LOCAL_NAME.test(name)) return [];
     names.push(name);
   }
   return names;
