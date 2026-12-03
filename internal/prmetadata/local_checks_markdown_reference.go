@@ -3,6 +3,7 @@ package prmetadata
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // GitHub's PR renderer accepts up to 1000 bytes between the brackets.
@@ -38,7 +39,26 @@ func (b *markdownBlock) markdownLinkReferenceEnd(line string, following []string
 }
 
 func normalizeReferenceLabel(label string) string {
-	return strings.ToUpper(strings.Join(strings.Fields(label), " "))
+	var folded strings.Builder
+	for _, char := range strings.Join(strings.Fields(label), " ") {
+		if expansion := referenceFoldExpansions[char]; expansion != "" {
+			for _, part := range expansion {
+				folded.WriteRune(simpleFoldKey(part))
+			}
+		} else {
+			folded.WriteRune(simpleFoldKey(char))
+		}
+	}
+	return folded.String()
+}
+
+// The smallest member gives every rune in a simple-fold cycle the same key.
+func simpleFoldKey(char rune) rune {
+	key := char
+	for next := unicode.SimpleFold(char); next != char; next = unicode.SimpleFold(next) {
+		key = min(key, next)
+	}
+	return key
 }
 
 type markdownLinkLabel struct {

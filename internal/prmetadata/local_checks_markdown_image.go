@@ -8,19 +8,23 @@ import (
 // Leave unmatched image delimiters as ordinary prose.
 func markdownImageEnd(line string, following []string, references map[string]struct{}) (inlineEnd, bool) {
 	source := markdownParagraphSource(line[2:], following)
-	labelEnd := imageLabelEnd(source)
+	labelEnd := imageLabelEnd(source, references)
 	if labelEnd < 0 {
 		return inlineEnd{}, false
 	}
-	if target, found := strings.CutPrefix(source[labelEnd:], "("); found {
-		if closing := inlineLinkClosingSuffix(target); closing != "" {
-			return inlineEndAt("![" + source[:len(source)-len(closing)+1]), true
-		}
-	}
-	if end, found := imageReferenceEnd(source, labelEnd, references); found {
+	if end, found := imageLinkTargetEnd(source, labelEnd, references); found {
 		return inlineEndAt("![" + source[:end]), true
 	}
 	return inlineEnd{}, false
+}
+
+func imageLinkTargetEnd(source string, labelEnd int, references map[string]struct{}) (int, bool) {
+	if target, found := strings.CutPrefix(source[labelEnd:], "("); found {
+		if closing := inlineLinkClosingSuffix(target); closing != "" {
+			return len(source) - len(closing) + 1, true
+		}
+	}
+	return imageReferenceEnd(source, labelEnd, references)
 }
 
 func imageReferenceEnd(source string, labelEnd int, references map[string]struct{}) (int, bool) {
@@ -38,17 +42,52 @@ func imageReferenceEnd(source string, labelEnd int, references map[string]struct
 	return end, referenceLabelResolves(label, references)
 }
 
-func imageLabelEnd(source string) int {
-	depth := 1
+type imageLabelBracket struct {
+	start int
+	image bool
+}
+
+type imageLabelStack struct {
+	open     []imageLabelBracket
+	inactive int
+}
+
+func (s *imageLabelStack) afterClose(source string, closeIndex int, references map[string]struct{}) int {
+	bracket := s.open[len(s.open)-1]
+	active := len(s.open) > s.inactive || bracket.image
+	s.open = s.open[:len(s.open)-1]
+	s.inactive = min(s.inactive, len(s.open))
+	if !active {
+		return closeIndex + 1
+	}
+	end, found := imageLinkTargetEnd(source[bracket.start:], closeIndex+1-bracket.start, references)
+	if !found {
+		return closeIndex + 1
+	}
+	// A link deactivates older link openers, but images can still enclose links.
+	if !bracket.image {
+		s.inactive = len(s.open)
+	}
+	return bracket.start + end
+}
+
+func imageLabelEnd(source string, references map[string]struct{}) int {
+	var stack imageLabelStack
 	for i := 0; i < len(source); {
 		switch source[i] {
+		case '!':
+			if strings.HasPrefix(source[i:], "![") {
+				i++
+				stack.open = append(stack.open, imageLabelBracket{start: i + 1, image: true})
+			}
 		case '[':
-			depth++
+			stack.open = append(stack.open, imageLabelBracket{start: i + 1})
 		case ']':
-			depth--
-			if depth == 0 {
+			if len(stack.open) == 0 {
 				return i + 1
 			}
+			i = stack.afterClose(source, i, references)
+			continue
 		case '\\':
 			i = len(source) - len(afterMarkdownEscape(source[i+1:]))
 			continue
