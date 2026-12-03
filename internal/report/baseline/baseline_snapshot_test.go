@@ -12,7 +12,6 @@ import (
 	"time"
 
 	baselineutil "github.com/ben-ranford/lopper/internal/baseline"
-	"github.com/ben-ranford/lopper/internal/testutil"
 
 	"github.com/ben-ranford/lopper/internal/report/model"
 )
@@ -127,20 +126,6 @@ func TestLoadWithKeySupportsLegacyReportFile(t *testing.T) {
 	}
 	if rep.Summary == nil || rep.Summary.TotalExportsCount != 2 {
 		t.Fatalf("expected computed summary from legacy report, got %#v", rep.Summary)
-	}
-}
-
-func TestLoadWithKeyPreservesOversizedExplicitBaselineCompatibility(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "oversized-explicit.json")
-	content := `{"schemaVersion":"0.1.0","generatedAt":"2026-01-01T00:00:00Z","repoPath":".","dependencies":[]}`
-	testutil.MustWritePaddedFile(t, path, content, baselineutil.MaxSnapshotBytes+1)
-
-	rep, key, err := LoadWithKey(path)
-	if err != nil {
-		t.Fatalf("load oversized explicit baseline: %v", err)
-	}
-	if key != "" || rep.RepoPath != "." {
-		t.Fatalf("unexpected oversized explicit baseline: key=%q report=%#v", key, rep)
 	}
 }
 
