@@ -50,8 +50,10 @@ def value(*options):
 
 
 def validate_selection(local, effective):
-    if value("--local", "--no-includes") != local or value() != effective:
+    current = value()
+    if value("--local", "--no-includes") != local or current != effective:
         raise RefreshError("selected core.hooksPath changed before hook update")
+    return current
 
 
 def common_directory():
@@ -127,20 +129,20 @@ def edit_selected(config, local, effective, edit, check):
             pass
 
 
-def refresh(prior_dir, local, effective, source):
+def refresh(local, effective):
     common = common_directory()
     managed = common / "lopper-hooks"
-    old_dir = Path(prior_dir)
+    current = validate_selection(local, effective)
+    old_dir = managed if not current or current == ".githooks" else Path(current)
     if not managed_path(old_dir, managed) or managed.is_symlink() or old_dir.is_symlink():
         raise RefreshError("refusing to refresh an unsafe managed hook path")
-    validate_selection(local, effective)
     prior = old_dir / "pre-commit"
     prior_record = regular_contents(prior)
     if os.name != "nt" and not prior_record[0].st_mode & 0o111:
         raise RefreshError(f"installed hook is not executable: {prior}")
-    _, source_contents = regular_contents(source)
-    if local == effective == prior_dir and prior_record[1] == source_contents:
-        return prior_dir
+    _, source_contents = regular_contents(Path(".githooks") / "pre-commit")
+    if local == effective == old_dir.as_posix() and prior_record[1] == source_contents:
+        return old_dir.as_posix()
 
     def check():
         verify_file(prior, prior_record, "installed hook")
@@ -160,8 +162,13 @@ def refresh(prior_dir, local, effective, source):
             output.write(source_contents)
             output.flush()
             if os.name != "nt":
-                os.fchmod(output.fileno(), 0o755)
+                os.fchmod(output.fileno(), stat.S_IMODE(prior_record[0].st_mode) & 0o555)
             os.fsync(output.fileno())
+        if os.name != "nt":
+            # Readers that could traverse the managed directory can reach the
+            # finished executable. Only the owner can change the directory.
+            traverse = managed.stat().st_mode & (stat.S_IXGRP | stat.S_IXOTH)
+            directory.chmod(stat.S_IRWXU | traverse)
         edit_selected(common / "config", local, effective, edit, check)
         committed = True
         check()
@@ -171,17 +178,21 @@ def refresh(prior_dir, local, effective, source):
         return selected
     finally:
         if not committed:
-            try:
-                if identity is not None and os.path.samestat(hook.lstat(), identity):
-                    hook.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                print(f"Retaining unpublished hook {hook}: {exc}", file=sys.stderr)
-            try:
-                directory.rmdir()
-            except OSError as exc:
-                print(f"Retaining unpublished hook directory {directory}: {exc}", file=sys.stderr)
+            discard_unpublished_hook(hook, identity)
+
+
+def discard_unpublished_hook(hook, identity):
+    try:
+        if identity is not None and os.path.samestat(hook.lstat(), identity):
+            hook.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"Retaining unpublished hook {hook}: {exc}", file=sys.stderr)
+    try:
+        hook.parent.rmdir()
+    except OSError as exc:
+        print(f"Retaining unpublished hook directory {hook.parent}: {exc}", file=sys.stderr)
 
 
 def uninstall(local):
@@ -208,10 +219,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     update = actions.add_parser("refresh")
-    update.add_argument("--prior", required=True)
     update.add_argument("--local")
     update.add_argument("--effective")
-    update.add_argument("source", type=Path)
     remove = actions.add_parser("uninstall")
     remove.add_argument("--local", required=True)
     args = parser.parse_args()
@@ -220,7 +229,7 @@ def main():
             signal.signal(getattr(signal, name), interrupt)
     try:
         if args.action == "refresh":
-            print(refresh(args.prior, args.local, args.effective, args.source))
+            print(refresh(args.local, args.effective))
         else:
             uninstall(args.local)
     except (RefreshError, OSError, subprocess.TimeoutExpired) as exc:
