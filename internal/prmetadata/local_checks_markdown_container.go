@@ -73,7 +73,7 @@ func (c markdownContainer) continuation(line string) (string, bool) {
 
 func (b *markdownBlock) endContainerBlock(remaining int) {
 	b.fence, b.rawText, b.rawHTMLEnd = "", "", ""
-	b.ordinaryHTML, b.paragraph = false, false
+	b.ordinaryHTML, b.paragraph, b.table = false, false, false
 	b.inlineLiteral, b.referenceLines = inlineEnd{}, 0
 	for len(b.preformatted) > 0 && b.preformatted[len(b.preformatted)-1] > remaining {
 		b.preformatted = b.preformatted[:len(b.preformatted)-1]
