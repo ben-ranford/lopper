@@ -14,6 +14,20 @@ import (
 	"github.com/ben-ranford/lopper/internal/testutil"
 )
 
+func TestFixtureSourcesExistInCheckout(t *testing.T) {
+	for _, relative := range sourcePaths {
+		path := filepath.Join("..", "..", filepath.FromSlash(relative))
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Errorf("fixture source %s: %v", relative, err)
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			t.Errorf("fixture source %s is not a regular file", relative)
+		}
+	}
+}
+
 func passingStream(t *testing.T) []byte {
 	t.Helper()
 	var stream strings.Builder
