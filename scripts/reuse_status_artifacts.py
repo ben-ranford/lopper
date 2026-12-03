@@ -66,10 +66,27 @@ def validate_artifact(artifact, run, repository_id, expected_name, archive_limit
         raise controller.EventError("Protected status artifact is outside the selected producer attempt")
 
 
+def index_artifact_page(batch, expected_names, seen, selected, *, skip_expired):
+    for row in batch:
+        identifier = controller.number(row["id"])
+        if identifier in seen:
+            raise controller.EventError("Duplicate ID in status artifact inventory")
+        seen.add(identifier)
+        name = row["name"]
+        if name not in expected_names:
+            continue
+        if name in selected or type(row["expired"]) is not bool:
+            raise controller.EventError("Selected run attempt has an ambiguous status artifact")
+        expired = row["expired"]
+        if expired and not skip_expired:
+            raise controller.EventError("Selected run attempt has no unexpired status artifact")
+        selected[name] = None if expired else identifier
+
+
 def attempt_artifacts(api, repository, run_id, expected_names, *, skip_expired=False):
     """List the selected artifact names and retain their immutable IDs."""
     prefix = f"/repos/{controller.repository_name(repository)}/actions/runs/{controller.number(run_id)}"
-    matches, seen, selected_names = {}, set(), set()
+    seen, selected = set(), {}
     total = None
     for page in range(1, 101):
         result = api.request(f"{prefix}/artifacts?per_page=100&page={page}")
@@ -80,22 +97,9 @@ def attempt_artifacts(api, repository, run_id, expected_names, *, skip_expired=F
         total = count
         if not isinstance(batch, list) or len(batch) != min(100, total - len(seen)):
             raise controller.EventError("Incomplete status artifact page")
-        for row in batch:
-            identifier = controller.number(row["id"])
-            if identifier in seen:
-                raise controller.EventError("Duplicate ID in status artifact inventory")
-            seen.add(identifier)
-            name = row["name"]
-            if name in expected_names:
-                if name in selected_names or type(row["expired"]) is not bool:
-                    raise controller.EventError("Selected run attempt has an ambiguous status artifact")
-                selected_names.add(name)
-                if not row["expired"]:
-                    matches[name] = identifier
-                elif not skip_expired:
-                    raise controller.EventError("Selected run attempt has no unexpired status artifact")
+        index_artifact_page(batch, expected_names, seen, selected, skip_expired=skip_expired)
         if len(seen) == total:
-            return matches
+            return {name: identifier for name, identifier in selected.items() if identifier is not None}
     raise controller.EventError("Status artifact inventory exceeded its page bound")
 
 
