@@ -1,11 +1,8 @@
 package prmetadata
 
 import (
-	"regexp"
 	"strings"
 )
-
-var markdownImageReference = regexp.MustCompile(`^\[((?:\\[\s\S]|[^\[\]\\])*)\]`)
 
 // An inline image description is rendered as alt text, unlike a link label.
 // Leave unmatched image delimiters as ordinary prose.
@@ -32,14 +29,13 @@ func imageReferenceEnd(source string, labelEnd int, references map[string]struct
 	}
 	label := source[:labelEnd-1]
 	end := labelEnd
-	if ref := markdownImageReference.FindStringSubmatch(source[labelEnd:]); len(ref) > 0 {
+	if ref := markdownReferenceUse.FindStringSubmatch(source[labelEnd:]); len(ref) > 0 {
 		end += len(ref[0])
 		if ref[1] != "" {
 			label = ref[1]
 		}
 	}
-	_, found := references[normalizeReferenceLabel(label)]
-	return end, found
+	return end, referenceLabelResolves(label, references)
 }
 
 func imageLabelEnd(source string) int {

@@ -3,9 +3,14 @@ package prmetadata
 import (
 	"regexp"
 	"strings"
-	"unicode/utf8"
 )
 
+// GitHub's PR renderer accepts up to 1000 bytes between the brackets.
+const maxReferenceLabelBytes = 1000
+const maxReferenceLabelSource = maxReferenceLabelBytes + len("[]")
+
+var markdownReferenceUse = regexp.MustCompile(`^\[((?:\\[\s\S]|[^\[\]\\])*)\]`)
+var unfinishedReferenceLabel = regexp.MustCompile(`^(?:\\[\s\S]|[^\[\]\\])*\\?$`)
 var markdownReferenceLabel = regexp.MustCompile(`^ {0,3}\[((?:\\[\s\S]|[^\[\]\\])+)\]:`)
 var markdownAngleDestination = regexp.MustCompile(`^<(?:\\[^\r\n]|[^<>\r\n\\])*>`)
 var markdownLinkTitle = regexp.MustCompile(`^(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\))`)
@@ -18,7 +23,7 @@ func markdownLinkReferenceEnd(line string, following []string) (int, string) {
 	}
 	source := markdownParagraphSource(line, following)
 	label := markdownReferenceLabel.FindStringSubmatch(source)
-	if len(label) == 0 || strings.TrimSpace(label[1]) == "" || utf8.RuneCountInString(label[1]) > 999 {
+	if len(label) == 0 || strings.TrimSpace(label[1]) == "" || len(label[1]) > maxReferenceLabelBytes {
 		return 0, ""
 	}
 	destination := skipReferenceSpace(source[len(label[0]):])
@@ -34,6 +39,90 @@ func markdownLinkReferenceEnd(line string, following []string) (int, string) {
 
 func normalizeReferenceLabel(label string) string {
 	return strings.ToUpper(strings.Join(strings.Fields(label), " "))
+}
+
+type markdownLinkLabel struct {
+	text      string
+	closeLine int
+	closeTail int
+}
+
+func (b *markdownBlock) openingLinkLabel(line string, following []string) markdownLinkLabel {
+	label, end, found := b.referenceUseLabel(line, following)
+	if !found {
+		return markdownLinkLabel{}
+	}
+	closeLine := line
+	if end.line > 0 {
+		closeLine, _ = b.contentWithinContainers(strings.TrimSuffix(following[end.line-1], "\r"))
+	}
+	// Bind a shortcut candidate to its own closing bracket. Inline code
+	// and HTML can make an earlier raw bracket literal.
+	return markdownLinkLabel{text: label, closeLine: b.sourceLine + end.line, closeTail: len(closeLine) - end.column}
+}
+
+func (b *markdownBlock) afterReferenceLink(line string, following []string, label markdownLinkLabel) string {
+	text := ""
+	if label.closeLine == b.sourceLine && label.closeTail == len(line) {
+		text = label.text
+	}
+	ref, end, explicit := b.referenceUseLabel(line, following)
+	if ref != "" {
+		text = ref
+	}
+	if !referenceLabelResolves(text, b.references) {
+		return line
+	}
+	// A link inside an active label makes every enclosing link inactive.
+	// Its already-scanned text stays visible. Only the explicit reference
+	// suffix is skipped.
+	b.linkLabels = b.linkLabels[:0]
+	if explicit {
+		return b.afterInlineRange(line, end)
+	}
+	return line
+}
+
+func (b *markdownBlock) referenceUseLabel(line string, following []string) (string, inlineEnd, bool) {
+	if len(b.references) == 0 || !strings.HasPrefix(line, "[") {
+		return "", inlineEnd{}, false
+	}
+	source := line[:min(len(line), maxReferenceLabelSource)]
+	if len(following) > 0 && len(source)+1 < maxReferenceLabelSource && unfinishedReferenceLabel.MatchString(source[1:]) {
+		source = b.extendReferenceLabel(source, following)
+	}
+	label := markdownReferenceUse.FindStringSubmatch(source)
+	if len(label) == 0 || len(label[1]) > maxReferenceLabelBytes {
+		return "", inlineEnd{}, false
+	}
+	return label[1], inlineEndAt(label[0]), true
+}
+
+func (b *markdownBlock) extendReferenceLabel(first string, following []string) string {
+	var source strings.Builder
+	source.WriteString(first)
+	for i, rawLine := range following {
+		line, _ := b.contentWithinContainers(strings.TrimSuffix(rawLine, "\r"))
+		remaining := maxReferenceLabelSource - source.Len() - 1
+		if remaining <= 0 || breaksMarkdownParagraph(line) || b.startsTable(line, following[i+1:]) {
+			break
+		}
+		line = line[:min(len(line), remaining)]
+		source.WriteByte('\n')
+		source.WriteString(line)
+		if !unfinishedReferenceLabel.MatchString(line) {
+			break
+		}
+	}
+	return source.String()
+}
+
+func referenceLabelResolves(label string, references map[string]struct{}) bool {
+	if label == "" || len(label) > maxReferenceLabelBytes {
+		return false
+	}
+	_, found := references[normalizeReferenceLabel(label)]
+	return found
 }
 
 func skipReferenceSpace(source string) string {
