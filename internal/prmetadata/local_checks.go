@@ -12,7 +12,8 @@ const markdownDelimiterChars = "<`\\[]!"
 var fullHeadSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var markdownCommentBlock = regexp.MustCompile("^ {0,3}<!--")
 var markdownFence = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
-var markdownParagraphMarker = regexp.MustCompile(`^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-+*]|1[.)])[ \t]+[^ \t]|(?:=+|-+)[ \t]*$)`)
+var markdownATXHeading = regexp.MustCompile(`^ {0,3}#{1,6}(?:[ \t]|$)`)
+var markdownParagraphMarker = regexp.MustCompile(`^ {0,3}(?:>|(?:[-+*]|1[.)])[ \t]+[^ \t]|(?:=+|-+)[ \t]*$)`)
 var markdownRawTextStart = regexp.MustCompile(`(?i)^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)`)
 var markdownRawTextEnd = regexp.MustCompile(`(?i)</(?:pre|script|style|textarea)>`)
 var markdownHTMLTagStart = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9-]*(?:[ \t/>]|$)`)
@@ -111,6 +112,9 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 	}
 	startsComment := markdownCommentBlock.MatchString(content)
 	b.paragraph = !b.rawComment && !startsComment && !markdownBlankLine(content) && !markdownParagraphBreak(content)
+	if markdownATXHeading.MatchString(content) {
+		following = nil
+	}
 	return b.skipComments(content, following, startsComment) || preformatted
 }
 
@@ -323,7 +327,7 @@ func breaksMarkdownParagraph(line string) bool {
 }
 
 func markdownParagraphBreak(line string) bool {
-	return markdownParagraphMarker.MatchString(line) || markdownThematicBreak.MatchString(line)
+	return markdownATXHeading.MatchString(line) || markdownParagraphMarker.MatchString(line) || markdownThematicBreak.MatchString(line)
 }
 
 func markdownParagraphSource(line string, following []string) string {
