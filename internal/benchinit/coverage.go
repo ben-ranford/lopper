@@ -46,10 +46,10 @@ func VerifyCoverageWithStorage(packages []*Package, covered []Symbol, storage ma
 
 func inventoryInitializers(pkg *Package, expected map[Symbol]bool, storage map[Symbol]string) error {
 	if len(pkg.initFunctions) != 0 {
-		return fmt.Errorf("%w: changed package %s has explicit init functions", ErrHarnessChanged, pkg.path)
+		return fmt.Errorf("changed package %s has explicit init functions", pkg.path)
 	}
 	if len(pkg.info.InitOrder) != len(pkg.initializers) {
-		return fmt.Errorf("%w: changed package %s has blank or multi-target initialization", ErrHarnessChanged, pkg.path)
+		return fmt.Errorf("changed package %s has blank or multi-target initialization", pkg.path)
 	}
 	for name := range pkg.variables {
 		symbol := Symbol{Package: pkg.path, Name: name}

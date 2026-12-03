@@ -125,7 +125,7 @@ func BenchmarkValue(b *testing.B) {
 		{"changed fixture", "benchpkg/fixture.txt", "changed benchmark input\n", reviewedMoveMismatch, false, ""},
 		{"changed workload", "benchpkg/bench_test.go", strings.Replace(benchmark, "sink +=", "sink -=", 1), reviewedMoveMismatch, false, ""},
 		{"changed initializer value", "benchpkg/values/values.go", strings.Replace(moved, "{3, 5}", "{3, 7}", 1), "typed initializer forms differ", true, "1"},
-		{"unmapped explicit initializer", "benchpkg/values/values.go", moved + "func init() { _ = Values }\n", "has explicit init functions", true, "1"},
+		{"unmapped explicit initializer", "benchpkg/values/values.go", moved + "func init() { _ = Values }\n", "has explicit init functions", true, "2"},
 		{"incomplete initializer mapping", "benchpkg/values/values.go", moved + "var Extra = 7\n", "uncovered symbols", true, "2"},
 		{"unverified implicit storage", "benchpkg/values/values.go", moved + "var Extra int\n", "unsupported implicit zero initialization", true, "2"},
 	} {

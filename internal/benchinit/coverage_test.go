@@ -1,6 +1,7 @@
 package benchinit
 
 import (
+	"errors"
 	"go/importer"
 	"strings"
 	"testing"
@@ -41,8 +42,12 @@ func TestVerifyCoverageRejectsUnsupportedPackageInitialization(t *testing.T) {
 		{"func init(){}", "explicit init functions"},
 	} {
 		pkg := checked(t, "fixture", "package fixture\n"+test.src, importer.Default())
-		if err := VerifyCoverage([]*Package{pkg}, nil); err == nil || !strings.Contains(err.Error(), test.want) {
+		err := VerifyCoverage([]*Package{pkg}, nil)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("wanted %q for %q, got %v", test.want, test.src, err)
+		}
+		if errors.Is(err, ErrHarnessChanged) {
+			t.Fatalf("unsupported initialization %q was classified as a verified change: %v", test.src, err)
 		}
 	}
 }
