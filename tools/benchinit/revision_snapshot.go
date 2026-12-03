@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -70,15 +71,15 @@ func readSnapshotTree(tree string) ([]snapshotBlob, string, error) {
 }
 
 type boundedCommandBuffer struct {
-	bytes.Buffer
-	limit int
+	buffer bytes.Buffer
+	limit  int
 }
 
 func (output *boundedCommandBuffer) Write(data []byte) (int, error) {
-	if len(data) > output.limit-output.Len() {
+	if len(data) > output.limit-output.buffer.Len() {
 		return 0, fmt.Errorf("command output exceeded the supported size")
 	}
-	return output.Buffer.Write(data)
+	return output.buffer.Write(data)
 }
 
 func boundedCommandOutput(cmd *exec.Cmd, limit int) ([]byte, error) {
@@ -88,31 +89,26 @@ func boundedCommandOutput(cmd *exec.Cmd, limit int) ([]byte, error) {
 	if err := cmd.Run(); err != nil {
 		return nil, err
 	}
-	return output.Bytes(), nil
+	return output.buffer.Bytes(), nil
 }
 
-func unpackSnapshot(blobs []snapshotBlob, data []byte, destination string) error {
+func unpackSnapshot(blobs []snapshotBlob, data []byte, destination string) (err error) {
+	if err := os.MkdirAll(destination, 0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(destination)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
 	for _, blob := range blobs {
 		header, remaining, found := bytes.Cut(data, []byte("\n"))
 		if !found || string(header) != fmt.Sprintf("%s blob %d", blob.id, blob.size) ||
 			len(remaining) <= blob.size || remaining[blob.size] != '\n' {
 			return fmt.Errorf("Git blob framing differs for %q", blob.name)
 		}
-		path := filepath.Join(destination, blob.name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		if err := writeSnapshotBlob(root, blob.name, remaining[:blob.size]); err != nil {
 			return err
-		}
-		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		_, writeErr := file.Write(remaining[:blob.size])
-		closeErr := file.Close()
-		if writeErr != nil {
-			return writeErr
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 		data = remaining[blob.size+1:]
 	}
@@ -120,4 +116,16 @@ func unpackSnapshot(blobs []snapshotBlob, data []byte, destination string) error
 		return fmt.Errorf("unexpected trailing Git snapshot bytes")
 	}
 	return nil
+}
+
+func writeSnapshotBlob(root *os.Root, name string, data []byte) error {
+	if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return err
+	}
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(data)
+	return errors.Join(writeErr, file.Close())
 }

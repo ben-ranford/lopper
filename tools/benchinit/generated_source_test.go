@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,7 +110,43 @@ func TestRevisionSnapshotValidatesGitObjectStream(t *testing.T) {
 	if err != nil || string(file) != "00" {
 		t.Fatalf("Git object differs from the written snapshot: %q %v", file, err)
 	}
-	if err := unpackSnapshot(blobs, obj, destination); !os.IsExist(err) {
+	if err := unpackSnapshot(blobs, obj, destination); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("allowed an existing tree entry to be replaced: %v", err)
+	}
+}
+
+func TestPrivateSnapshotCannotWriteOutsideItsRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "checkout")
+	blob := snapshotBlob{name: filepath.Join("..", "outside.txt"), id: strings.Repeat("a", 40), size: 2}
+	data := []byte(blob.id + " blob 2\n00\n")
+	if err := unpackSnapshot([]snapshotBlob{blob}, data, root); err == nil {
+		t.Fatal("snapshot writer wrote beyond its allocated root")
+	}
+	if _, err := os.Stat(filepath.Join(parent, "outside.txt")); !os.IsNotExist(err) {
+		t.Fatalf("found an unexpected file outside the snapshot: %v", err)
+	}
+}
+
+func TestBoundedCommandOutputChecksSubprocessPipe(t *testing.T) {
+	tree := t.TempDir()
+	gitVersion := func(limit int) ([]byte, error) {
+		cmd := gitObjectCommand(t.Context(), tree, "--version")
+		return boundedCommandOutput(cmd, limit)
+	}
+	got, err := gitVersion(128)
+	if err != nil || !bytes.HasPrefix(got, []byte("git version ")) {
+		t.Fatalf("could not read a small Git response: %q %v", got, err)
+	}
+	_, err = gitVersion(len(got) - 1)
+	wantEvidenceError(t, err, "command output exceeded the supported size")
+}
+
+func TestGeneratedGoProcessRejectsMissingExecutableIdentity(t *testing.T) {
+	_, err := newGeneratedGoProcess(t.Context(), "relative-go", sha256Digest([]byte("fixture")))
+	wantEvidenceError(t, err, "validated Go executable is required")
+	_, err = newGeneratedGoProcess(t.Context(), filepath.Join(t.TempDir(), "missing-go"), sha256Digest([]byte("fixture")))
+	if err == nil {
+		t.Fatal("constructed a process for a missing executable")
 	}
 }
