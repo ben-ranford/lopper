@@ -95,6 +95,11 @@ type markdownBlock struct {
 }
 
 func (b *markdownBlock) skip(line string, following []string) bool {
+	// A verified definition can include lazy continuation lines without container markers.
+	if b.referenceLines > 0 {
+		b.referenceLines--
+		return true
+	}
 	content := b.containerContent(line)
 	preformatted := len(b.preformatted) > 0
 	if markdownBlankLine(content) {
@@ -141,10 +146,6 @@ func (b *markdownBlock) skipInlineParagraph(line string, following []string) boo
 }
 
 func (b *markdownBlock) skipContinuingBlock(line, content string, following []string) bool {
-	if b.referenceLines > 0 {
-		b.referenceLines--
-		return true
-	}
 	if b.inlineLiteral.line > 0 {
 		b.inlineLiteral.line--
 		if b.inlineLiteral.line == 0 {
@@ -202,7 +203,7 @@ func (b *markdownBlock) startLiteralBlock(line string, following []string) bool 
 	if b.paragraph {
 		return false
 	}
-	lines, label := markdownLinkReferenceEnd(line, following)
+	lines, label := b.markdownLinkReferenceEnd(line, following)
 	b.referenceLines = lines
 	if label == "" {
 		return false

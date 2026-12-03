@@ -17,11 +17,11 @@ var markdownLinkTitle = regexp.MustCompile(`^(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s
 
 // markdownLinkReferenceEnd recognizes a complete reference definition. A title
 // on a separate line remains visible if it has trailing non-space text.
-func markdownLinkReferenceEnd(line string, following []string) (int, string) {
+func (b *markdownBlock) markdownLinkReferenceEnd(line string, following []string) (int, string) {
 	if !strings.HasPrefix(strings.TrimLeft(line, " "), "[") {
 		return 0, ""
 	}
-	source := markdownParagraphSource(line, following)
+	source := markdownParagraphSource(line, b.inlineContainerLines(following))
 	label := markdownReferenceLabel.FindStringSubmatch(source)
 	if len(label) == 0 || strings.TrimSpace(label[1]) == "" || len(label[1]) > maxReferenceLabelBytes {
 		return 0, ""
