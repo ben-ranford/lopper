@@ -185,12 +185,22 @@ function shellWordStartsCommand(frame) {
     !shellInCasePattern(frame) && SHELL_COMPOUND_LIST_PREFIXES.has(frame.word);
 }
 
+function startShellCase(frame) {
+  if (frame.caseMode) frame.enclosingCase = { mode: frame.caseMode, parent: frame.enclosingCase };
+  frame.caseMode = 'word';
+}
+
+function endShellCase(frame) {
+  frame.caseMode = frame.enclosingCase?.mode;
+  frame.enclosingCase = frame.enclosingCase?.parent;
+}
+
 function finishShellWord(state) {
   const frame = shellCurrentCommandFrame(state);
   if (!frame || (!frame.word && frame.wordEligible)) return;
-  if (frame.word === 'case' && frame.commandStart && frame.wordEligible && !shellInCasePattern(frame)) frame.caseMode = 'word';
+  if (frame.word === 'case' && frame.commandStart && frame.wordEligible && !shellInCasePattern(frame)) startShellCase(frame);
   else if (frame.word === 'in' && frame.caseMode === 'word') frame.caseMode = 'pattern';
-  else if (shellWordClosesCase(frame)) frame.caseMode = undefined;
+  else if (shellWordClosesCase(frame)) endShellCase(frame);
   frame.commandStart = shellWordStartsCommand(frame);
   frame.word = '';
   frame.wordEligible = true;
