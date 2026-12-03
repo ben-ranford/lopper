@@ -8,8 +8,9 @@ import (
 	"fmt"
 	"go/types"
 	"io"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/ben-ranford/lopper/internal/benchinit"
@@ -24,7 +25,7 @@ type compilerPackage struct {
 	Imports                                []string
 	ImportMap                              map[string]string
 	GoFiles, CompiledGoFiles, CgoFiles, CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles,
-	SwigFiles, SwigCXXFiles, SysoFiles []string
+	SwigFiles, SwigCXXFiles, SysoFiles, EmbedFiles []string
 	Module *struct{ GoVersion string }
 }
 
@@ -35,6 +36,7 @@ type inputRecord struct {
 type packageRecord struct {
 	Variant, CompilerPath, Name, ForTest, ExportSHA256 string
 	Imports, Opaque                                    []string
+	ImportMap                                          map[string]string
 	Inputs                                             []inputRecord
 }
 
@@ -165,8 +167,14 @@ func (cs *compilerSide) bindLinkedPackages() error {
 func (cs *compilerSide) bindPackage(entry packageRecord) error {
 	pkg, ok := cs.graph[entry.Variant]
 	if !ok || pkg.Incomplete || pkg.Error != nil || entry.CompilerPath != compilerPath(entry.Variant) ||
-		pkg.Name != entry.Name || pkg.ForTest != entry.ForTest || !sameSet(uniqueGraphImports(pkg.Imports), entry.Imports) {
+		pkg.Name != entry.Name || pkg.ForTest != entry.ForTest || !sameSet(uniqueGraphImports(pkg.Imports), entry.Imports) ||
+		!maps.Equal(pkg.ImportMap, entry.ImportMap) {
 		return fmt.Errorf("compiler graph and inventory disagree about %q", entry.Variant)
+	}
+	for source, variant := range entry.ImportMap {
+		if source == "" || source == variant || !slices.Contains(entry.Imports, variant) {
+			return fmt.Errorf("invalid source import mapping for %q in %s", source, entry.Variant)
+		}
 	}
 	if (pkg.Standard || hasNativeInputs(pkg)) && len(entry.Opaque) == 0 {
 		return fmt.Errorf("unmarked toolchain or native inputs for %s", entry.Variant)
@@ -177,6 +185,9 @@ func (cs *compilerSide) bindPackage(entry packageRecord) error {
 	if err := checkInputRecords(entry); err != nil {
 		return err
 	}
+	// The compiler resolves Imports already; retain the separate source map
+	// as evidence for the importer without remapping graph edges.
+	entry.ImportMap = pkg.ImportMap
 	cs.byCompiler[entry.CompilerPath] = entry.Variant
 	cs.variants[entry.Variant] = entry
 	return nil
@@ -249,8 +260,7 @@ func changedTypedPackages(side, other *compilerSide, generated string) ([]string
 		}
 		changed = append(changed, name)
 	}
-	sort.Strings(changed)
-	return changed, nil
+	return withAffectedImporters(side, generated, changed)
 }
 
 func recordsEqual(a, b packageRecord) bool {

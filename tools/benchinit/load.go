@@ -35,6 +35,9 @@ func (cs *compilerSide) loadPackage(ctx context.Context, variant string) (*bench
 		return checked, nil
 	}
 	pkg := cs.graph[variant]
+	if err := cs.verifyEmbeds(ctx, pkg, entry); err != nil {
+		return nil, err
+	}
 	files, err := cs.readSources(ctx, pkg, entry)
 	if err != nil {
 		return nil, err
@@ -106,7 +109,7 @@ func (cs *compilerSide) readSource(ctx context.Context, pkg compilerPackage, nam
 		data, err = safeio.ReadRegularFileLimit(name, maxCompilerSource)
 		relative += ".go"
 	} else {
-		data, err = cs.readGitSource(ctx, pkg.Dir, relative)
+		data, err = cs.readGitInput(ctx, pkg.Dir, relative, 1)
 	}
 	if err != nil {
 		return benchinit.Source{}, err
@@ -118,7 +121,7 @@ func (cs *compilerSide) readSource(ctx context.Context, pkg compilerPackage, nam
 	return benchinit.Source{Name: relative, Bytes: data, SHA256: digest}, nil
 }
 
-func (cs *compilerSide) readGitSource(ctx context.Context, dir, file string) ([]byte, error) {
+func (cs *compilerSide) readGitInput(ctx context.Context, dir, file string, minBytes int64) ([]byte, error) {
 	tree, err := filepath.Abs(cs.input.tree)
 	if err != nil {
 		return nil, err
@@ -143,7 +146,7 @@ func (cs *compilerSide) readGitSource(ctx context.Context, dir, file string) ([]
 		return nil, fmt.Errorf("missing Git source object: %w", err)
 	}
 	size, err := strconv.ParseInt(strings.TrimSpace(string(info)), 10, 64)
-	if err != nil || size <= 0 || size > maxCompilerSource {
+	if err != nil || size < minBytes || size > maxCompilerSource {
 		return nil, fmt.Errorf("invalid Git source size")
 	}
 	data, err := gitObjectOutput(ctx, tree, "cat-file", "blob", object)

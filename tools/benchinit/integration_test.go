@@ -155,13 +155,23 @@ func assertIncompleteMoveEvidence(t *testing.T, plan movePlan, proof moveProof, 
 		t.Fatal(err)
 	}
 	root := plan.Package + ".test"
+	variant := plan.Package + " [" + root + "]"
+	for _, compiler := range []*compilerSide{before, after} {
+		main := compiler.variants[root]
+		if main.ImportMap[plan.Package] != variant || !slices.Contains(main.Imports, variant) {
+			t.Fatalf("generated test main did not bind its source path to the actual test variant: %+v", main)
+		}
+	}
+	if !slices.Contains(proof.FunctionStorage.Before.Packages, root) || !slices.Contains(proof.FunctionStorage.After.Packages, root) {
+		t.Fatal("mapped test main was omitted from the callback startup closure")
+	}
 	opaque := *before
 	opaque.variants = maps.Clone(before.variants)
 	opaque.variants["unreviewed/native"] = packageRecord{Variant: "unreviewed/native", Opaque: []string{"assembly"}}
 	if _, _, err := changedPackages(&opaque, after, root, plan); err == nil || !strings.Contains(err.Error(), "opaque") {
 		t.Fatalf("removing an opaque package was accepted: %v", err)
 	}
-	if _, err := prepareSide(ctx, before, []string{"missing/variant"}, plan.Initializers, plan.Moves, nil, true); err == nil {
+	if _, err := prepareSide(ctx, before, []string{"missing/variant"}, plan.Initializers, plan.Moves, nil, true, nil); err == nil {
 		t.Fatal("accepted a changed package without selected compiler inputs")
 	}
 	withoutMain := *after

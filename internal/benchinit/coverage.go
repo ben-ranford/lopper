@@ -10,6 +10,12 @@ import (
 // account for. Supply precisely the changed, typed source packages, not the
 // generated test main or otherwise opaque packages.
 func VerifyCoverage(packages []*Package, covered []Symbol) error {
+	return VerifyCoverageWithStorage(packages, covered, nil)
+}
+
+// VerifyCoverageWithStorage accounts for basic storage whose unchanged type,
+// source and embedded files were verified separately on the two revisions.
+func VerifyCoverageWithStorage(packages []*Package, covered []Symbol, storage map[Symbol]string) error {
 	expected := make(map[Symbol]bool)
 	paths := make(map[string]bool, len(packages))
 	for _, pkg := range packages {
@@ -17,7 +23,7 @@ func VerifyCoverage(packages []*Package, covered []Symbol) error {
 			return fmt.Errorf("missing or duplicate changed package")
 		}
 		paths[pkg.path] = true
-		if err := inventoryInitializers(pkg, expected); err != nil {
+		if err := inventoryInitializers(pkg, expected, storage); err != nil {
 			return err
 		}
 	}
@@ -38,18 +44,22 @@ func VerifyCoverage(packages []*Package, covered []Symbol) error {
 	return fmt.Errorf("%w: changed initializer inventory has uncovered symbols: %v", ErrHarnessChanged, missing)
 }
 
-func inventoryInitializers(pkg *Package, expected map[Symbol]bool) error {
+func inventoryInitializers(pkg *Package, expected map[Symbol]bool, storage map[Symbol]string) error {
 	if len(pkg.initFunctions) != 0 {
 		return fmt.Errorf("%w: changed package %s has explicit init functions", ErrHarnessChanged, pkg.path)
 	}
 	if len(pkg.info.InitOrder) != len(pkg.initializers) {
 		return fmt.Errorf("%w: changed package %s has blank or multi-target initialization", ErrHarnessChanged, pkg.path)
 	}
-	for _, name := range pkg.variables {
+	for name := range pkg.variables {
+		symbol := Symbol{Package: pkg.path, Name: name}
 		if _, ok := pkg.initializers[name]; !ok {
+			if storage[symbol] != "" {
+				continue
+			}
 			return fmt.Errorf("%w: changed package %s has unsupported implicit zero initialization for %s", ErrHarnessChanged, pkg.path, name)
 		}
-		expected[Symbol{Package: pkg.path, Name: name}] = true
+		expected[symbol] = true
 	}
 	return nil
 }

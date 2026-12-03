@@ -51,7 +51,7 @@ type Package struct {
 	initializers  map[string]initializer
 	functions     map[string]*ast.FuncDecl
 	initFunctions []*ast.FuncDecl
-	variables     []string
+	variables     map[string]types.Type
 	imports       []string
 }
 
@@ -67,7 +67,7 @@ func CheckPackage(packagePath string, sources []Source, config types.Config) (*P
 		path: packagePath, positions: token.NewFileSet(), sources: make(map[string]Source),
 		info: types.Info{Types: make(map[ast.Expr]types.TypeAndValue), Defs: make(map[*ast.Ident]types.Object),
 			Uses: make(map[*ast.Ident]types.Object), Selections: make(map[*ast.SelectorExpr]*types.Selection)},
-		initializers: make(map[string]initializer), functions: make(map[string]*ast.FuncDecl),
+		variables: make(map[string]types.Type), initializers: make(map[string]initializer), functions: make(map[string]*ast.FuncDecl),
 	}
 	files := make([]*ast.File, 0, len(sources))
 	for _, input := range sources {
@@ -82,8 +82,8 @@ func CheckPackage(packagePath string, sources []Source, config types.Config) (*P
 		return nil, fmt.Errorf("type-check %s: %w", packagePath, err)
 	}
 	for _, name := range checked.Scope().Names() {
-		if _, isVar := checked.Scope().Lookup(name).(*types.Var); isVar {
-			pkg.variables = append(pkg.variables, name)
+		if variable, isVar := checked.Scope().Lookup(name).(*types.Var); isVar {
+			pkg.variables[name] = variable.Type()
 		}
 	}
 

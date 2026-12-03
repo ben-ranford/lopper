@@ -187,6 +187,30 @@ func TestChangedPackageCoverageCannotOmitInitialization(t *testing.T) {
 	}
 }
 
+func TestChangedPackagesRequiresReviewedRemoval(t *testing.T) {
+	const removed = "fixture/old"
+	const generated = "fixture.test"
+	before := &compilerSide{variants: map[string]packageRecord{
+		generated: {Variant: generated, Imports: []string{removed}},
+		removed:   {Variant: removed},
+	}}
+	after := &compilerSide{variants: map[string]packageRecord{generated: {Variant: generated}}}
+	if _, _, err := changedPackages(before, after, generated, movePlan{}); err == nil ||
+		!strings.Contains(err.Error(), "base=[fixture/old] head=[]") {
+		t.Fatalf("unreviewed removal should appear in the base inventory: %v", err)
+	}
+	plan := movePlan{BaseChanged: []string{removed}}
+	base, head, err := changedPackages(before, after, generated, plan)
+	if err != nil || !sameSet(base, plan.BaseChanged) || len(head) != 0 {
+		t.Fatalf("reviewed typed removal rejected: %v %v %v", base, head, err)
+	}
+	before.variants[removed] = packageRecord{Variant: removed, Opaque: []string{"native"}}
+	if _, _, err := changedPackages(before, after, generated, plan); err == nil ||
+		!strings.Contains(err.Error(), "unsupported changed opaque or native package "+removed) {
+		t.Fatalf("opaque removal accepted despite incomplete evidence: %v", err)
+	}
+}
+
 func TestChangedPackagesPreservesRetainedInitializationOrder(t *testing.T) {
 	const root = "example.test"
 	stable := packageRecord{Variant: "example/stable", ExportSHA256: "base-archive",
@@ -256,20 +280,28 @@ func TestCallbackMappingsMustBeUsedOnce(t *testing.T) {
 		After:  benchinit.Symbol{Package: "fixture", Name: "new"},
 	}
 	callbacks := []benchinit.SourcePair{{Symbols: move}}
+	retainedSymbol := benchinit.Symbol{Package: "fixture", Name: "retained"}
+	retained := benchinit.Pair{Before: retainedSymbol, After: retainedSymbol}
+	withRetained := []benchinit.SourcePair{{Symbols: move}, {Symbols: retained}}
 	if err := verifySymbolMoves([]benchinit.Pair{move}, callbacks); err != nil {
 		t.Fatal(err)
 	}
+	if err := verifySymbolMoves([]benchinit.Pair{retained, move}, withRetained); err != nil {
+		t.Fatalf("explicit unchanged callback mapping was rejected: %v", err)
+	}
 	for _, c := range []struct {
-		name      string
-		moves     []benchinit.Pair
-		callbacks []benchinit.SourcePair
+		name, want string
+		moves      []benchinit.Pair
+		callbacks  []benchinit.SourcePair
 	}{
-		{"unused", []benchinit.Pair{move}, nil},
-		{"duplicate", []benchinit.Pair{move, move}, callbacks},
+		{"unused", "duplicate or unused", []benchinit.Pair{move}, nil},
+		{"duplicate", "duplicate or unused", []benchinit.Pair{move, move}, callbacks},
+		{"omitted", "omits 1 callback", nil, callbacks},
+		{"unlisted unchanged callback", "omits 1 callback", []benchinit.Pair{move}, withRetained},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if err := verifySymbolMoves(c.moves, c.callbacks); err == nil {
-				t.Fatal("accepted unverifiable callback movement")
+			if err := verifySymbolMoves(c.moves, c.callbacks); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("wanted %q for unverifiable callback movement, got %v", c.want, err)
 			}
 		})
 	}

@@ -120,11 +120,54 @@ func TestCompilerPackagesRejectIncompleteAndUnlinkedEvidence(t *testing.T) {
 		{"empty compiler import", "compiler graph and inventory disagree",
 			[]packageRecord{{Variant: root, CompilerPath: root, Name: "main", Imports: []string{"dep"}}},
 			map[string]compilerPackage{root: {Name: "main", Imports: []string{""}}}},
+		{"source mapping outside direct dependencies", "invalid source import mapping",
+			[]packageRecord{{Variant: root, CompilerPath: root, Name: "main",
+				Imports: []string{"dep"}, ImportMap: map[string]string{"source/dep": "unlinked"}}},
+			map[string]compilerPackage{root: {Name: "main", Imports: []string{"dep"},
+				ImportMap: map[string]string{"source/dep": "unlinked"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			side := compilerSide{inventory: initInventory{Package: strings.TrimSuffix(root, ".test"), Packages: tc.inventory}, graph: tc.graph,
 				variants: make(map[string]packageRecord), byCompiler: make(map[string]string)}
 			wantEvidenceError(t, side.bindLinkedPackages(), tc.want)
+		})
+	}
+}
+
+func TestCompilerImportMapBindsResolvedDependency(t *testing.T) {
+	const root = "example.test/fixture.test"
+	const source = "example.test/fixture"
+	const variant = source + " [" + root + "]"
+	linked := map[string]compilerPackage{
+		root:    {Name: "main", Imports: []string{variant}, ImportMap: map[string]string{source: variant}},
+		variant: {Name: "fixture", ForTest: source},
+	}
+	for _, tc := range []struct {
+		name, want string
+		entry      packageRecord
+	}{
+		{"same source mapping", "", packageRecord{Variant: root, CompilerPath: root, Name: "main",
+			Imports: []string{variant}, ImportMap: map[string]string{source: variant}}},
+		{"missing source mapping", "compiler graph and inventory disagree", packageRecord{Variant: root, CompilerPath: root,
+			Name: "main", Imports: []string{variant}}},
+		{"different source mapping with the same edge", "compiler graph and inventory disagree", packageRecord{Variant: root,
+			CompilerPath: root, Name: "main", Imports: []string{variant}, ImportMap: map[string]string{"other/source": variant}}},
+		{"source paths used as dependency edges", "compiler graph and inventory disagree", packageRecord{Variant: root,
+			CompilerPath: root, Name: "main", Imports: []string{source}, ImportMap: map[string]string{source: variant}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			side := compilerSide{
+				graph: linked, variants: make(map[string]packageRecord), byCompiler: make(map[string]string),
+				inventory: initInventory{Package: source, Packages: []packageRecord{
+					tc.entry, {Variant: variant, CompilerPath: source, Name: "fixture", ForTest: source},
+				}},
+			}
+			err := side.bindLinkedPackages()
+			if tc.want != "" {
+				wantEvidenceError(t, err, tc.want)
+			} else if err != nil || side.variants[root].ImportMap[source] != variant {
+				t.Fatalf("resolved import did not bind: %v", err)
+			}
 		})
 	}
 }
@@ -186,7 +229,7 @@ func TestCompilerSourcesRejectNonCheckoutAndNonFileInputs(t *testing.T) {
 		{tree, "another", "could not read an exact Git source blob"},
 	} {
 		t.Run(tc.file+tc.want, func(t *testing.T) {
-			_, err := side.readGitSource(ctx, tc.dir, tc.file)
+			_, err := side.readGitInput(ctx, tc.dir, tc.file, 1)
 			if tc.want == "no such file" {
 				if !os.IsNotExist(err) {
 					t.Fatalf("expected a nonexistent compiler directory, got %v", err)
@@ -197,7 +240,7 @@ func TestCompilerSourcesRejectNonCheckoutAndNonFileInputs(t *testing.T) {
 		})
 	}
 	side.input.tree = filepath.Join(outside, "absent")
-	if _, err := side.readGitSource(ctx, tree, "first.go"); !os.IsNotExist(err) {
+	if _, err := side.readGitInput(ctx, tree, "first.go", 1); !os.IsNotExist(err) {
 		t.Fatalf("expected a nonexistent checkout, got %v", err)
 	}
 }

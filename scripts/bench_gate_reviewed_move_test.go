@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -179,6 +180,7 @@ func copyReviewedMoveVerifier(t *testing.T, fixture *benchGateFixture) {
 
 func reviewedMovePlan(t *testing.T, mapping reviewedMovePair) string {
 	t.Helper()
+	const externalBenchmarkVariant = reviewedMovePackage + "_test [" + reviewedMovePackage + ".test]"
 	plan := struct {
 		Schema, Package, Selection string
 		BaseChanged, HeadChanged   []string
@@ -188,8 +190,8 @@ func reviewedMovePlan(t *testing.T, mapping reviewedMovePair) string {
 		Schema:       "benchmark-initializer-move-v1",
 		Package:      reviewedMovePackage,
 		Selection:    reviewedMoveSelection,
-		BaseChanged:  []string{reviewedMovePackage},
-		HeadChanged:  []string{reviewedMovePackage, reviewedMoveTarget},
+		BaseChanged:  []string{reviewedMovePackage, externalBenchmarkVariant},
+		HeadChanged:  []string{reviewedMovePackage, reviewedMoveTarget, externalBenchmarkVariant},
 		Initializers: []reviewedMovePair{mapping},
 		HeadAliases:  []struct{ Alias, Target reviewedMoveSymbol }{{Alias: mapping.Before, Target: mapping.After}},
 	}
@@ -245,6 +247,10 @@ func reviewedMoveWorkload(t *testing.T, output string, equal bool) string {
 type reviewedMoveSymbol struct{ Package, Name string }
 type reviewedMovePair struct{ Before, After reviewedMoveSymbol }
 type reviewedMoveSourcePair struct{ Symbols reviewedMovePair }
+type reviewedMoveStorage struct {
+	Symbol reviewedMoveSymbol
+	Type   string
+}
 
 type reviewedMoveReceipt struct {
 	base, head, workload, policy, plan string
@@ -304,6 +310,7 @@ func reviewedMoveProofDigest(t *testing.T, output, planDigest string, receipt re
 		Schema, Package, Selection, PlanSHA256, BaseRevision, HeadRevision string
 		TypedInitializers                                                  struct{ Initializers []reviewedMoveSourcePair }
 		HeadAliases                                                        []reviewedMoveSourcePair
+		RetainedBasicStorage                                               []reviewedMoveStorage
 	}
 	if err := decoder.Decode(&proof); err != nil {
 		t.Fatal(err)
@@ -313,6 +320,11 @@ func reviewedMoveProofDigest(t *testing.T, output, planDigest string, receipt re
 		len(proof.TypedInitializers.Initializers) != 1 || proof.TypedInitializers.Initializers[0].Symbols != receipt.mapping ||
 		len(proof.HeadAliases) != 1 || proof.HeadAliases[0].Symbols != receipt.mapping {
 		t.Fatalf("unexpected protected compiler proof: %+v", proof)
+	}
+	const external = reviewedMovePackage + "_test"
+	wantStorage := []reviewedMoveStorage{{reviewedMoveSymbol{external, "fixture"}, "string"}, {reviewedMoveSymbol{external, "sink"}, "int"}}
+	if !slices.Equal(proof.RetainedBasicStorage, wantStorage) {
+		t.Fatalf("retained storage = %+v, want %+v", proof.RetainedBasicStorage, wantStorage)
 	}
 	end := int(decoder.InputOffset())
 	if end >= len(proofAndLog) || proofAndLog[end] != '\n' {

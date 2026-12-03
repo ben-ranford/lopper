@@ -14,6 +14,7 @@ type moveProof struct {
 	BaseGraphSHA256, HeadGraphSHA256         string
 	BaseInventorySHA256, HeadInventorySHA256 string
 	BaseChanged, HeadChanged                 []string
+	RetainedBasicStorage                     []benchinit.StorageIdentity
 	TypedInitializers                        benchinit.Comparison
 	BaseAliases, HeadAliases                 []benchinit.SourcePair
 	GeneratedStartup                         benchinit.GeneratedStartup
@@ -29,11 +30,15 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 	if err != nil {
 		return moveProof{}, err
 	}
-	base, err := prepareSide(ctx, before, left, plan.Initializers, plan.Moves, plan.BaseAliases, true)
+	storage, identities, err := retainedBasicStorage(ctx, before, after, left)
+	if err != nil {
+		return moveProof{}, err
+	}
+	base, err := prepareSide(ctx, before, left, plan.Initializers, plan.Moves, plan.BaseAliases, true, storage)
 	if err != nil {
 		return moveProof{}, fmt.Errorf("base changed packages: %w", err)
 	}
-	head, err := prepareSide(ctx, after, right, plan.Initializers, plan.Moves, plan.HeadAliases, false)
+	head, err := prepareSide(ctx, after, right, plan.Initializers, plan.Moves, plan.HeadAliases, false, storage)
 	if err != nil {
 		return moveProof{}, fmt.Errorf("head changed packages: %w", err)
 	}
@@ -66,7 +71,7 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 		BaseRevision: before.input.revision, HeadRevision: after.input.revision,
 		BaseGraphSHA256: before.input.graph.digest, HeadGraphSHA256: after.input.graph.digest,
 		BaseInventorySHA256: before.input.inventory.digest, HeadInventorySHA256: after.input.inventory.digest,
-		BaseChanged: left, HeadChanged: right, TypedInitializers: forms, BaseAliases: baseAliases, HeadAliases: headAliases,
+		BaseChanged: left, HeadChanged: right, RetainedBasicStorage: identities, TypedInitializers: forms, BaseAliases: baseAliases, HeadAliases: headAliases,
 		GeneratedStartup: generated, FunctionStorage: callbacks,
 	}, nil
 }
@@ -102,7 +107,7 @@ func retainedInitializationOrder(side, other *compilerSide, generated string) []
 	return order
 }
 
-func prepareSide(ctx context.Context, side *compilerSide, changed []string, pairs, moves []benchinit.Pair, aliases []alias, base bool) ([]*benchinit.Package, error) {
+func prepareSide(ctx context.Context, side *compilerSide, changed []string, pairs, moves []benchinit.Pair, aliases []alias, base bool, storage map[benchinit.Symbol]string) ([]*benchinit.Package, error) {
 	packages := make([]*benchinit.Package, 0, len(changed))
 	for _, variant := range changed {
 		loaded, err := side.loadPackage(ctx, variant)
@@ -115,7 +120,7 @@ func prepareSide(ctx context.Context, side *compilerSide, changed []string, pair
 	if err != nil {
 		return nil, err
 	}
-	if err := benchinit.VerifyCoverage(packages, covered); err != nil {
+	if err := benchinit.VerifyCoverageWithStorage(packages, covered, storage); err != nil {
 		return nil, err
 	}
 	for _, pair := range moves {
@@ -171,6 +176,9 @@ func verifySymbolMoves(moves []benchinit.Pair, callbacks []benchinit.SourcePair)
 		}
 		delete(proven, move)
 	}
+	if len(proven) != 0 {
+		return fmt.Errorf("reviewed plan omits %d callback mapping(s)", len(proven))
+	}
 	return nil
 }
 
@@ -224,6 +232,7 @@ func (cs *compilerSide) startupGraph(ctx context.Context, root string, forms ben
 		todo = append(todo, cs.byCompiler[sideSymbol(row.Symbols, base).Package])
 	}
 	for id, pkg := range cs.variants {
+		// The bound inventory already lists resolved compiler variants.
 		for _, imported := range pkg.Imports {
 			reverse[imported] = append(reverse[imported], id)
 		}

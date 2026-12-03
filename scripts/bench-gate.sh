@@ -601,6 +601,7 @@ type initPackageEvidence struct {
 	Name         string
 	ForTest      string
 	Imports      []string
+	ImportMap    map[string]string
 	Inputs       []initInputEvidence
 	ExportSHA256 string
 	Opaque       []string
@@ -845,7 +846,12 @@ func initPackageSchedule(packages map[string]*initGraphPackage, testMain string)
 			}
 			return nil, nil, fmt.Errorf("ambiguous linked variants of %q", path)
 		}
+		if err := validateInitImportMap(pkg); err != nil {
+			return nil, nil, err
+		}
 		reachable[path] = pkg
+		// go list reports resolved variants in Imports. ImportMap separately
+		// translates the import strings written in Go source.
 		queue = append(queue, pkg.Imports...)
 	}
 	sorted := make([]*initGraphPackage, 0, len(reachable))
@@ -872,6 +878,15 @@ func initPackageSchedule(packages map[string]*initGraphPackage, testMain string)
 		}
 	}
 	return order, reachable, nil
+}
+
+func validateInitImportMap(pkg *initGraphPackage) error {
+	for source, variant := range pkg.ImportMap {
+		if source == "" || source == variant || !slices.Contains(pkg.Imports, variant) {
+			return fmt.Errorf("invalid source import mapping for %q in %s", source, pkg.ImportPath)
+		}
+	}
+	return nil
 }
 
 func initDependenciesReady(pkg *initGraphPackage, initialized map[string]bool) bool {
@@ -939,7 +954,7 @@ func initFileSHA256(name string) (_ string, err error) {
 func packageInitializationEvidence(pkg *initGraphPackage, reachable map[string]*initGraphPackage, sizes types.Sizes) (initPackageEvidence, error) {
 	evidence := initPackageEvidence{
 		Variant: pkg.ImportPath, CompilerPath: initCompilerPath(pkg.ImportPath), Name: pkg.Name,
-		ForTest: pkg.ForTest, Imports: uniqueInitImports(pkg.Imports),
+		ForTest: pkg.ForTest, Imports: uniqueInitImports(pkg.Imports), ImportMap: pkg.ImportMap,
 	}
 	files, names, err := collectInitInputs(pkg, &evidence)
 	if err != nil {
@@ -1021,11 +1036,12 @@ func typedPackageInitializers(pkg *initGraphPackage, reachable map[string]*initG
 		parsed = append(parsed, node)
 	}
 	importer := importer.ForCompiler(positions, "gc", func(path string) (io.ReadCloser, error) {
-		if variant := pkg.ImportMap[path]; variant != "" {
-			path = initCompilerPath(variant)
+		variant := path
+		if mapped := pkg.ImportMap[path]; mapped != "" {
+			variant = mapped
 		}
-		dependency := reachable[path]
-		if dependency == nil || dependency.Export == "" {
+		dependency := reachable[initCompilerPath(variant)]
+		if !slices.Contains(pkg.Imports, variant) || dependency == nil || dependency.ImportPath != variant || dependency.Export == "" {
 			return nil, fmt.Errorf("missing export data for linked import %q", path)
 		}
 		return os.Open(dependency.Export)
