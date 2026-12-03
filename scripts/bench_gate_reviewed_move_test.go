@@ -1,0 +1,298 @@
+package scripts
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/ben-ranford/lopper/internal/benchinit"
+)
+
+const (
+	reviewedMovePackage    = "github.com/ben-ranford/lopper/benchpkg"
+	reviewedMoveTarget     = reviewedMovePackage + "/values"
+	reviewedMoveSelection  = "^(BenchmarkValue)$"
+	reviewedMoveMismatch   = "does not match the resolved head harness fingerprint"
+	reviewedMoveProofError = "protected benchmark move for package '" + reviewedMovePackage + "' could not be verified"
+)
+
+func TestBenchGateRequiresProtectedBenchmarkMoveEvidence(t *testing.T) {
+	t.Setenv("MEMORY_BENCH_INIT_EVIDENCE_DIR", "")
+	fixture := newBenchGateFixture(t, "benchpkg")
+	copyReviewedMoveVerifier(t, &fixture)
+	fixture.writeFile(".gitignore", "/.artifacts/\n")
+
+	const benchmark = `package benchpkg_test
+
+import (
+	_ "embed"
+	"testing"
+
+	"github.com/ben-ranford/lopper/benchpkg"
+)
+
+//go:embed fixture.txt
+var fixture string
+var sink int
+
+func BenchmarkValue(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		sink += benchpkg.Values[0] + len(fixture)
+	}
+}
+`
+	const moved = "package values\nvar Values = []int{3, 5}\n"
+	fixture.writeBenchmarkPackage("benchpkg", map[string]string{
+		"values.go":     "package benchpkg\nvar Values = []int{3, 5}\n",
+		"bench_test.go": benchmark,
+		"fixture.txt":   "fixed benchmark input\n",
+	})
+	fixture.commit("base without reviewed move policy")
+	unprotectedBase := strings.TrimSpace(fixture.git("rev-parse", "HEAD"))
+
+	writeMove := func(fixture benchGateFixture) {
+		fixture.writeFile("benchpkg/values/values.go", moved)
+		fixture.writeFile("benchpkg/values.go", "package benchpkg\nimport \""+reviewedMoveTarget+"\"\nvar Values = values.Values\n")
+	}
+	writeMove(fixture)
+	fixture.commit("move without policy")
+	output := rejectedReviewedBenchmarkMove(t, fixture, reviewedMoveMismatch)
+	workload := reviewedMoveWorkload(t, output, true)
+	policy := ".github/benchmark-moves/" + strings.TrimPrefix(workload, "git-hash-object:") + ".json"
+	mapping := benchinit.Pair{
+		Before: benchinit.Symbol{Package: reviewedMovePackage, Name: "Values"},
+		After:  benchinit.Symbol{Package: reviewedMoveTarget, Name: "Values"},
+	}
+	plan := reviewedMovePlan(t, mapping)
+
+	t.Run("head-only policy", func(t *testing.T) {
+		fixture := fixture
+		fixture.t = t
+		fixture.git("switch", "--detach", unprotectedBase)
+		writeMove(fixture)
+		fixture.writeFile(policy, plan)
+		fixture.commit("add move and policy on head")
+		output := rejectedReviewedBenchmarkMove(t, fixture, reviewedMoveMismatch)
+		if got := reviewedMoveWorkload(t, output, true); got != workload {
+			t.Fatalf("head-only policy changed the workload identity: %s", got)
+		}
+	})
+
+	fixture.git("switch", "--detach", unprotectedBase)
+	fixture.writeFile(policy, plan)
+	fixture.commit("record protected workload policy")
+	protectedBase := strings.TrimSpace(fixture.git("rev-parse", "HEAD"))
+
+	t.Run("protected policy retains actual metrics", func(t *testing.T) {
+		fixture := fixture
+		fixture.t = t
+		writeMove(fixture)
+		fixture.git("rm", "--", policy)
+		fixture.commit("apply the approved move without a head policy")
+		head := strings.TrimSpace(fixture.git("rev-parse", "HEAD"))
+		output, code := runReviewedBenchmarkMove(t, fixture)
+		if code != 0 {
+			t.Fatalf("protected move failed (exit %d):\n%s", code, output)
+		}
+		if got := reviewedMoveWorkload(t, output, true); got != workload {
+			t.Fatalf("approved workload = %s, want %s", got, workload)
+		}
+		assertReviewedBenchmarkMove(t, fixture, output, reviewedMoveReceipt{
+			base: protectedBase, head: head, workload: workload, policy: policy, plan: plan, mapping: mapping,
+		})
+	})
+
+	for _, tc := range []struct {
+		name, file, content, diagnostic string
+		sameWorkload, checksInitializer bool
+	}{
+		{"changed fixture", "benchpkg/fixture.txt", "changed benchmark input\n", reviewedMoveMismatch, false, false},
+		{"changed workload", "benchpkg/bench_test.go", strings.Replace(benchmark, "sink +=", "sink -=", 1), reviewedMoveMismatch, false, false},
+		{"changed initializer value", "benchpkg/values/values.go", strings.Replace(moved, "{3, 5}", "{3, 7}", 1), "typed initializer forms differ", true, true},
+		{"unmapped explicit initializer", "benchpkg/values/values.go", moved + "func init() { _ = Values }\n", "has explicit init functions", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := fixture
+			fixture.t = t
+			fixture.git("switch", "--detach", protectedBase)
+			writeMove(fixture)
+			fixture.writeFile(tc.file, tc.content)
+			fixture.commit(tc.name)
+			output := rejectedReviewedBenchmarkMove(t, fixture, tc.diagnostic)
+			if tc.checksInitializer && !strings.Contains(output, reviewedMoveProofError) {
+				t.Fatalf("did not reach the protected initializer verifier:\n%s", output)
+			}
+			if got := reviewedMoveWorkload(t, output, tc.sameWorkload); got != workload {
+				t.Fatalf("base workload = %s, want %s", got, workload)
+			}
+		})
+	}
+}
+
+func copyReviewedMoveVerifier(t *testing.T, fixture *benchGateFixture) {
+	t.Helper()
+	for _, dir := range []string{"tools/benchinit", "internal/benchinit"} {
+		files, err := filepath.Glob(repoPath(t, dir+"/*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("locate verifier sources in %s: %v", dir, err)
+		}
+		for _, file := range files {
+			if !strings.HasSuffix(file, "_test.go") {
+				fixture.copyFile(filepath.Join(dir, filepath.Base(file)))
+			}
+		}
+	}
+}
+
+func reviewedMovePlan(t *testing.T, mapping benchinit.Pair) string {
+	t.Helper()
+	plan := struct {
+		Schema, Package, Selection string
+		BaseChanged, HeadChanged   []string
+		Initializers               []benchinit.Pair
+		HeadAliases                []struct{ Alias, Target benchinit.Symbol }
+	}{
+		Schema:       "benchmark-initializer-move-v1",
+		Package:      reviewedMovePackage,
+		Selection:    reviewedMoveSelection,
+		BaseChanged:  []string{reviewedMovePackage},
+		HeadChanged:  []string{reviewedMovePackage, reviewedMoveTarget},
+		Initializers: []benchinit.Pair{mapping},
+		HeadAliases:  []struct{ Alias, Target benchinit.Symbol }{{Alias: mapping.Before, Target: mapping.After}},
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data) + "\n"
+}
+
+func runReviewedBenchmarkMove(t *testing.T, fixture benchGateFixture) (string, int) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(fixture.root, ".artifacts")); err != nil {
+		t.Fatal(err)
+	}
+	return fixture.runBenchGate()
+}
+
+func rejectedReviewedBenchmarkMove(t *testing.T, fixture benchGateFixture, diagnostic string) string {
+	t.Helper()
+	output, code := runReviewedBenchmarkMove(t, fixture)
+	if code != 2 || !strings.Contains(output, diagnostic) || strings.Contains(output, "Applied base benchmark definition") {
+		t.Fatalf("expected rejection before measurement with %q (exit %d):\n%s", diagnostic, code, output)
+	}
+	if status := readReviewedMoveArtifact(t, fixture, "memory-bench-status.txt"); strings.TrimSpace(status) != "2" {
+		t.Fatalf("invalid comparison recorded status %q", status)
+	}
+	summary := readReviewedMoveArtifact(t, fixture, "memory-bench-summary.md")
+	if !strings.Contains(summary, "Comparison status: invalid") || strings.Contains(summary, "Reviewed benchmark move") {
+		t.Fatalf("unexpected rejection summary:\n%s", summary)
+	}
+	for _, name := range []string{"bench-base.out", "bench-head.out"} {
+		if _, err := os.Stat(filepath.Join(fixture.root, ".artifacts", name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected comparison unexpectedly produced %s: %v", name, err)
+		}
+	}
+	return output
+}
+
+func reviewedMoveWorkload(t *testing.T, output string, equal bool) string {
+	t.Helper()
+	pattern := regexp.MustCompile(`(?m)^Benchmark workload evidence: package=` + regexp.QuoteMeta(reviewedMovePackage) +
+		` selection=` + regexp.QuoteMeta(reviewedMoveSelection) + ` base=(git-hash-object:[a-f0-9]+) head=(git-hash-object:[a-f0-9]+)$`)
+	match := pattern.FindStringSubmatch(output)
+	if len(match) != 3 || (match[1] == match[2]) != equal {
+		t.Fatalf("expected workload equality %v:\n%s", equal, output)
+	}
+	return match[1]
+}
+
+type reviewedMoveReceipt struct {
+	base, head, workload, policy, plan string
+	mapping                            benchinit.Pair
+}
+
+func assertReviewedBenchmarkMove(t *testing.T, fixture benchGateFixture, output string, receipt reviewedMoveReceipt) {
+	t.Helper()
+	if status := readReviewedMoveArtifact(t, fixture, "memory-bench-status.txt"); strings.TrimSpace(status) != "0" {
+		t.Fatalf("approved comparison recorded status %q", status)
+	}
+	harnessPattern := regexp.MustCompile(`harness-fingerprint=(git-hash-object:[a-f0-9]+) `)
+	metricPattern := regexp.MustCompile(`(?m)^BenchmarkValue(?:-[0-9]+)?\s+\d+\s+.*\sB/op\s+.*\sallocs/op$`)
+	harness := make(map[string]string)
+	for _, role := range []string{"base", "head"} {
+		artifact := readReviewedMoveArtifact(t, fixture, "bench-"+role+".out")
+		match := harnessPattern.FindStringSubmatch(artifact)
+		if len(match) != 2 || !metricPattern.MatchString(artifact) ||
+			!strings.Contains(artifact, "Applied "+role+" benchmark definition: package="+reviewedMovePackage+" selection="+reviewedMoveSelection) {
+			t.Fatalf("missing %s metrics or invocation identity:\n%s", role, artifact)
+		}
+		harness[role] = match[1]
+	}
+	if harness["base"] == harness["head"] {
+		t.Fatal("approved move lost the two original harness identities")
+	}
+
+	planDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(receipt.plan)))
+	proofDigest := reviewedMoveProofDigest(t, output, planDigest, receipt)
+	policyBlob := strings.TrimSpace(fixture.git("rev-parse", receipt.base+":"+receipt.policy))
+	summary := readReviewedMoveArtifact(t, fixture, "memory-bench-summary.md")
+	for _, want := range []string{
+		"Result: memory benchmark gate passed.", "| Base B/op | Head B/op |", "BenchmarkValue",
+		"Reviewed benchmark move for " + reviewedMovePackage + " (" + reviewedMoveSelection + ")",
+		"- Base " + receipt.base + ", harness " + harness["base"],
+		"- Head " + receipt.head + ", harness " + harness["head"],
+		"- Workload " + receipt.workload,
+		"- Base policy " + receipt.policy + ", blob " + policyBlob + ", " + planDigest,
+		"- Verified compiler proof " + proofDigest,
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("missing %q from approved comparison summary:\n%s", want, summary)
+		}
+	}
+}
+
+func reviewedMoveProofDigest(t *testing.T, output, planDigest string, receipt reviewedMoveReceipt) string {
+	t.Helper()
+	const schema = "benchmark-typed-initializer-proof-v1"
+	start := strings.Index(output, "{\n  \"Schema\": \""+schema+"\",")
+	if start < 0 {
+		t.Fatalf("missing compiler proof:\n%s", output)
+	}
+	proofAndLog := output[start:]
+	decoder := json.NewDecoder(strings.NewReader(proofAndLog))
+	var proof struct {
+		Schema, Package, Selection, PlanSHA256, BaseRevision, HeadRevision string
+		TypedInitializers                                                  benchinit.Comparison
+		HeadAliases                                                        []benchinit.SourcePair
+	}
+	if err := decoder.Decode(&proof); err != nil {
+		t.Fatal(err)
+	}
+	if proof.Schema != schema || proof.Package != reviewedMovePackage || proof.Selection != reviewedMoveSelection ||
+		proof.BaseRevision != receipt.base || proof.HeadRevision != receipt.head || proof.PlanSHA256 != planDigest ||
+		len(proof.TypedInitializers.Initializers) != 1 || proof.TypedInitializers.Initializers[0].Symbols != receipt.mapping ||
+		len(proof.HeadAliases) != 1 || proof.HeadAliases[0].Symbols != receipt.mapping {
+		t.Fatalf("unexpected protected compiler proof: %+v", proof)
+	}
+	end := int(decoder.InputOffset())
+	if end >= len(proofAndLog) || proofAndLog[end] != '\n' {
+		t.Fatal("compiler proof is missing its terminating newline")
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(proofAndLog[:end+1])))
+}
+
+func readReviewedMoveArtifact(t *testing.T, fixture benchGateFixture, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(fixture.root, ".artifacts", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
