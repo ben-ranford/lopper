@@ -205,6 +205,420 @@ test('comment apostrophes and JavaScript regex quotes cannot hide later directiv
   ]) assert.ok(scan('script.js', content).length, content);
 });
 
+test('trusted tracker and tree verifier distinguish language comments from literal data', async () => {
+  const tracker = require('./inline_suppression_tracker.js').testables;
+  const metadata = ' rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const slash = '//' + 'no' + 'lint' + metadata;
+  const hash = '# ' + 'no' + 'qa' + metadata;
+  const js = '// ' + 'eslint' + '-disable-line' + metadata;
+  const ts = '// @' + 'ts' + '-ignore' + metadata;
+  const fixtures = [
+    { file: 'block.go', lines: ['package sample', `/* recorded example: ${slash} */`, `var n = 0 /* ordinary comment */ ${slash}`], found: [3] },
+    { file: 'template.js', lines: ['const value = 1;', 'const text = `literal ' + js, '${({value: (value ' + ts, ')}).value}`;'], found: [3], hold: true },
+    { file: 'template.ts', lines: ['const value: number = 1;', 'const text = `outer ${`inner ${(', `value ${ts}`, ')}`}`;'], found: [3], hold: true },
+    { file: 'regex.js', lines: ['const text = /[//' + 'no' + 'lint:]/;', `const re = /['"]+/; ${js}`, `if (re) /['"]/.test('text'); ${js}`, `if (re) {} /['"]/.test('text'); ${js}`, `const ratio = 1 / 2; ${js}`], found: [2, 3, 4, 5] },
+    { file: 'property.js', lines: [
+      `const ratio = obj.return / 2; ${js}`,
+      `const optional = obj?. /* member */ if(true) / 2; ${js}`,
+      `const other = [.../['"]/.exec('a')]; ${js}`,
+    ], found: [1, 2, 3] },
+    { file: 'words.cjs', lines: [
+      `const await = 4; const ratio = await / 2; ${js}`,
+      `const yield = 4; const other = yield / 2; ${js}`,
+      `const check = async () => await /['"]/.test(text); ${js}`,
+      `function* generator() { yield /['"]/.test(text); } ${js}`,
+    ], found: [1, 2, 3, 4] },
+    { file: 'ordinary.cjs', lines: [
+      `function scale(await, divisor) { const value = await / divisor; ${js}`,
+      `const check = async () => await /['"]/.test(text); ${js}`, '}',
+      `function cost(yield) { const value = yield / 2; ${js}`,
+      `function* nested() { yield /['"]/.test(text); } ${js}`, '}',
+    ], found: [1, 2, 4, 5] },
+    { file: 'contextual-locals.cjs', lines: [
+      'function scale() {',
+      '  const await = 4; const direct = await / 2; ' + js,
+      '  if (direct) {',
+      '    const nested = await / 2; ' + js,
+      '    const yield = 8; { const other = yield / 2; ' + js, '    }',
+      '  }',
+      '  async function active() {',
+      '    const data = await /[// ' + 'NO' + 'SONAR]/.test("x");',
+      '    const value = await /[\'"]/.test("x"); ' + js,
+      '  }',
+      '  const arrow = async () => await /[\'"]/.test("x"); ' + js,
+      '}',
+      'function cost() {',
+      '  if (true) { var yield = 12; }',
+      '  const total = yield / 2; ' + js,
+      '  function* active() {',
+      '    yield /[// ' + 'NO' + 'SONAR]/.test("x");',
+      '    yield /[\'"]/.test("x"); ' + js,
+      '  }',
+      '}',
+    ], found: [2, 4, 5, 10, 12, 16, 19] },
+    { file: 'methods.cjs', lines: [
+      `const object = { scale(await) { const ratio = await / 2; ${js}`, '} };',
+      `class Cost { calc(await) { const ratio = await / 2; ${js}`, '} }',
+      `async function active() { if (await /['"]/.test(text)) {} ${js}`, '}',
+    ], found: [1, 3, 5] },
+    { file: 'words.js', lines: [`const await = 4; const ratio = await / 2; ${js}`], found: [1] },
+    { file: 'module.mjs', lines: [`const matched = await /['"]/.test(text); ${js}`], found: [1] },
+    { file: 'of.js', lines: [
+      `const of = 4; const ratio = of / 2; ${js}`,
+      `for (const of of /['"]/.exec(text)) {} ${js}`,
+      `for (const item of of / 2) {} ${js}`,
+      `for (let i = 0; of / 2; i++) {} ${js}`,
+      `for (items[of / 2] of /['"]/.exec(text)) {} ${js}`,
+      `async function f() { for await (const item of /['"]/.exec(text)) {} } ${js}`,
+    ], found: [1, 2, 3, 4, 5, 6] },
+    { file: 'generic.ts', lines: [
+      'type N<T> = number;',
+      `const ratio = value as N<string> / 2; ${js}`,
+      `const nested = value as N<Promise<string>> / 2; ${js}`,
+      `const compare = value > /['"]/.test(text); ${js}`,
+    ], found: [2, 3, 4] },
+    { file: 'instantiation.tsx', lines: [
+      'declare const f: (<T,>() => T) & number;',
+      'declare const pair: (<T, U>() => T) & number;',
+      'type Box<T> = { item: T };',
+      'const ratio = f<string> / 2; ' + js,
+      'const nested = pair<Box<string[]>, number> /* ordinary */ / 2; ' + js,
+      'const member = ({ f }).f /* ordinary */ <unknown> / 2; ' + js,
+      'const denominator = f<string> / Number(/[\'\"]/.test("x")); ' + js,
+      'const left = 1, right = 2;',
+      'const relational = left < right + 3 > /[\'\"]/.test("x") as any; ' + js,
+      'const shift = 8 >> (Number(/[\'\"]/.test("x")) + 1); ' + js,
+    ], found: [4, 5, 6, 7, 9, 10] },
+    { file: 'optional-catch.js', lines: [
+      `try {} catch {} /['"]/.test(text); ${js}`,
+      `try {} catch (error) {} /['"]/.test(text); ${js}`,
+      `const obj = {catch: {} / 2}; ${js}`,
+    ], found: [1, 2, 3] },
+    { file: 'debugger.js', lines: [
+      'debugger',
+      `/['"]/.test(text); ${js}`,
+      'debugger /* line',
+      `ends here */ /['"]/.test(text); ${js}`,
+      'const obj = {debugger: 4}; const ratio = obj.debugger',
+      `/ 2; ${js}`,
+    ], found: [2, 4, 6] },
+    { file: 'jump.js', lines: [
+      'while (false) { break',
+      `/['"]/.test('text'); ${js}`,
+      '}',
+      'loop: while (false) { continue loop /* line',
+      `ends here */ /['"]/.test('text'); ${js}`,
+      '}',
+      'const obj = {break: 4, continue: 2}; const ratio = obj.break',
+      `/ 2; ${js}`,
+    ], found: [2, 5, 8] },
+    { file: 'return-asi.js', lines: [
+      'function direct() { return',
+      '{} /[\'"]/.test("text"); ' + js, '}',
+      'function commented() { return /* line',
+      'ends here */ {} /[\'"]/.test("text"); ' + js, '}',
+      'function division() { return {value: 4} / 2; ' + js, '}',
+      'function member(object) { return object.return', '/ 2; ' + js, '}',
+      'function beforeDivision() { return value', '/ 2; ' + js, '}',
+    ], found: [2, 5, 7, 10, 13] },
+    { file: 'bare-declaration-asi.js', lines: [
+      'let value',
+      '/[\'"]/.test("text"); ' + js,
+      'var first, second /* line',
+      'ends here */ /[\'"]/.test("text"); ' + js,
+      'function nested() { if (true) var local',
+      '/[\'"]/.test("text"); ' + js, '}',
+      'let initialized = 8',
+      '/ 2; ' + js,
+      'let delayed',
+      '= 8', '/ 2; ' + js,
+      'const object = {let: 4}; const ratio = object.let',
+      '/ 2; ' + js,
+    ], found: [2, 4, 6, 9, 12, 14] },
+    { file: 'arrow-boundaries.cjs', lines: [
+      'const await = 4; const yield = 8;',
+      'const block = () => {}',
+      'const first = await / 2; ' + js,
+      'const lazy = async () => await /[\'"]/.test("text")',
+      'const later = yield / 2; ' + js,
+      'const parenthesized = (async () => await /[\'"]/.test("text"))',
+      'const next = await / 2; ' + js,
+      'const comma = async () => await /[\'"]/.test("text"), ratio = await / 2; ' + js,
+      'const nested = async () => (async () => await /[\'"]/.test("text")) && await /[\'"]/.test("text"); ' + js,
+    ], found: [3, 5, 7, 8, 9] },
+    { file: 'typescript-declarations.ts', lines: [
+      'interface Example {} /[\'"]/.test("text"); ' + js,
+      'enum Choice { One = 1 } /[\'"]/.test("text"); ' + js,
+      'export const enum Flag { Active = 1 } /[\'"]/.test("text"); ' + js,
+      'interface Parent<T> { member?: T }',
+      'interface Nested<T extends { call: (x: number) => { item: number } }> extends Parent<T> {} /[\'"]/.test("text"); ' + js,
+      'const fields = {interface: 4, enum: 2}; const ratio = fields.interface / 2; ' + js,
+    ], found: [1, 2, 3, 5, 6] },
+    { file: 'typescript-namespaces.ts', lines: [
+      'namespace Simple {} /[\'"]/.test("text"); ' + js,
+      'namespace Outer.Inner { export const value = 1 } /[\'"]/.test("text"); ' + js,
+      'module Legacy {} /[\'"]/.test("text"); ' + js,
+      'const fields = {namespace: 4, module: 2}; const ratio = fields.namespace / 2; ' + js,
+    ], found: [1, 2, 3, 4] },
+    { file: 'hashbang.js', lines: [
+      '#!/usr/bin/env node ' + js,
+      '/[\'"]/.test("text"); ' + js,
+      'const command = "#!/usr/bin/env node"; ' + js,
+    ], found: [2, 3] },
+    { file: 'static-imports.mjs', lines: [
+      'import "node:path"',
+      '/[\'"]/.test("text"); ' + js,
+      'import { basename } from "node:path"',
+      '/[\'"]/.test(basename("/tmp/example")); ' + js,
+      'import values from "data:application/json,%7B%22count%22%3A8%7D" with { type: "json" }',
+      '/[\'"]/.test(String(values.count)); ' + js,
+      'const dynamic = (await import("data:text/javascript,export%20default%208")).default',
+      '/ 2; ' + js,
+      'const location = import.meta.url.length',
+      '/ 2; ' + js,
+    ], found: [2, 4, 6, 8, 10] },
+    { file: 'static-reexports.mjs', lines: [
+      'export * from "node:path"',
+      '/[\'"]/.test("text"); ' + js,
+      'export { readFile as read } from "node:fs"',
+      '/[\'"]/.test("text"); ' + js,
+      'export { default as values } from "data:application/json,%7B%22count%22%3A8%7D" with { type: "json" }',
+      '/[\'"]/.test("text"); ' + js,
+      'const local = 8;',
+      'export { local }',
+      '/[\'"]/.test(String(local)); ' + js,
+      'export default local',
+      '/ 2; ' + js,
+      'const object = {export: 4}; const ratio = object.export',
+      '/ 2; ' + js,
+    ], found: [2, 4, 6, 9, 11, 13] },
+    { file: 'typescript-type-aliases.ts', lines: [
+      'type Count = number', '/[\'"]/.test("text"); ' + js,
+      'type Label = "value"', '/[\'"]/.test("text"); ' + js,
+      'type Wrapper<T extends {count: number}> = { value: T }', '/[\'"]/.test("text"); ' + js,
+      'type Union =', '  | string', '  | number', '/[\'"]/.test("text"); ' + js,
+      'type Key = keyof', '  { value: number }', '/[\'"]/.test("text"); ' + js,
+      'type Prior = Array<number>', 'const value = 8', '/ 2; ' + js,
+      'const object = {type: 4}; const ratio = object.type', '/ 2; ' + js,
+      'const type = 4; let ordinary = 8;', 'type', 'ordinary = 8', '/ 2; ' + js,
+    ], found: [2, 4, 6, 10, 13, 16, 18, 22] },
+    { file: 'html-script-comments.js', lines: [
+      '<!-- ordinary text',
+      '/[\'"]/.test("text"); ' + js,
+      'let value = 4; const positive = value-->0; ' + js,
+      '/* prefix', '   text */ --> trailing text',
+      '/[\'"]/.test("text"); ' + js,
+      'const literal = "<!-- ordinary data"; ' + js,
+    ], found: [2, 3, 6, 7] },
+    { file: 'labeled.js', lines: [
+      `label: {} /['"]/.test(text); ${js}`,
+      `switch (i) { case 0: {} /['"]/.test(text); ${js}`,
+      `default: {} /['"]/.test(text); ${js}`,
+      '}',
+      `const object = { label: {} / 2 }; ${js}`,
+      `const ratio = value ? {} : {} / 2; ${js}`,
+      `switch (i) { case (value ? 0 : 1): {} /['"]/.test(text); } ${js}`,
+    ], found: [1, 2, 3, 5, 6, 7] },
+    { file: 'class-bodies.js', lines: [
+      `class Plain {} /['"]/.test(text); ${js}`,
+      `class Derived extends mix({key: true}) {} /['"]/.test(text); ${js}`,
+      `class Outer extends (class Inner {}) {} /['"]/.test(text); ${js}`,
+      `const ratio = class Named {} / 2; ${js}`,
+      `const anon = class {} / 2; ${js}`,
+      `const property = obj.class / 2; ${js}`,
+      'const count = 2',
+      `class Next {} /['"]/.test(text); ${js}`,
+    ], found: [1, 2, 3, 4, 5, 6, 8] },
+    { file: 'function-bodies.js', lines: [
+      `function f() {} /['"]/.test('text'); ${js}`,
+      `async function later() {} /['"]/.test('text'); ${js}`,
+      `const ratio = function named() {} / 2; ${js}`,
+      `const arrow = (() => {}) / 2; ${js}`,
+    ], found: [1, 2, 3, 4] },
+    { file: 'nonnull.ts', lines: [
+      `const ratio = obj! / 2; ${js}`,
+      `const member = obj.value /* same line */ !! / 2; ${js}`,
+      `const negated = !/['"]/.test('value'); ${js}`,
+      'obj', `!/['"]/.test(text); ${js}`,
+      'obj /* separate', `line */ !/['"]/.test(text); ${js}`,
+    ], found: [1, 2, 3, 5, 7] },
+    { file: 'nonnull.tsx', lines: [`const ratio = (<div/>)! / 2; ${js}`], found: [1] },
+    { file: 'element.jsx', lines: [
+      `const x = <div></div>; ${js}`,
+      `const y = <><Box.Title/><b>name</b></> / 2; ${js}`,
+    ], found: [1, 2] },
+    { file: 'element.tsx', lines: [
+      `const node = <Box.Title>{ok && <span/>}</Box.Title>; ${js}`,
+      `const comparison = value < /div>/.test(text); ${js}`,
+    ], found: [1, 2] },
+    { file: 'jsx-child-text.jsx', lines: [
+      `const value = <div>don't</div>; ${js}`,
+      'const fragment = <>', '  ' + js, '  /* ordinary JSX child text */', "  <span>it's nested</span>",
+      `  <Box label="don't ${js}"/>`, '  {<em>he said "hi"</em>}', '</ >; ' + js,
+    ], found: [1, 8] },
+    { file: 'jsx-opening-tag.tsx', lines: [
+      'const value = < Box ' + js, ` title="don't ${js}"`, `>don't</ Box>; ${js}`,
+    ], found: [1, 3] },
+    { file: 'jsx-type-arguments.tsx', lines: [
+      `const identity = <T extends Wrap<Kind>>(value: T) => value; ${js}`,
+      `const inferred = <const T,>(value: T) => value; ${js}`,
+      `const defaulted = <T = number>(value: T) => value; ${js}`,
+      `const typed = <Box<() => string>>don't</Box>; ${js}`,
+      `const fromGeneric = <T extends Wrap<Kind>>(value: T) => <Box<T>>don't {value}</Box>; ${js}`,
+      `const prop = <Box extends={name}>don't</Box>; ${js}`,
+    ], found: [1, 2, 3, 4, 5, 6] },
+    { file: 'jsx-braced-child.jsx', lines: [
+      'const node = <div>{(', `  <em>don't</em> ${js}`, ')}</div>;',
+    ], found: [2], hold: true },
+    { file: 'jsx-braced-attribute.tsx', lines: [
+      'const node = <Box label={(', `  "literal ${js}" ${js}`, ')}/>;',
+    ], found: [2], hold: true },
+    { file: 'raw.go', lines: ['package sample', 'const a = `text ' + slash + '`', 'const b = `trailing\\` ' + slash], found: [3] },
+    { file: 'percent.rb', lines: [`text = %q{marker ${hash} {nested}}`, `other = %q[ordinary] ${hash}`, `bare = %{marker ${hash}}`, `ratio = 9 %(2) ${hash}`], found: [2, 4] },
+    { file: 'percent-operands.rb', lines: [
+      'q = 2; result = 10 %q; ' + hash, 'left = 10', 'r = [2]', 'result = left %r[0]; ' + hash,
+      'result = (10)%q; ' + hash, 'result = receiver.emit() %r[0]; ' + hash, 'result = __LINE__ %q; ' + hash,
+    ], found: [1, 4, 5, 6, 7] },
+    { file: 'percent-arguments.rb', lines: [
+      'emit %q{literal ' + hash + '} ' + hash, 'receiver.emit %q/literal ' + hash + '/ ' + hash,
+      'def label', '  return %q{literal ' + hash + '} ' + hash, 'end',
+      'value = 10 + %q{literal ' + hash + '} ' + hash,
+      'value = 1..%q{literal ' + hash + '} ' + hash,
+    ], found: [1, 2, 4, 6, 7] },
+    { file: 'percent-method-parameters.rb', lines: [
+      'def ratio(n, q)', '  value = n %q; ' + hash, '  if n', '    value = n %q; ' + hash, '  end',
+      '  n %q; ' + hash, 'end', 'n %q{literal ' + hash + '} ' + hash,
+    ], found: [2, 4, 6, 8] },
+    { file: 'percent-method-bare-parameters.rb', lines: [
+      'def ratio n, q # parameters', '  n %q; ' + hash, 'end',
+      'def without_arguments', '  n %q{literal ' + hash + '} ' + hash, 'end',
+      'def empty_arguments()', '  n %q{literal ' + hash + '} ' + hash, 'end',
+    ], found: [2, 5, 8] },
+    { file: 'percent-block-parameters.rb', lines: [
+      'q = 2', '[10].each do |n|', '  n %q; ' + hash, 'end', 'n %q{literal ' + hash + '} ' + hash,
+      '[10].each { |m|', '  m %q; ' + hash, '}', 'm %q{literal ' + hash + '} ' + hash,
+    ], found: [3, 5, 7, 9] },
+    { file: 'interpolated.rb', lines: ['text = %Q{data #{(', `  1 ${hash}`, ')} tail}'], found: [2], hold: true },
+    { file: 'quoted-ruby.rb', lines: [
+      'text = "inert \\#{', hash, '}" ' + hash, 'text = "#{ { key: "#{1}" }[:key] }" ' + hash,
+      "text = 'inert #{", hash, "}' " + hash,
+    ], found: [3, 4, 7] },
+    { file: 'quoted-ruby-interpolation.rb', lines: ['text = "#{(', '  1 ' + hash, ')}"'], found: [2], hold: true },
+    { file: 'nested-ruby-interpolation.rb', lines: [
+      'text = "#{"nested #{', '  { x: "}" }[:x] ' + hash, '}"}" ' + hash,
+    ], found: [2, 3], hold: true },
+    { file: 'ruby-character-literals.rb', lines: [
+      "text = ?'; " + hash, 'text = ?"; ' + hash,
+      "escaped = ?\\'; " + hash, 'control = ?\\M-\\C-"; ' + hash,
+      'p ?#; ' + hash, 'unicode = ?\\u{ 41 }; ' + hash,
+    ], found: [1, 2, 3, 4, 5, 6] },
+    { file: 'ruby-character-ternary.rb', lines: [
+      'choose = true', "result = choose ?'data", hash, "' : 'fallback'; " + hash,
+      'result = false ?"left" : "right"; ' + hash,
+      'result = ?a ?\'left\' : "right"; ' + hash,
+      "result = 2?'left' : 'right'; " + hash,
+    ], found: [4, 5, 6, 7] },
+    { file: 'ruby-punctuation-globals.rb', lines: [
+      "word = $'; " + hash, 'loaded = $"; ' + hash, 'prefix = $\x60; ' + hash,
+      'q = 2', 'ratio = $/ /q; ' + hash, 'option = $-a /q; ' + hash,
+      "text = $! ?'left' : 'right'; " + hash,
+    ], found: [1, 2, 3, 5, 6, 7] },
+    { file: 'ruby-punctuation-globals-interpolation.rb', lines: [
+      'data = "#$"', hash, '"; ' + hash, "data = \"#{ $' }\"; " + hash,
+      'data = %Q!#$! literal', hash, '!; ' + hash,
+      'data = <<TEXT', '#$\\', 'TEXT', '1 ' + hash,
+    ], found: [3, 4, 7, 11] },
+    { file: 'ruby-embedded-documentation.rb', lines: [
+      '\uFEFF=begin notes', "don't treat prose as code", hash, '=endlessly', hash, '  =end', '=end tail',
+      '1 ' + hash, 'text = <<~DOC', '=begin', hash, 'DOC',
+      'text = "literal', '=begin', hash, '=end', '" ' + hash,
+      'value =begin', '  1 ' + hash, 'end',
+    ], found: [8, 17, 19] },
+    { file: 'ruby-implicit-percent.rb', lines: [
+      "text = %!don't!; " + hash, 'text = %"don\'t"; ' + hash,
+      "text = %\\don't\\; " + hash, "text = %!don't \\! text!; " + hash,
+      "emit %/don't/; " + hash, "text = % don't ; " + hash,
+      'q = 4', 'value = q %!true; ' + hash, 'value = unknown % divisor; ' + hash,
+      "text = %#don't#; " + hash,
+    ], found: [1, 2, 3, 4, 5, 6, 8, 9, 10] },
+    { file: 'ruby-parallel-assignment.rb', lines: [
+      'a, q = 4, 2; value = a %q; ' + hash,
+      'def scoped', '  n, p,', '    r = 13, 2, 3', '  n %p + p %r; ' + hash, 'end',
+      'def consume(value = 0, other = 0); value; end', 'consume(0, q = 2)',
+      'values = [', '  consume, q = 2', ']',
+      'closed = consume %q!', hash, '!; ' + hash,
+    ], found: [1, 5, 14] },
+    { file: 'ruby-regex-and-division.rb', lines: [
+      "text = /don't/; " + hash, "text = /[a\\/b'] " + hash + '/x; ' + hash, "consume /don't/; " + hash,
+      'q = 3', 'amount = 24', 'value = amount /q; ' + hash, 'value = quantity / divisor; ' + hash,
+      'value = /one\\/two/i /q; ' + hash,
+    ], found: [1, 2, 3, 6, 7, 8] },
+    { file: 'ruby-regex-interpolation.rb', lines: ['text = /#{', '  1 ' + hash, '}/; ' + hash], found: [2, 3], hold: true },
+    { file: 'ruby-heredocs.rb', lines: [
+      'first = <<TEXT ' + hash, "don't", hash, 'TEXT trailing', 'TEXT', 'value = 1 ' + hash,
+      "second = <<-'END LABEL'", "don't", hash, '  END LABEL',
+      'third = <<~"MORE"', "don't", '  MORE', 'value = 2 ' + hash,
+    ], found: [1, 6, 14] },
+    { file: 'ruby-heredoc-files.rb', lines: [
+      'consume <<A, <<-B ' + hash, "first don't", 'A', "second don't", '  B', 'value = 3 ' + hash,
+      'width = 10', 'amount = 2', 'value = width <<amount; ' + hash,
+    ], found: [1, 6, 9] },
+    { file: 'ruby-heredoc-in-string.rb', lines: [
+      'text = "#{<<DOC}"', "don't", hash, 'DOC', 'value = 4 ' + hash,
+    ], found: [5] },
+    { file: 'ruby-heredoc-interpolation.rb', lines: [
+      'text = <<~DOC', '  value #{(', '    1 ' + hash, '  )}', '  DOC', 'value = 5 ' + hash,
+    ], found: [3, 6], hold: true },
+    { file: 'backticks.rb', lines: [
+      "text = `printf %s don\\'t` " + hash,
+      'example = `printf %s\\`', hash, '` ' + hash,
+      'nested = `printf %s #{`printf inner`} #{%Q(#{ { key: "}" }[:key] })}` ' + hash,
+      'command = %x{printf %s ' + hash + '} ' + hash,
+    ], found: [1, 4, 5, 6] },
+    { file: 'backtick-names.rb', lines: [
+      'symbol = :` ' + hash, "receiver&.`('literal') " + hash, 'def `(arg) ' + hash,
+      '  arg', 'end', 'alias name ` ' + hash, 'char = ?` ' + hash, 'puts :` ' + hash,
+    ], found: [1, 2, 3, 6, 7, 8] },
+    { file: 'backtick-arguments.rb', lines: [
+      'text = true ? true.nil?() :`printf data', hash, '` ' + hash,
+      'options = {label:`printf data', hash, '`} ' + hash,
+    ], found: [3, 6] },
+    { file: 'backtick-expression.rb', lines: ['text = `printf %s #{', '  1 ' + hash, '}`'], found: [2], hold: true },
+    { file: 'raw.cpp', lines: [`const auto s = u8R"tag(quote " ${slash})other" still raw)tag";`, `const auto t = R"(data)"; ${slash}`], found: [2] },
+    { file: 'raw.rs', lines: [`const S: &str = r##"quote " ${slash} "# still raw"##;`, `const T: &str = r#"ordinary"#; ${slash}`], found: [2] },
+    { file: 'carry.js', lines: ['class Example {', ' #value = 1;', ' display() {', ' this.#value; const text = `', ` ${js}`, '`; ' + js, ' return text;', ' }', '}'], found: [6] },
+    { file: 'continued-comment.cpp', lines: [
+      '// begins \\ ', 'text continues \\', 'R"foo(',
+      'int helper() { return 0; } ' + slash,
+      '// begins \\', 'R"tag(', 'int main() { return helper(); } ' + slash,
+    ], found: [4, 7] },
+    { file: 'continued-comment.c', lines: [
+      '// continues \\', 'R"ignored(', 'int main(void) { return 0; } ' + slash,
+    ], found: [3] },
+    { file: 'character-literals.cpp', lines: [
+      'int multi = \'a"\'; ' + slash,
+      'int decimal = 1\'000 + \'b"\'; ' + slash,
+      'int hex = 0xF\'0 + \'c"\'; ' + slash,
+      'char8_t quote = u8\'"\'; ' + slash,
+    ], found: [1, 2, 3, 4] },
+    { file: 'character-literals.c', lines: ['int multi = \'a"\'; ' + slash], found: [1] },
+  ];
+  for (const { file, lines, found, hold } of fixtures) {
+    const source = lines.join('\n') + '\n';
+    const records = new Map();
+    const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n');
+    const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+    const github = { rest: { repos: { getContent: async () => ({ data }) } } };
+    await tracker.scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
+    assert.deepEqual([...records.values()].map(({ line }) => line), found, file);
+    if (hold) {
+      assert.throws(() => scan(file, source), (error) => error.message.includes(`${file}:${found[0]}`) && error.message.includes('interpolation'));
+    } else {
+      assert.deepEqual(scan(file, source).map(({ line }) => line), found, file);
+    }
+  }
+});
+
 test('multiline block directives do not require a decorative star', () => {
   for (const comment of [
     '/*\neslint-disable no-undef\n*/',

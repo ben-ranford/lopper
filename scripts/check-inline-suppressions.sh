@@ -5,64 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 requested_base_ref="${SUPPRESSION_BASE:-origin/main}"
-marker_no_prefix="no"
-marker_ts_prefix="ts"
-marker_eslint_prefix="eslint"
-marker_coverage_prefix="coverage"
-# Build marker names from pieces so this gate does not match its own source.
-marker_names="(@?(${marker_no_prefix}(sec|sonar|lint|qa)|${marker_eslint_prefix}-disable(-next-line|-line)?|${marker_ts_prefix}-(ignore|expect-error)|pragma:[[:space:]]*${marker_no_prefix}[[:space:]]+cover|${marker_coverage_prefix}:[[:space:]]*ignore))"
-# Python/Ruby/YAML/shell only ever treat "#" as a comment delimiter, so "//"
-# in e.g. Python's `value = numerator // noqa` is floor division, not a
-# comment -- matching it there would reject valid code for missing
-# suppression metadata it was never meant to carry. Mirrors
-# HASH_ONLY_EXTENSIONS/SLASH_STYLE_EXTENSIONS in the trusted JS tracker; PHP
-# and any other extension not covered by either set keep recognizing every
-# prefix, since PHP alone among the covered languages supports both styles.
-marker_start_pattern_hash="#[[:space:]]*${marker_names}"
-marker_start_pattern_slash="(//|/[*]+)[[:space:]]*${marker_names}"
-marker_start_pattern_all="(//|/[*]+|#)[[:space:]]*${marker_names}"
-go_marker_pattern="^(//|/[*]+)[[:space:]]*${marker_names}([^[:alnum:]_-]|$)"
-# Used to locate the marker's start within content that already matched one
-# of the language-specific patterns above, so the broadest pattern is safe
-# here regardless of the source language.
-marker_start_pattern="$marker_start_pattern_all"
-# A "//"/"/*" comment delimiter needs no preceding whitespace in any of the
-# covered languages -- a marker immediately following code with no space in
-# between is still a valid suppression -- so requiring it would miss such
-# lines entirely. Excluding ":" keeps a URL scheme (http://nolint...) from
-# matching; everything else is a valid preceding position. Whether the
-# comment delimiter falls inside a string literal is handled separately by
-# mask_quoted_regions below (mirroring the trusted tracker's
-# isInsideQuotedRegion), which tracks quote state rather than only the
-# single preceding character -- checking only that character misses a
-# marker preceded by ordinary text inside an otherwise-open string, such as
-# `"Use //nolint to suppress"`.
-#
-# "#" does not follow one universal rule even among hash-only languages:
-# Python and Ruby start a comment with "#" anywhere outside a string, just
-# like "//" does in slash-style languages, but YAML requires "#" to be
-# separated from the preceding scalar by whitespace (or start the line),
-# and shell treats it as a comment at a shell word boundary. Mirrors
-# STRICT_HASH_BOUNDARY_EXTENSIONS/isCommentBoundary in the trusted tracker.
-marker_pattern_hash_yaml="(^|[[:space:]])(${marker_start_pattern_hash})([^[:alnum:]_-]|$)"
-marker_pattern_hash_shell="(^|[[:space:];|&()])(${marker_start_pattern_hash})([^[:alnum:]_-]|$)"
-marker_pattern_hash_lenient="(^|[^:])(${marker_start_pattern_hash})([^[:alnum:]_-]|$)"
-marker_pattern_slash="(^|[^:])(${marker_start_pattern_slash})([^[:alnum:]_-]|$)"
-# PHP (and any other extension covered by neither set) keeps the original
-# lenient boundary for "#" too: unlike YAML/shell, PHP's "#" needs no
-# free-standing rule.
-marker_pattern_all="(^|[^:])(${marker_start_pattern_all})([^[:alnum:]_-]|$)"
 source_file_pattern="(^\\.githooks/|.*\\.(go|sh|bash|zsh|ksh|py|rb|php|js|jsx|cjs|mjs|ts|tsx|java|kt|kts|swift|rs|c|cc|cpp|cxx|h|hpp|hh|cs|ya?ml)$)"
-# Same extension classification as STRICT_HASH_BOUNDARY_EXTENSIONS/
-# SLASH_STYLE_EXTENSIONS in the trusted JS tracker. Python/Ruby are
-# hash-only for prefix-set purposes but use the lenient boundary, so they
-# fall through to marker_pattern_all's shape (not selected by either
-# pattern below); see the active_pattern selection where they route to
-# marker_pattern_hash_lenient explicitly.
-yaml_file_pattern="\\.(ya?ml)$"
-shell_file_pattern="\\.(bash|ksh|sh|zsh)$"
-lenient_hash_file_pattern="\\.(py|rb)$"
-slash_style_file_pattern="\\.(c|cc|cjs|cpp|cs|cxx|go|h|hh|hpp|java|js|jsx|kt|kts|mjs|rs|swift|ts|tsx)$"
 diff_scope=""
 diff_mode=""
 gh_bin="${GH_BIN:-gh}"
@@ -119,15 +62,8 @@ trim_value() {
 }
 
 extract_metadata_field() {
-	local content="$1"
+	local scope="$1"
 	local value=""
-	local scope="$content"
-	local marker_match
-
-	marker_match="$(printf '%s' "$content" | grep -oE "${marker_start_pattern}.*" | head -n1 || true)"
-	if [[ -n "$marker_match" ]]; then
-		scope="$marker_match"
-	fi
 
 	if [[ "$scope" =~ (^|[[:space:];,])($2)[[:space:]]*[:=][[:space:]]*([^;]+) ]]; then
 		value="$(trim_value "${BASH_REMATCH[3]}")"
@@ -316,6 +252,7 @@ ensure_tracking_issue() {
 	local line="$2"
 	local content="$3"
 	local occurrence="${4:-1}"
+	local marker_scope="$5"
 	local rationale
 	local owner
 	local removal_condition
@@ -326,9 +263,9 @@ ensure_tracking_issue() {
 	local created_issue
 	local repo="${SUPPRESSION_GITHUB_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 
-	rationale="$(extract_metadata_field "$content" "rationale|reason")"
-	owner="$(extract_metadata_field "$content" "owner")"
-	removal_condition="$(extract_metadata_field "$content" "remove-when|removal-condition|removal")"
+	rationale="$(extract_metadata_field "$marker_scope" "rationale|reason")"
+	owner="$(extract_metadata_field "$marker_scope" "owner")"
+	removal_condition="$(extract_metadata_field "$marker_scope" "remove-when|removal-condition|removal")"
 
 	if [[ -z "$rationale" || -z "$owner" || -z "$removal_condition" ]]; then
 		echo "Missing inline suppression tracking metadata for ${file}:${line}." >&2
@@ -398,6 +335,7 @@ write_tracking_records() (
 	local file
 	local line
 	local content
+	local marker_scope
 	local rationale
 	local owner
 	local removal_condition
@@ -418,10 +356,10 @@ write_tracking_records() (
 		printf '  "suppressions": [\n'
 	} >"$tmp_output"
 
-	while IFS= read -r -d '' file && IFS= read -r -d '' line && IFS= read -r -d '' content; do
-		rationale="$(extract_metadata_field "$content" "rationale|reason")"
-		owner="$(extract_metadata_field "$content" "owner")"
-		removal_condition="$(extract_metadata_field "$content" "remove-when|removal-condition|removal")"
+	while IFS= read -r -d '' file && IFS= read -r -d '' line && IFS= read -r -d '' content && IFS= read -r -d '' marker_scope; do
+		rationale="$(extract_metadata_field "$marker_scope" "rationale|reason")"
+		owner="$(extract_metadata_field "$marker_scope" "owner")"
+		removal_condition="$(extract_metadata_field "$marker_scope" "remove-when|removal-condition|removal")"
 
 		if [[ -z "$rationale" || -z "$owner" || -z "$removal_condition" ]]; then
 			rm -f "$tmp_output"
@@ -467,11 +405,12 @@ track_records_with_gh() {
 	local file
 	local line
 	local content
+	local marker_scope
 	local occurrence
 
-	while IFS= read -r -d '' file && IFS= read -r -d '' line && IFS= read -r -d '' content; do
+	while IFS= read -r -d '' file && IFS= read -r -d '' line && IFS= read -r -d '' content && IFS= read -r -d '' marker_scope; do
 		occurrence="$(occurrence_in_file "$file" "$line" "$content")"
-		if ! ensure_tracking_issue "$file" "$line" "$content" "$occurrence"; then
+		if ! ensure_tracking_issue "$file" "$line" "$content" "$occurrence" "$marker_scope"; then
 			return 1
 		fi
 	done <"$records_file"
@@ -481,7 +420,7 @@ if ! git diff --cached --quiet --exit-code -- .; then
 	diff_scope="staged changes"
 	diff_mode="staged"
 	# core.quotePath=false stops git from C-style-quoting/escaping non-ASCII
-	# path bytes in the "+++ b/<path>" header; the awk parser below only
+	# path bytes in the "+++ b/<path>" header; the diff parser below only
 	# strips a plain trailing tab, so a quoted/escaped path wouldn't match
 	# it at all and the file's suppressions would go undetected.
 	diff_args=(git -c core.quotePath=false diff --cached --unified=0 --no-color --diff-filter=AMR --relative --)
@@ -555,433 +494,13 @@ while IFS= read -r -d '' bundle_file; do
 	fi
 done < <(awk '/^\+\+\+ b\// { f = substr($0, 7); sub(/\t$/, "", f); printf "%s%c", f, 0 }' "$tmp_diff")
 
-set +e
-awk \
-	-v pattern_hash_yaml="$marker_pattern_hash_yaml" \
-	-v pattern_hash_shell="$marker_pattern_hash_shell" \
-	-v pattern_hash_lenient="$marker_pattern_hash_lenient" \
-	-v pattern_slash="$marker_pattern_slash" \
-	-v go_pattern="$go_marker_pattern" \
-	-v pattern_all="$marker_pattern_all" \
-	-v file_pattern="$source_file_pattern" \
-	-v yaml_file_pattern="$yaml_file_pattern" \
-	-v shell_file_pattern="$shell_file_pattern" \
-	-v lenient_hash_file_pattern="$lenient_hash_file_pattern" \
-	-v slash_style_file_pattern="$slash_style_file_pattern" '
-BEGIN {
-	file = ""
-	line = 0
-	found = 0
-	check_file = 0
-	quote_state = ""
-	shell_state = ""
-	go_block_state = 0
-	active_pattern = pattern_all
-	bundle_file = ""
-}
-# The first ARGV file is the \001-delimited content bundle built above;
-# FNR==NR is true only while reading it (FNR resets to 1 when awk moves on
-# to the diff, the second ARGV file, while NR keeps counting), so this rule
-# never fires once the actual diff scan below begins.
-FNR == NR {
-	if (substr($0, 1, 1) == "\001") {
-		bundle_file = substr($0, 2)
-		full_line_count[bundle_file] = 0
-		next
-	}
-	full_line_count[bundle_file]++
-	full_lines[bundle_file, full_line_count[bundle_file]] = $0
-	next
-}
-# The quote state to seed a hunk beginning at 1-indexed `line`: derived from
-# the complete head file bundled above, not just the surrounding diff
-# context window. Mirrors quoteStateSeedFromLines in the trusted tracker.
-function seed_scan_states(   idx, prior_count, seed_quote, seed_go_state, seed_shell_state) {
-	seed_quote = ""
-	seed_go_state = ""
-	seed_shell_state = ""
-	prior_count = line - 1
-	if (full_line_count[file] + 0 < prior_count) {
-		prior_count = full_line_count[file] + 0
-	}
-	for (idx = 1; idx <= prior_count; idx++) {
-		go_colon_match(full_lines[file, idx], seed_go_state)
-		seed_go_state = final_go_state
-		shell_masked = shell_mask_expansion_closers(full_lines[file, idx], seed_shell_state)
-		seed_shell_state = final_shell_state
-		mask_quoted_regions(shell_masked, seed_quote)
-		seed_quote = final_quote_state
-		if (go_colon_line) seed_quote = ""
-	}
-	seeded_quote_state = seed_quote
-	seeded_go_block_state = seed_go_state
-	seeded_shell_state = seed_shell_state
-}
-# Checking only the character immediately preceding a candidate comment
-# delimiter misses a marker preceded by ordinary text inside an otherwise
-# still-open string literal, e.g. `"Use //nolint to suppress"`. Blanking
-# out the interior of every quoted region (single/double/backtick, with
-# backslash-escaping) before matching removes any comment-delimiter-shaped
-# text found only inside a string, while leaving real code -- including a
-# delimiter immediately after a *closed* string, e.g. `"done" //nosec` --
-# untouched. Mirrors isInsideQuotedRegion in the trusted tracker exactly so
-# both detectors agree on what counts as a suppression.
-function is_unescaped_shell_operator_boundary(s, pos,    prior, backslashes) {
-	prior = substr(s, pos - 1, 1)
-	if (prior !~ /[;|&()]/) {
-		return 0
-	}
-	backslashes = 0
-	for (pos -= 2; pos >= 1 && substr(s, pos, 1) == "\\"; pos--) {
-		backslashes++
-	}
-	return (backslashes % 2) == 0
-}
-# Mark only the final delimiter of command/arithmetic substitutions. A shell
-# comment after that delimiter is still attached to the surrounding word;
-# grouping and case-clause parentheses remain visible to the boundary regex.
-function shell_word_boundary(c) { return c == "" || c ~ /[[:space:];|&()]/ }
-function shell_hash_boundary(s, pos,    prior, backslashes, original_pos) {
-	original_pos = pos
-	prior = substr(s, pos - 1, 1)
-	if (pos == 1 || prior ~ /[[:space:]]/) return 1
-	if (prior !~ /[;|&()]/) return 0
-	backslashes = 0
-	for (pos -= 2; pos >= 1 && substr(s, pos, 1) == "\\"; pos--) backslashes++
-	return backslashes % 2 == 0 && !(prior == ")" && shell_expansion_close == original_pos - 1)
-}
-function shell_top_mode() { return substr(shell_modes, length(shell_frames), 1) }
-function shell_set_top_mode(mode) { shell_modes = substr(shell_modes, 1, length(shell_frames) - 1) mode }
-function shell_make_word_ineligible() { if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "n" }
-function shell_word_closes_case() {
-	return shell_word == "esac" && substr(shell_eligibles, length(shell_frames), 1) == "y" && (shell_top_mode() == "p" || (shell_top_mode() == "b" && substr(shell_starts, length(shell_frames), 1) == "y"))
-}
-function shell_word_starts_command() {
-	return substr(shell_starts, length(shell_frames), 1) == "y" && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() != "w" && shell_top_mode() !~ /^[pf]$/ && shell_word ~ /^(if|then|elif|else|while|until|do|!|\{)$/
-}
-function shell_finish_word() {
-	if (substr(shell_frames, length(shell_frames), 1) !~ /[cu]/ || (shell_word == "" && substr(shell_eligibles, length(shell_frames), 1) == "y")) return
-	if (shell_word == "case" && substr(shell_starts, length(shell_frames), 1) == "y" && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() !~ /^[pf]$/) shell_set_top_mode("w")
-	else if (shell_word == "in" && shell_top_mode() == "w") shell_set_top_mode("p")
-	else if (shell_word_closes_case()) shell_set_top_mode("n")
-	shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) (shell_word_starts_command() ? "y" : "n")
-	shell_word = ""
-	shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "y"
-}
-function shell_push(kind) {
-	shell_frames = shell_frames kind
-	shell_returns = shell_returns (shell_quote == "" ? "n" : shell_quote)
-	shell_modes = shell_modes "n"
-	shell_starts = shell_starts "y"
-	shell_eligibles = shell_eligibles "y"
-}
-function shell_pop() {
-	shell_quote = substr(shell_returns, length(shell_returns), 1)
-	if (shell_quote == "n") shell_quote = ""
-	shell_frames = substr(shell_frames, 1, length(shell_frames) - 1)
-	shell_returns = substr(shell_returns, 1, length(shell_returns) - 1)
-	shell_modes = substr(shell_modes, 1, length(shell_modes) - 1)
-	shell_starts = substr(shell_starts, 1, length(shell_frames))
-	shell_eligibles = substr(shell_eligibles, 1, length(shell_frames))
-	shell_word = ""
-}
-function shell_open_group(top) {
-	if (top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("f"); return }
-	if (top ~ /[cu]/ && substr(shell_starts, length(shell_frames), 1) == "y") {
-		shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "n"
-		shell_push("u")
-	} else shell_push("g")
-}
-function shell_mask_expansion_closers(s, initial_state,    i, c, n, top, arithmetic, result, line_continues) {
-	shell_comment_index = 0
-	if (tolower(file) !~ /\.(bash|ksh|sh|zsh)$/) { final_shell_state = ""; return s }
-	split(initial_state, state_parts, SUBSEP)
-	shell_quote = state_parts[1]
-	shell_frames = state_parts[2]
-	shell_returns = state_parts[3]
-	shell_modes = state_parts[4]
-	shell_word = state_parts[5]
-	shell_starts = state_parts[6]
-	shell_eligibles = state_parts[7]
-	result = ""; n = length(s); i = 1; shell_expansion_close = 0; line_continues = 0
-	while (i <= n) {
-		c = substr(s, i, 1)
-		if (shell_quote != "") {
-			if (c == "\\" && shell_quote != "s" && i < n) { result = result c substr(s, i + 1, 1); i += 2; continue }
-			if (((shell_quote == "s" || shell_quote == "a") && c == sprintf("%c", 39)) || (shell_quote == "d" && c == "\"") || (shell_quote == "b" && c == "`")) { shell_quote = ""; result = result c; i++; continue }
-			if (shell_quote != "d" || c != "$") { result = result c; i++; continue }
-		}
-		if (shell_quote == "" && c == "#" && substr(shell_frames, length(shell_frames), 1) == "p") { result = result "x"; i++; continue }
-		if (shell_quote == "" && c == "#" && shell_hash_boundary(s, i)) { shell_comment_index = i; result = result substr(s, i); break }
-		if (c == "\\") { if (i < n) shell_make_word_ineligible(); else line_continues = 1; result = result c substr(s, i + 1, 1); i += 2; continue }
-		if (shell_quote == "" && c == "$" && substr(s, i + 1, 1) == sprintf("%c", 39)) { shell_make_word_ineligible(); shell_quote = "a"; result = result c substr(s, i + 1, 1); i += 2; continue }
-		if (c == sprintf("%c", 39)) { shell_make_word_ineligible(); shell_quote = "s"; result = result c; i++; continue }
-		if (c == "\"") { shell_make_word_ineligible(); shell_quote = "d"; result = result c; i++; continue }
-		if (c == "`") { shell_make_word_ineligible(); shell_quote = "b"; result = result c; i++; continue }
-		if (c == "$" && substr(s, i + 1, 1) == "(") { shell_make_word_ineligible(); arithmetic = substr(s, i + 2, 1) == "("; shell_push(arithmetic ? "a" : "c"); shell_quote = ""; result = result c substr(s, i + 1, 1); if (arithmetic) result = result substr(s, i + 2, 1); i += (arithmetic ? 3 : 2); continue }
-		if (c == "$" && substr(s, i + 1, 1) == "{") { shell_make_word_ineligible(); shell_push("p"); shell_quote = ""; result = result c substr(s, i + 1, 1); i += 2; continue }
-		top = substr(shell_frames, length(shell_frames), 1)
-		if (shell_word_boundary(c)) shell_finish_word()
-		if (c == "(" && top != "p") shell_open_group(top)
-		else if (c == "}" && top == "p") shell_pop()
-		else if (c == ")" && top == "a" && substr(s, i + 1, 1) == ")") { shell_pop(); shell_expansion_close = i + 1; result = result c "x"; i += 2; continue }
-		else if (c == ")" && top == "c") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else { shell_pop(); shell_expansion_close = i; result = result "x"; i++; continue } }
-		else if (c == ")" && top == "u") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else shell_pop() }
-		else if (c == ")" && top == "g") shell_pop()
-		else if (c == ";" && substr(s, i + 1, 1) == ";" && top ~ /[cu]/ && shell_top_mode() == "b") shell_set_top_mode("p")
-		else if (c == "|" && top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) shell_set_top_mode("f")
-		else if (c ~ /[;|&]/ && top ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y"
-		else if (!shell_word_boundary(c) && top ~ /[cu]/) shell_word = shell_word c
-		result = result c; i++
-	}
-	if (shell_quote == "" && !line_continues) { shell_finish_word(); if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" }
-	final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_word SUBSEP shell_starts SUBSEP shell_eligibles
-	return result
-}
-function go_colon_match(s, initial_state,    i, c, state, quote, prefix) {
-	go_colon_marker = 0
-	go_colon_line = 0
-	state = initial_state
-	if (tolower(file) !~ /\.go$/) {
-		final_go_state = ""
-		return 0
-	}
-	for (i = 1; i <= length(s); i++) {
-		c = substr(s, i, 1)
-		if (state == "block") {
-			if (c == "*" && substr(s, i + 1, 1) == "/") {
-				state = ""
-				i++
-			}
-			continue
-		}
-		if (state == "raw") {
-			if (c == "`") state = ""
-			continue
-		}
-		if (c == "/" && (substr(s, i + 1, 1) == "/" || substr(s, i + 1, 1) == "*")) {
-			prefix = substr(s, i, 2)
-			if (i > 1 && substr(s, i - 1, 1) == ":" && tolower(substr(s, i)) ~ go_pattern) {
-				go_colon_marker = i
-			}
-			if (prefix == "//") {
-				if (i > 1 && substr(s, i - 1, 1) == ":") go_colon_line = 1
-				break
-			}
-			state = "block"
-			i++
-			continue
-		}
-		if (c == "`") {
-			state = "raw"
-			continue
-		}
-		if (c == "\"" || c == "'"'"'") {
-			quote = c
-			for (i++; i <= length(s); i++) {
-				if (substr(s, i, 1) == "\\") {
-					i++
-				} else if (substr(s, i, 1) == quote) {
-					break
-				}
-			}
-		}
-	}
-	final_go_state = state
-	return go_colon_marker != 0
-}
-function shell_ansi_quote_start(s, idx,    cursor, backslashes) {
-	if (substr(s, idx, 1) != "$" || substr(s, idx + 1, 1) != sprintf("%c", 39)) return 0
-	backslashes = 0
-	for (cursor = idx - 1; cursor >= 1 && substr(s, cursor, 1) == "\\"; cursor--) backslashes++
-	return backslashes % 2 == 0
-}
-function mask_quoted_regions(s, initial_quote,    result, i, c, quote, n, narrow_single_quote, past_comment_start, shell_language, no_escapes_in_this_quote, strict_hash_boundary_language) {
-	result = ""
-	quote = initial_quote
-	n = length(s)
-	past_comment_start = 0
-	# "#" does not follow one universal boundary rule: Python/Ruby start a
-	# comment with "#" anywhere outside a string, but YAML/shell require it
-	# free-standing. Mirrors STRICT_HASH_BOUNDARY_EXTENSIONS in the trusted
-	# tracker.
-	strict_hash_boundary_language = (tolower(file) ~ /\.(bash|ksh|sh|ya?ml|zsh)$/)
-	# Rust and C/C++ have no multi-character single-quoted strings: a
-	# leading apostrophe is either a self-contained char literal (two or
-	# three characters, e.g. x or a backslash escape, between two
-	# apostrophes), a Rust lifetime (e.g. static or a), or a C++14 digit
-	# separator grouping the digits of a large number -- none of which
-	# close the way a real string does. Treating every apostrophe as a
-	# string delimiter would let one of these swallow the rest of the
-	# line, hiding a real suppression comment after it.
-	narrow_single_quote = (tolower(file) ~ /\.(rs|c|cc|cpp|cxx|h|hh|hpp)$/)
-	# POSIX shell single-quoted strings have no escape character at all: a
-	# backslash inside one is literal, and the string closes at the very
-	# next apostrophe -- there is no way to escape a quote within single
-	# quotes. Treating "\" as escaping the following character there, the
-	# way it does for every other quote/language combination, would let a
-	# trailing backslash before the closing quote swallow that quote as
-	# escaped content, leaving the string open and masking a real
-	# suppression comment that follows it on the same line.
-	shell_language = (tolower(file) ~ /\.(bash|ksh|sh|zsh)$/)
-	for (i = 1; i <= n; i++) {
-		c = substr(s, i, 1)
-		if (quote != "") {
-			no_escapes_in_this_quote = (quote == "'"'"'" && shell_language)
-			if (c == "\\" && i < n && !no_escapes_in_this_quote) {
-				result = result "xx"
-				i++
-				continue
-			}
-			if (c == quote || (quote == "a" && c == sprintf("%c", 39))) {
-				result = result c
-				quote = ""
-			} else {
-				result = result "x"
-			}
-			continue
-		}
-		if (shell_language && shell_ansi_quote_start(s, i)) {
-			quote = "a"
-			result = result "xx"
-			i++
-			continue
-		}
-		if (c == "'"'"'" && narrow_single_quote) {
-			if (substr(s, i + 1, 1) == "\\" && substr(s, i + 3, 1) == "'"'"'") {
-				result = result c "xx" "'"'"'"
-				i += 3
-			} else if (substr(s, i + 1, 1) != "'"'"'" && substr(s, i + 2, 1) == "'"'"'") {
-				result = result c "x" "'"'"'"
-				i += 2
-			} else {
-				result = result c
-			}
-			continue
-		}
-		if ((c == "/" && substr(s, i + 1, 1) == "/") || c == "#") {
-			# A genuine line-comment delimiter outside any quoted region
-			# does not itself change how the rest of the line is masked
-			# (a well-formed quoted span later in the same comment, e.g.
-			# a backtick-quoted example, still needs its interior masked
-			# so example marker text is not mistaken for a real one); it
-			# only marks that a quote left dangling at end of line from
-			# here on is comment prose, not an unterminated string, and
-			# must not carry into the next line.
-			if (c == "#" && strict_hash_boundary_language) {
-				if (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/ || (shell_language && is_unescaped_shell_operator_boundary(s, i))) {
-					past_comment_start = 1
-				}
-			} else if (i == 1 || substr(s, i - 1, 1) != ":") {
-				past_comment_start = 1
-			}
-		}
-		# A shell operator escaped by an odd number of backslashes remains
-		# part of the current word. Mask its # so the later regex cannot
-		# reinterpret literal text as a suppression comment.
-		if (c == "#" && strict_hash_boundary_language && !(i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/ || (shell_language && is_unescaped_shell_operator_boundary(s, i)))) {
-			result = result "x"
-			continue
-		}
-		if (c == "\"" || c == "'"'"'" || c == "`") {
-			quote = c
-			result = result c
-			continue
-		}
-		result = result c
-	}
-	final_quote_state = (past_comment_start ? "" : quote)
-	return result
-}
-/^\+\+\+ b\// {
-	file = substr($0, 7)
-	# Git appends a trailing tab to disambiguate a "+++ b/<path>" header
-	# when <path> itself needs it (e.g. contains a space); strip it so
-	# the extension patterns "$" anchor still matches the real filename.
-	sub(/\t$/, "", file)
-	check_file = (tolower(file) ~ file_pattern)
-	if (tolower(file) ~ yaml_file_pattern) {
-		active_pattern = pattern_hash_yaml
-	} else if (tolower(file) ~ shell_file_pattern) {
-		active_pattern = pattern_hash_shell
-	} else if (tolower(file) ~ lenient_hash_file_pattern) {
-		active_pattern = pattern_hash_lenient
-	} else if (tolower(file) ~ slash_style_file_pattern) {
-		active_pattern = pattern_slash
-	} else {
-		active_pattern = pattern_all
-	}
-	quote_state = ""
-	go_block_state = 0
-	shell_state = ""
-	next
-}
-/^@@ / {
-	hunk = $0
-	sub(/^@@ -[0-9]+(,[0-9]+)? \+/, "", hunk)
-	sub(/ .*/, "", hunk)
-	split(hunk, parts, ",")
-	line = parts[1] + 0
-	# A zero-context diff (--unified=0) has no unchanged lines between
-	# hunks, so within one hunk consecutive added lines are genuinely
-	# adjacent in the resulting file; but across the gap to the next hunk
-	# there is unseen content this diff never reads. Derive the state from
-	# the complete head file bundled above instead of guessing "no open
-	# quote".
-	seed_scan_states()
-	quote_state = seeded_quote_state
-	go_block_state = seeded_go_block_state
-	shell_state = seeded_shell_state
-	next
-}
-/^\+/ {
-	# The genuine "+++ b/..." file header is already consumed and
-	# skipped by the rule above (which reaches this line first and
-	# "next"s past it); excluding "^\+\+\+" here too would also discard
-	# a real added line whose own content happens to start with two
-	# extra plus characters (e.g. an added C/C++ increment statement).
-	content = substr($0, 2)
-	# A CRLF-encoded file preserves a trailing "\r" as part of a diff
-	# line content; stripping it keeps this content -- and the
-	# fingerprint/pair record built from it -- identical to what the
-	# trusted tracker computes for the same line, which strips it too.
-	sub(/\r$/, "", content)
-	# Use POSIX tolower() instead of gawk IGNORECASE so this works with BSD awk and mawk.
-	# Quote state carries across added lines within a hunk: a multi-line
-	# string (e.g. a JavaScript template literal) that closes partway
-	# through a later line must not make that later scan think the
-	# closing delimiter opens a new quoted region, which would mask a
-	# real suppression comment following it on the same line.
-	go_match = go_colon_match(content, go_block_state)
-	go_block_state = final_go_state
-	shell_masked = shell_mask_expansion_closers(content, shell_state)
-	shell_state = final_shell_state
-	shell_match = shell_comment_index && (" " tolower(substr(content, shell_comment_index)) ~ active_pattern)
-	masked = mask_quoted_regions(shell_masked, quote_state)
-	quote_state = final_quote_state
-	if (go_colon_line) quote_state = ""
-	if (check_file && (tolower(masked) ~ active_pattern || go_match || shell_match)) {
-		# NUL-delimited fields: a colon or newline delimiter would be ambiguous
-		# for file paths or diff content that legitimately contain those bytes.
-		printf "%s%c%d%c%s%c", file, 0, line, 0, content, 0
-		found = 1
-	}
-	line++
-	next
-}
-END {
-	exit(found ? 1 : 0)
-}
-' "$tmp_bundle" "$tmp_diff" >"$tmp_matches"
-awk_status=$?
-set -e
+node "$ROOT_DIR/scripts/scan_inline_suppression_diff.mjs" <"$tmp_bundle" 3<"$tmp_diff" >"$tmp_matches"
 
-if [[ "$awk_status" -ne 0 ]]; then
-	if [[ "$awk_status" -ne 1 || ! -s "$tmp_matches" ]]; then
-		exit "$awk_status"
-	fi
+if [[ -s "$tmp_matches" ]]; then
 	echo "Inline suppression markers require tracking metadata in $diff_scope." >&2
-	tr '\0' '\n' <"$tmp_matches" >&2
+	while IFS= read -r -d '' file && IFS= read -r -d '' line && IFS= read -r -d '' content && IFS= read -r -d '' marker_scope; do
+		printf '%s\n' "$file" "$line" "$content" >&2
+	done <"$tmp_matches"
 	echo "Each new suppression must include same-line rationale, owner, and remove-when metadata." >&2
 	case "$tracking_mode" in
 		detect)

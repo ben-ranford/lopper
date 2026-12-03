@@ -23,7 +23,11 @@ claim that PR-editable workflow code is trusted.
 
 The producer now writes explicit v1 evidence even for a clean scan. Aggregate
 `verify` rejects missing, malformed, oversized or symlinked evidence before its
-independent diff checks. These checks are still in PR-editable workflow code.
+independent diff checks. For Go, Ruby, JavaScript, TypeScript, C, C++ and Rust,
+the aggregate reads the classifier from the exact pull request base commit.
+It applies that classifier to GitHub's complete source blobs and checks the
+marked lines against GitHub's diff. The read-only aggregate has no checkout.
+These checks are still in PR-editable workflow code.
 
 ## Read-only adapter
 

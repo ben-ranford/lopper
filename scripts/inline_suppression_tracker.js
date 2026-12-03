@@ -128,96 +128,6 @@ function isMetadataBoundary(char) {
 // `echo foo#nolint` (shell). Python and Ruby are also hash-only languages
 // but need no such rule: "#" starts a comment there exactly like "//" does
 // in slash-style languages, immediately after code with no space required.
-// This Go-only scan is deliberately independent from the generic quote
-// heuristic. Only raw strings and block comments carry across lines; quoted
-// strings and rune literals end with the physical line. It reports the first
-// colon-adjacent marker proven to be in Go code and whether a real colon-
-// adjacent line comment began, which is the sole Go-specific input to legacy
-// quote carry handling.
-function skipGoQuotedRegion(content, cursor) {
-  const quote = content[cursor];
-  for (let index = cursor + 1; index < content.length; index += 1) {
-    if (content[index] === '\\') {
-      index += 1;
-    } else if (content[index] === quote) {
-      return index;
-    }
-  }
-  return content.length;
-}
-
-function goCommentPrefixAt(content, index) {
-  const next = content[index + 1];
-  return content[index] === '/' && (next === '/' || next === '*') ? `/${next}` : undefined;
-}
-
-function advanceGoMultilineState(content, cursor, state) {
-  if (state === 'block') {
-    return content[cursor] === '*' && content[cursor + 1] === '/'
-      ? { state: undefined, cursor: cursor + 1 }
-      : { state, cursor };
-  }
-  if (state === 'raw') {
-    return { state: content[cursor] === '`' ? undefined : state, cursor };
-  }
-  return undefined;
-}
-
-function isGoColonAdjacent(content, cursor) {
-  return cursor > 0 && content[cursor - 1] === ':';
-}
-
-function goColonMarkerIndex(content, cursor, prefix, currentMarkerIndex) {
-  if (currentMarkerIndex !== -1 || !isGoColonAdjacent(content, cursor)) {
-    return currentMarkerIndex;
-  }
-  return hasMarkerAfterCommentPrefix(content, markerStartAfterPrefix(content, cursor, prefix))
-    ? cursor
-    : currentMarkerIndex;
-}
-
-function scanGoLine(content, file, initialState) {
-  if (typeof file !== 'string' || fileExtension(file) !== 'go') {
-    return { state: undefined, markerIndex: -1, hasColonLineComment: false };
-  }
-
-  let state = initialState;
-  let markerIndex = -1;
-  let hasColonLineComment = false;
-  let cursor = 0;
-  while (cursor < content.length) {
-    const char = content[cursor];
-    const carriedState = advanceGoMultilineState(content, cursor, state);
-    if (carriedState !== undefined) {
-      state = carriedState.state;
-      cursor = carriedState.cursor + 1;
-      continue;
-    }
-    const prefix = goCommentPrefixAt(content, cursor);
-    if (prefix !== undefined) {
-      markerIndex = goColonMarkerIndex(content, cursor, prefix, markerIndex);
-      if (prefix === '//') {
-        hasColonLineComment ||= isGoColonAdjacent(content, cursor);
-        break;
-      }
-      state = 'block';
-      cursor += 2;
-      continue;
-    }
-    if (char === '`') {
-      state = 'raw';
-      cursor += 1;
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      cursor = skipGoQuotedRegion(content, cursor) + 1;
-      continue;
-    }
-    cursor += 1;
-  }
-  return { state, markerIndex, hasColonLineComment };
-}
-
 function hasUnescapedShellOperatorBefore(content, index, expansionClosers = new Set()) {
   const prior = content[index - 1];
   if (!';|&()'.includes(prior)) {
@@ -463,15 +373,9 @@ function isCommentBoundary(content, index, file, prefix, shellScan) {
 // C-like/scripting comment and string syntax, not a full per-language
 // lexer, but it is what the covered SOURCE_EXTENSIONS all agree on.
 //
-// Rust and C/C++ have no multi-character single-quoted strings: a leading
-// "'" there is either a self-contained char literal ('x' or '\x'), a Rust
-// lifetime ('static, 'a) that never closes, or a C++14 digit separator
-// (1'000'000) that never closes either. Treating every "'" as a string
-// delimiter would let one of these swallow the rest of the line, hiding a
-// real suppression comment that follows it -- for example, a lifetime
-// preceding a coverage-ignore marker, or a digit separator preceding a
-// lint-suppression marker; for these languages, only the narrow
-// char-literal shape opens (and immediately closes) a quoted region.
+// The line fallback recognizes narrow character spellings so Rust lifetimes
+// and C/C++ digit separators do not open a quoted region. The full source
+// scanner consumes C/C++ character literals and preprocessing numbers.
 const NARROW_SINGLE_QUOTE_EXTENSIONS = new Set(['rs', 'c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
 
 function advanceQuotedCursor(content, cursor, quote, shellLanguage) {
@@ -712,36 +616,6 @@ function occurrenceInLines(lines, targetLine, targetContent) {
   return count;
 }
 
-// The quote state to seed a hunk beginning at 1-indexed `hunkStartLine`:
-// derived from the complete head file, not just the diff's own context
-// window. A multi-line construct (e.g. an open template literal) can begin
-// further above a hunk than GitHub's default 3-line context reaches;
-// resetting to "no open quote" at every hunk boundary would make such a
-// closing delimiter later in the hunk look like a new opener, potentially
-// masking a real suppression comment or misreading ordinary code as one.
-function scanStateSeedFromLines(lines, hunkStartLine, file) {
-  let quoteState;
-  let goState;
-  let shellState;
-  const priorLineCount = Math.min(hunkStartLine - 1, lines.length);
-  for (let index = 0; index < priorLineCount; index += 1) {
-    const goScan = scanGoLine(lines[index], file, goState);
-    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(lines[index], shellState) : undefined;
-    goState = goScan.state;
-    quoteState = goScan.hasColonLineComment ? undefined : carryQuoteState(lines[index], file, quoteState, shellScan);
-    if (shellScan) shellState = shellScan.state;
-  }
-  return { quoteState, goState, shellState };
-}
-
-function quoteStateSeedFromLines(lines, hunkStartLine, file) {
-  return scanStateSeedFromLines(lines, hunkStartLine, file).quoteState;
-}
-
-function goStateSeedFromLines(lines, hunkStartLine, file) {
-  return scanStateSeedFromLines(lines, hunkStartLine, file).goState;
-}
-
 function addSuppression(records, { file, line, content, context, headSHA, occurrence, markerIndex }) {
   validateFile(file);
   if (!Number.isInteger(line) || line < 1 || line > 1000000) {
@@ -857,7 +731,1256 @@ function markerStartAfterPrefix(content, index, prefix) {
   return cursor;
 }
 
-function commentPrefixIndexForMarker(content, file, initialQuote, goScan, shellScan) {
+const JAVASCRIPT_EXTENSIONS = new Set(['cjs', 'js', 'jsx', 'mjs', 'ts', 'tsx']);
+const CPP_EXTENSIONS = new Set(['c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
+const CPP_PHYSICAL_LINE_TEXT = /[^\r\n]*/y;
+const CPP_PP_NUMBER = /\.?\d(?:[eEpP][+-]|'\p{ID_Continue}|[.\p{ID_Continue}])*/uy;
+const REGEX_PREFIX_WORDS = new Set(['await', 'case', 'delete', 'extends', 'in', 'instanceof', 'new', 'return', 'throw', 'typeof', 'void', 'yield']);
+const JAVASCRIPT_CONTROL_WORDS = new Set(['catch', 'for', 'if', 'switch', 'while', 'with']);
+const JAVASCRIPT_BLOCK_WORDS = new Set(['do', 'else', 'finally', 'try']);
+const JAVASCRIPT_DECLARATION_WORDS = new Set(['const', 'let', 'var']);
+const TYPESCRIPT_BODY_DECLARATIONS = new Set(['enum', 'interface', 'module', 'namespace']);
+const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
+const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
+const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{ID_Continue}\p{Join_Control}]*/uy;
+const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
+
+function usesLexicalCommentScan(file) {
+  if (typeof file !== 'string') return false;
+  const extension = fileExtension(file);
+  return CPP_EXTENSIONS.has(extension) || JAVASCRIPT_EXTENSIONS.has(extension) || ['go', 'rb', 'rs'].includes(extension);
+}
+
+function matchAt(pattern, content, index) {
+  pattern.lastIndex = index;
+  return pattern.exec(content);
+}
+
+function sourceTokenBoundary(content, index) {
+  return index === 0 || !/[$_\p{ID_Continue}]/u.test(content[index - 1]);
+}
+
+function rawLiteralEnd(content, index, extension) {
+  if (extension === 'go' && content[index] === '`') {
+    return delimiterEnd(content, index + 1, '`');
+  }
+  if (!sourceTokenBoundary(content, index)) return undefined;
+  const cpp = CPP_EXTENSIONS.has(extension) ? matchAt(CPP_RAW_START, content, index) : null;
+  if (cpp) return delimiterEnd(content, index + cpp[0].length, `)${cpp[1]}"`);
+  const rust = extension === 'rs' ? matchAt(RUST_RAW_START, content, index) : null;
+  if (rust) return delimiterEnd(content, index + rust[0].length, `"${rust[1]}`);
+  return undefined;
+}
+
+function delimiterEnd(content, start, delimiter) {
+  const closing = content.indexOf(delimiter, start);
+  return closing < 0 ? content.length : closing + delimiter.length;
+}
+
+const RUBY_PERCENT_PREFIX_WORDS = new Set([
+  'and', 'break', 'case', 'else', 'elsif', 'if', 'in', 'next', 'not', 'or', 'rescue', 'return', 'then', 'unless',
+  'until', 'when', 'while', 'yield',
+]);
+const RUBY_NON_COMMAND_VALUES = new Set(['false', 'nil', 'self', 'true', '__ENCODING__', '__FILE__', '__LINE__']);
+const RUBY_LOCAL_ASSIGNMENT = /[ \t]*(?:=(?![=>~])|(?:&&|\|\||\*\*|<<|>>|[+*/%&|^-])=)/y;
+const RUBY_PARALLEL_ASSIGNMENT = /=(?![=>~])/y;
+const RUBY_PARALLEL_BINDING = /[ \t\r\n]*\*?([\p{ID_Start}_]\p{ID_Continue}*)/uy;
+const RUBY_COMMAND_NAME = /^[\p{ID_Start}_]\p{ID_Continue}*[!?]?$/u;
+const RUBY_METHOD_NAME = /[ \t]+(?:self\.)?[\p{ID_Start}_]\p{ID_Continue}*[!?=]?/uy;
+const RUBY_HEADER_SPACE = /[ \t]*/y;
+const RUBY_PAREN_PARAMETERS = /\(([^()\r\n]*)\)/y;
+const RUBY_BARE_PARAMETERS = /([^()#;\r\n]+)(?=[#;\r\n]|$)/y;
+const RUBY_BLOCK_SCOPE = /[ \t]*\|([^|\r\n]*)\|/y;
+const RUBY_PARAMETER_NAME = /^[\p{ID_Start}_]\p{ID_Continue}*$/u;
+const RUBY_NESTED_SCOPES = new Set(['begin', 'case', 'for']);
+const RUBY_CONDITIONAL_SCOPES = new Set(['if', 'unless', 'until', 'while']);
+const RUBY_CHAR_VALUE = /[^ \t\r\n\f\v\\]/uy;
+const RUBY_CHAR_MODIFIERS = /(?:\\(?:[CM]-|c)){0,2}/y;
+const RUBY_CHAR_CONTROL = /[ -~]/y;
+const RUBY_CHAR_BRACED_ESCAPE = /\\u\{[ \t]*[\dA-Fa-f]{1,6}[ \t]*\}/uy;
+const RUBY_CHAR_ESCAPE = /\\(?:u[\dA-Fa-f]{4}|x[\dA-Fa-f]{1,2}|[0-7]{1,3}|[^\r\n])/uy;
+const RUBY_PUNCTUATION_GLOBALS = new Set([
+  '!', '"', '$', '&', "'", '*', '+', ',', '.', '/', ':', ';', '<', '=', '>', '?', '@', '\\', '`', '~',
+]);
+const RUBY_GLOBAL_OPTION = /-\p{ID_Continue}/uy;
+const RUBY_REGEXP_OPTIONS = /[imxounes]*/y;
+const RUBY_HEREDOC_HEAD = /<<([-~]?)(?:([\p{ID_Start}_]\p{ID_Continue}*)|'([^'\r\n]+)'|"([^"\r\n]+)"|`([^`\r\n]+)`)/uy;
+const RUBY_DOCUMENTATION_BEGIN = /=begin(?=[ \t\r\n\f\v]|$)/y;
+const RUBY_DOCUMENTATION_END = /=end(?=[ \t\r\n\f\v]|$)/y;
+
+function rubyPercentFrame(content, index, ruby) {
+  if (content[index] !== '%') return undefined;
+  const form = content[index + 1];
+  const explicitForm = /[qQwWiIrsx]/.test(form ?? '');
+  const start = index + (explicitForm ? 2 : 1);
+  const raw = content[start];
+  // A percent delimiter is one non-alphanumeric ASCII byte.
+  if (raw === undefined || raw.codePointAt(0) > 127 || /[a-zA-Z0-9]/.test(raw)) return undefined;
+  if (!rubyStartsLiteral(content, index, ruby, explicitForm || !isWhitespace(raw))) return undefined;
+  const crlf = content.startsWith('\r\n', start);
+  const delimiter = crlf ? '\n' : raw;
+  return {
+    delimiter, end: RUBY_PERCENT_PAIRS.get(delimiter) ?? delimiter, depth: 1,
+    interpolates: !explicitForm || /[QWIrx]/.test(form), regexp: form === 'r', width: start - index + (crlf ? 2 : 1),
+  };
+}
+
+function rubyStartsLiteral(content, index, ruby, allowCommand = true) {
+  const prior = previousRubyNonSpace(content, index);
+  if (ruby.literalEnd === prior + 1) return false;
+  if (prior < 0 || '\r\n=([{:;,!~&|+-*/%^<>?'.includes(content[prior])) return true;
+  if (content[prior] === '.' && content[prior - 1] === '.') return true;
+  const { start, word } = rubyWordBefore(content, index);
+  const qualifier = previousRubyNonSpace(content, start);
+  const member = content[qualifier] === '.' ||
+    (content[qualifier] === ':' && content[qualifier - 1] === ':');
+  if (!member && RUBY_PERCENT_PREFIX_WORDS.has(word)) return true;
+  if (!allowCommand || prior === index - 1 || !RUBY_COMMAND_NAME.test(word)) return false;
+  return member || (!ruby.locals.has(word) && !RUBY_NON_COMMAND_VALUES.has(word) &&
+    !'@$:'.includes(content[qualifier] ?? '\n'));
+}
+
+function advanceRubyCharacter(content, index, ruby) {
+  if (!rubyStartsLiteral(content, index, ruby)) return undefined;
+  const start = index + 1;
+  const value = start + matchAt(RUBY_CHAR_MODIFIERS, content, start)[0].length;
+  const raw = value === start ? RUBY_CHAR_VALUE : RUBY_CHAR_CONTROL;
+  const character = matchAt(RUBY_CHAR_BRACED_ESCAPE, content, value)
+    ?? matchAt(RUBY_CHAR_ESCAPE, content, value) ?? matchAt(raw, content, value);
+  if (!character) return undefined;
+  ruby.literalEnd = value + character[0].length;
+  return ruby.literalEnd;
+}
+
+function rubyPunctuationGlobalEnd(content, index) {
+  if (content[index] !== '$') return undefined;
+  const name = content[index + 1];
+  if (RUBY_PUNCTUATION_GLOBALS.has(name)) return index + 2;
+  const option = name === '-' ? matchAt(RUBY_GLOBAL_OPTION, content, index + 1) : undefined;
+  return option ? index + 1 + option[0].length : undefined;
+}
+
+function advanceRubyInterpolation(content, index, frames) {
+  if (content[index] !== '#') return undefined;
+  if (content[index + 1] === '{') {
+    frames.push({ expressionDepth: 1 });
+    return index + 2;
+  }
+  return rubyPunctuationGlobalEnd(content, index + 1);
+}
+
+function previousRubyNonSpace(content, index) {
+  let prior = index - 1;
+  while (content[prior] === ' ' || content[prior] === '\t') prior -= 1;
+  return prior;
+}
+
+function rubyWordBefore(content, index) {
+  const end = previousRubyNonSpace(content, index) + 1;
+  let start = end;
+  while (start > 0 && /[\p{ID_Continue}!?]/u.test(content[start - 1])) start -= 1;
+  return { start, word: content.slice(start, end) };
+}
+
+function rubyParameterNames(pattern, content, index) {
+  const argumentsText = matchAt(pattern, content, index)?.[1];
+  if (!argumentsText?.trim()) return [];
+  const names = argumentsText.split(',').map(name => name.trim());
+  return names.every(name => RUBY_PARAMETER_NAME.test(name)) ? names : [];
+}
+
+function rubyMethodParameters(content, index) {
+  const method = matchAt(RUBY_METHOD_NAME, content, index);
+  if (!method) return [];
+  const end = index + method[0].length;
+  const start = end + matchAt(RUBY_HEADER_SPACE, content, end)[0].length;
+  if (content[start] === '(') return rubyParameterNames(RUBY_PAREN_PARAMETERS, content, start);
+  if (start === end) return [];
+  return rubyParameterNames(RUBY_BARE_PARAMETERS, content, start);
+}
+
+function enterRubyScope(state, closing, names, isolated = false, loopAt = undefined) {
+  const additions = [];
+  const outer = isolated ? state.locals : undefined;
+  if (isolated) state.locals = new Set();
+  for (const name of names) {
+    if (state.locals.has(name)) continue;
+    state.locals.add(name);
+    additions.push(name);
+  }
+  state.scopes.push({ closing, additions, outer, loopAt });
+}
+
+function leaveRubyScope(state, closing) {
+  const scope = state.scopes.at(-1);
+  if (scope?.closing !== closing) return;
+  state.scopes.pop();
+  if (scope.outer) {
+    state.locals = scope.outer;
+  } else {
+    for (const name of scope.additions) state.locals.delete(name);
+  }
+}
+
+function enterRubyDoScope(content, index, end, state) {
+  const loop = state.scopes.at(-1);
+  if (loop?.loopAt !== undefined) {
+    const loopAt = loop.loopAt;
+    loop.loopAt = undefined;
+    // A same-line do can belong to for, while, or until rather than a block.
+    if (!/[\r\n;]/u.test(content.slice(loopAt, index))) return;
+  }
+  enterRubyScope(state, 'end', rubyParameterNames(RUBY_BLOCK_SCOPE, content, end));
+}
+
+function advanceRubyScopeWord(content, index, end, word, state, qualifier) {
+  if (content[end] === ':' || content[end] === '?' || content[end] === '!') return;
+  if (word === 'def' || word === 'class' || word === 'module') {
+    const parameters = word === 'def' ? rubyMethodParameters(content, end) : [];
+    enterRubyScope(state, 'end', parameters, true);
+  } else if (word === 'end') {
+    leaveRubyScope(state, 'end');
+  } else if (word === 'do') {
+    enterRubyDoScope(content, index, end, state);
+  } else if (RUBY_NESTED_SCOPES.has(word) ||
+      (RUBY_CONDITIONAL_SCOPES.has(word) && '\r\n=([{;,'.includes(qualifier ?? '\n'))) {
+    const loopAt = word === 'for' || word === 'until' || word === 'while' ? end : undefined;
+    enterRubyScope(state, 'end', [], false, loopAt);
+  }
+}
+
+function rubyParallelBindings(content, end, first, state) {
+  let cursor = end + matchAt(RUBY_HEADER_SPACE, content, end)[0].length;
+  if (content[cursor] !== ',') return undefined;
+  const names = [first];
+  do {
+    state.parallelScanned = cursor + 1;
+    const binding = matchAt(RUBY_PARALLEL_BINDING, content, cursor + 1);
+    if (!binding) return undefined;
+    names.push(binding[1]);
+    const next = cursor + 1 + binding[0].length;
+    cursor = next + matchAt(RUBY_HEADER_SPACE, content, next)[0].length;
+  } while (content[cursor] === ',');
+  return matchAt(RUBY_PARALLEL_ASSIGNMENT, content, cursor) ? { names, end: cursor + 1 } : undefined;
+}
+
+function startsRubyParallelAssignment(index, qualifier, word, state) {
+  // A comma inside an argument or array list separates expressions.
+  return state.listDepth === 0 && '\r\n;'.includes(qualifier ?? '\n') &&
+    index >= (state.parallelScanned ?? 0) && RUBY_PARAMETER_NAME.test(word);
+}
+
+function recordRubyLocal(content, index, state) {
+  const word = matchAt(SOURCE_IDENTIFIER, content, index)?.[0];
+  if (!word) return undefined;
+  const end = index + word.length;
+  const qualifier = content[previousRubyNonSpace(content, index)];
+  if (startsRubyParallelAssignment(index, qualifier, word, state)) {
+    const bindings = rubyParallelBindings(content, end, word, state);
+    if (bindings) {
+      for (const name of bindings.names) state.locals.add(name);
+      return bindings.end;
+    }
+  }
+  if (!'@.:$'.includes(qualifier ?? '\n') && !word.startsWith('$')) {
+    if (matchAt(RUBY_LOCAL_ASSIGNMENT, content, end)) state.locals.add(word);
+    else advanceRubyScopeWord(content, index, end, word, state, qualifier);
+  }
+  return end;
+}
+
+function rubyBacktickStartsShortLiteral(content, index) {
+  const before = previousRubyNonSpace(content, index);
+  if (before < 0) return true;
+  const prior = content[before];
+  if ('\r\n=([{;,!~&|+-*/%^<>?:'.includes(prior)) return true;
+  if (content[index] !== ':' || before === index - 1) return false;
+  // A bare command can take a backtick symbol as its first argument.
+  const command = rubyWordBefore(content, index);
+  const boundary = previousRubyNonSpace(content, command.start);
+  return /^[\p{ID_Start}_]/u.test(command.word) &&
+    (boundary < 0 || '\r\n=([{;,'.includes(content[boundary]));
+}
+
+function rubyBacktickStartsLiteral(content, index) {
+  const prior = previousRubyNonSpace(content, index);
+  const prefix = content[prior];
+  if (prefix === '.' && content[prior - 1] !== '.') return false;
+  if (prefix === ':' && content[prior - 1] === ':') return false;
+  if (prior === index - 1 && (prefix === ':' || prefix === '?')) {
+    // In a value position :` and ?` are symbol and character tokens.
+    // A label or ternary separator can instead introduce a command literal.
+    return !rubyBacktickStartsShortLiteral(content, prior);
+  }
+
+  const previous = rubyWordBefore(content, index);
+  const name = ['alias', 'def', 'undef'].includes(previous.word)
+    ? previous : rubyWordBefore(content, previous.start);
+  if (name !== previous && name.word !== 'alias') return true;
+  const beforeName = content[previousRubyNonSpace(content, name.start)];
+  return beforeName === '.' || beforeName === ':';
+}
+
+function closeRubyDelimitedLiteral(content, index, frame, frames) {
+  const end = index + 1;
+  frame.depth -= 1;
+  if (frame.depth > 0) return end;
+  frames.pop();
+  const { ruby } = frames[0];
+  // Ruby requires escaping the literal delimiter inside a regexp class
+  // as well. Regexp option letters are part of the completed literal.
+  ruby.literalEnd = frame.regexp ? end + matchAt(RUBY_REGEXP_OPTIONS, content, end)[0].length : end;
+  return ruby.literalEnd;
+}
+
+function advanceRubyDelimitedLiteral(content, index, frame, frames) {
+  const char = content[index];
+  if (char === frame.end) return closeRubyDelimitedLiteral(content, index, frame, frames);
+  const { ruby } = frames[0];
+  // A deferred heredoc body starts on the next line even if the rest of the
+  // header contains a string escape.
+  if (char === '\\' && ruby.pendingHeredocs.length && content[index + 1] === '\n') return index + 1;
+  if (char === '\\') return Math.min(index + 2, content.length);
+  const interpolation = frame.interpolates ? advanceRubyInterpolation(content, index, frames) : undefined;
+  if (interpolation !== undefined) return interpolation;
+  if (char === frame.delimiter) frame.depth += 1;
+  return index + 1;
+}
+
+function enqueueRubyHeredoc(content, index, ruby) {
+  const head = matchAt(RUBY_HEREDOC_HEAD, content, index);
+  if (!head || !rubyStartsLiteral(content, index, ruby)) return undefined;
+  ruby.pendingHeredocs.push({
+    label: head[2] ?? head[3] ?? head[4] ?? head[5], indented: head[1] !== '', interpolates: head[3] === undefined,
+  });
+  ruby.literalEnd = index + head[0].length;
+  return ruby.literalEnd;
+}
+
+function rubyHeredocEnd(content, index, heredoc) {
+  const start = heredoc.indented ? index + matchAt(RUBY_HEADER_SPACE, content, index)[0].length : index;
+  if (!content.startsWith(heredoc.label, start)) return undefined;
+  const end = start + heredoc.label.length;
+  if (content[end] === '\n') return end + 1;
+  if (content.startsWith('\r\n', end)) return end + 2;
+  return end === content.length ? end : undefined;
+}
+
+function advanceRubyHeredocBody(content, index, frame, frames) {
+  const heredoc = frame.heredocs[frame.activeHeredoc];
+  if (content[index - 1] === '\n') {
+    const end = frame.continued ? undefined : rubyHeredocEnd(content, index, heredoc);
+    frame.continued = false;
+    if (end !== undefined) {
+      frame.activeHeredoc += 1;
+      if (frame.activeHeredoc === frame.heredocs.length) frames.pop();
+      return end;
+    }
+  }
+  if (!heredoc.interpolates) return index + 1;
+  if (content[index] === '\\') {
+    const crlf = content.startsWith('\r\n', index + 1);
+    frame.continued = content[index + 1] === '\n' || crlf;
+    return Math.min(index + (crlf ? 3 : 2), content.length);
+  }
+  return advanceRubyInterpolation(content, index, frames) ?? index + 1;
+}
+
+function advanceRubyHeredoc(content, index, frame, frames) {
+  const ruby = frames[0]?.ruby;
+  if (content[index] === '\n' && ruby?.pendingHeredocs.length) {
+    frames.push({ heredocs: ruby.pendingHeredocs, activeHeredoc: 0 });
+    ruby.pendingHeredocs = [];
+    return index + 1;
+  }
+  if (frame?.heredocs) return advanceRubyHeredocBody(content, index, frame, frames);
+  return undefined;
+}
+
+function rubyEmbeddedDocumentationEnd(content, index) {
+  const start = index === 0 && content[index] === '\uFEFF' ? index + 1 : index;
+  if (!matchAt(RUBY_DOCUMENTATION_BEGIN, content, start)) return undefined;
+  let newline = content.indexOf('\n', start);
+  while (newline !== -1) {
+    const lineStart = newline + 1;
+    newline = content.indexOf('\n', lineStart);
+    if (matchAt(RUBY_DOCUMENTATION_END, content, lineStart)) {
+      return newline === -1 ? content.length : newline + 1;
+    }
+  }
+  return content.length;
+}
+
+function advanceRubyLiteralOrDocumentation(content, position, frame, frames) {
+  const { index, startOfLine } = position;
+  const heredoc = advanceRubyHeredoc(content, index, frame, frames);
+  if (heredoc !== undefined) return heredoc;
+  if (frame?.delimiter !== undefined) return advanceRubyDelimitedLiteral(content, index, frame, frames);
+  return index === startOfLine ? rubyEmbeddedDocumentationEnd(content, index) : undefined;
+}
+
+function escapedLiteralEnd(content, index, multiline) {
+  const quote = content[index];
+  for (let cursor = index + 1; cursor < content.length; cursor += 1) {
+    const char = content[cursor];
+    if (char === quote) return cursor + 1;
+    if (char === '\n' && !multiline) return cursor;
+    if (char === '\\') cursor += 1;
+  }
+  return content.length;
+}
+
+function regexLiteralEnd(content, index) {
+  let inClass = false;
+  for (let cursor = index + 1; cursor < content.length; cursor += 1) {
+    const char = content[cursor];
+    if (char === '\n' || char === '\r') return undefined;
+    if (char === '\\') {
+      cursor += 1;
+    } else if (char === '/' && !inClass) {
+      const flags = matchAt(SOURCE_IDENTIFIER, content, cursor + 1);
+      return cursor + 1 + (flags?.[0].length ?? 0);
+    } else if (char === '[') {
+      inClass = true;
+    } else if (char === ']') {
+      inClass = false;
+    }
+  }
+  return undefined;
+}
+
+function blockCommentEnd(content, index, nested) {
+  if (!nested) return delimiterEnd(content, index + 2, '*/');
+  let depth = 1;
+  for (let cursor = index + 2; cursor < content.length; cursor += 1) {
+    if (content.startsWith('*/', cursor)) {
+      depth -= 1;
+      if (depth === 0) return cursor + 2;
+      cursor += 1;
+    } else if (content.startsWith('/*', cursor)) {
+      depth += 1;
+      cursor += 1;
+    }
+  }
+  return content.length;
+}
+
+function cppLineCommentEnd(content, index) {
+  let start = index;
+  while (start < content.length) {
+    const end = start + matchAt(CPP_PHYSICAL_LINE_TEXT, content, start)[0].length;
+    let last = end - 1;
+    while (last >= start && isWhitespace(content[last])) last -= 1;
+    if (content[last] !== '\\' || end === content.length) return end;
+    start = end + (content.startsWith('\r\n', end) ? 2 : 1);
+  }
+  return content.length;
+}
+
+function javaScriptHtmlCommentPrefix(content, index, frame) {
+  if (content.startsWith('<!--', index)) return '<!--';
+  if (content.startsWith('-->', index) &&
+    (frame.tokenEnd === undefined || JAVASCRIPT_LINE_BREAK.test(content.slice(frame.tokenEnd, index)))) return '-->';
+  return undefined;
+}
+
+function sourceCommentPrefix(content, index, extension, frame) {
+  if (extension === 'rb') return content[index] === '#' ? '#' : undefined;
+  if (extension === 'js' || extension === 'cjs') {
+    const html = javaScriptHtmlCommentPrefix(content, index, frame);
+    if (html !== undefined) return html;
+  }
+  if (content.startsWith('//', index)) return '//';
+  return content.startsWith('/*', index) ? '/*' : undefined;
+}
+
+function javaScriptCodeFrame(expressionDepth = 0, scriptGoal = false) {
+  return {
+    expressionDepth, scriptGoal, regexAllowed: true, statementAllowed: expressionDepth === 0,
+    control: undefined, parentheses: [], braces: [], squareDepth: 0, words: new Set(), varWords: new Set(),
+  };
+}
+
+const JS_TRIVIA = /\s*/uy;
+
+function afterJavaScriptSpace(content, index) {
+  return index + matchAt(JS_TRIVIA, content, index)[0].length;
+}
+
+// A bare await or yield in a simple parameter list is an identifier. This
+// also holds for a parenthesized reference immediately before a statement block.
+function contextualNamesBeforeBlock(content, open) {
+  let cursor = open;
+  const words = new Set();
+  do {
+    cursor = afterJavaScriptSpace(content, cursor + 1);
+    const word = matchAt(SOURCE_IDENTIFIER, content, cursor)?.[0];
+    if (!word) return undefined;
+    if (word === 'await' || word === 'yield') words.add(word);
+    cursor = afterJavaScriptSpace(content, cursor + word.length);
+  } while (content[cursor] === ',');
+  if (words.size === 0 || content[cursor] !== ')') return undefined;
+  const body = afterJavaScriptSpace(content, cursor + 1);
+  return content[body] === '{' ? { body, words } : undefined;
+}
+
+function sameJavaScriptLexicalScope(frame, header) {
+  return header.brace === frame.braces.at(-1) && header.parenthesis === frame.parentheses.at(-1) &&
+    header.squareDepth === frame.squareDepth;
+}
+
+function activeJavaScriptBodyHeader(frame) {
+  const header = frame.bodyHeaders?.at(-1);
+  return header && sameJavaScriptLexicalScope(frame, header) ? header : undefined;
+}
+
+function takeJavaScriptBodyHeader(frame) {
+  const header = activeJavaScriptBodyHeader(frame);
+  if (header === undefined || header.typeDepth > 0) return undefined;
+  return frame.bodyHeaders.pop();
+}
+
+function opensJavaScriptCallable(frame, parent) {
+  if (frame.tokenEnd === undefined) return false;
+  if (frame.arrowAt === frame.tokenEnd) return true;
+  if (frame.previousParen !== frame.tokenEnd) return false;
+  if (frame.functionBody !== undefined) return true;
+  return !frame.statementAllowed && (parent?.classBody || parent?.code === false);
+}
+
+function javaScriptBlockBindings(index, frame) {
+  const parent = frame.braces.at(-1);
+  const outer = opensJavaScriptCallable(frame, parent) ? undefined : parent ?? frame;
+  const words = new Set(outer?.words);
+  if (frame.parameterBody?.body === index) {
+    for (const word of frame.parameterBody.words) words.add(word);
+  }
+  // Nested blocks share function-scoped var bindings and copy lexical bindings.
+  return { words, varWords: outer?.varWords ?? new Set() };
+}
+
+function advanceJavaScriptBrace(char, index, frame, frames) {
+  if (char === '{') {
+    if (frame.arrowAt !== undefined && frame.arrowAt === frame.tokenEnd) {
+      (frame.braces.at(-1) ?? frame).expressionArrows?.pop();
+    }
+    const declaration = takeJavaScriptBodyHeader(frame);
+    const exportList = frame.exportListStart === index;
+    const statement = declaration?.statement ?? frame.functionBody ??
+      (frame.statementAllowed || frame.control === 'catch' || frame.moduleAttributes === index || exportList);
+    const code = statement || frame.functionBody !== undefined || frame.previousParen === frame.tokenEnd || frame.arrowAt === frame.tokenEnd;
+    const bindings = javaScriptBlockBindings(index, frame);
+    const classBody = declaration !== undefined && declaration.typeDepth === undefined;
+    frame.braces.push({ statement, code, classBody, exportList, switchBody: frame.switchBody, ...bindings });
+    frame.control = undefined;
+    frame.moduleAttributes = undefined;
+    frame.exportListStart = undefined;
+    frame.switchBody = false;
+    frame.functionBody = undefined;
+    frame.parameterBody = undefined;
+    frame.statementAllowed = true;
+    frame.regexAllowed = true;
+    return;
+  }
+  if (frame.braces.length === 0 && frame.expressionDepth > 0) {
+    frames.pop();
+    return;
+  }
+  const block = frame.braces.pop();
+  frame.exportListEnd = block?.exportList ? index + 1 : undefined;
+  frame.statementAllowed = block?.statement === true;
+  frame.regexAllowed = frame.statementAllowed;
+}
+
+const JSX_TAG_NAME = /[\p{ID_Start}$_][\p{ID_Continue}\p{Join_Control}$.:-]*/uy;
+
+function readJsxTag(content, index) {
+  const start = afterJavaScriptSpace(content, index);
+  const name = content[start] === '>' ? '' : matchAt(JSX_TAG_NAME, content, start)?.[0];
+  return name === undefined ? undefined : { name, start, end: start + name.length };
+}
+
+function afterJavaScriptTrivia(content, index) {
+  let cursor = afterJavaScriptSpace(content, index);
+  while (cursor < content.length) {
+    if (content.startsWith('/*', cursor)) {
+      cursor = afterJavaScriptSpace(content, blockCommentEnd(content, cursor, false));
+    } else if (content.startsWith('//', cursor)) {
+      const newline = content.indexOf('\n', cursor);
+      cursor = newline < 0 ? content.length : afterJavaScriptSpace(content, newline);
+    } else {
+      break;
+    }
+  }
+  return cursor;
+}
+
+function startsTsxGenericArrow(content, tag) {
+  // In TSX these continuations distinguish a generic arrow from a JSX tag.
+  if (!tag.name || matchAt(SOURCE_IDENTIFIER, content, tag.start)?.[0] !== tag.name) return false;
+  let cursor = afterJavaScriptTrivia(content, tag.end);
+  if (tag.name === 'const') {
+    const name = matchAt(SOURCE_IDENTIFIER, content, cursor)?.[0];
+    if (name === undefined) return false;
+    cursor = afterJavaScriptTrivia(content, cursor + name.length);
+  }
+  if (content[cursor] === ',' || content[cursor] === '=') return true;
+  if (matchAt(SOURCE_IDENTIFIER, content, cursor)?.[0] !== 'extends') return false;
+  const next = content[afterJavaScriptTrivia(content, cursor + 'extends'.length)];
+  return next !== undefined && !'=/>'.includes(next);
+}
+
+function openJsxTag(content, index, extension, frames, root) {
+  const tag = readJsxTag(content, index + 1);
+  if (tag === undefined) return undefined;
+  const suffix = content[tag.end];
+  const typed = extension === 'tsx' && suffix === '<';
+  if (!typed && !/[\s/>{]/u.test(suffix ?? '')) return undefined;
+  if (root && extension === 'tsx' && startsTsxGenericArrow(content, tag)) return undefined;
+  frames.push({ jsxMode: 'tag', jsxName: tag.name, typeDepth: 0 });
+  return tag.end;
+}
+
+function finishJsxTag(frames, end) {
+  frames.pop();
+  const parent = frames.at(-1);
+  if (parent.jsxMode === undefined) {
+    parent.regexAllowed = false;
+    parent.statementAllowed = false;
+    parent.tokenEnd = end;
+  }
+  return end;
+}
+
+function advanceJsxOpeningTag(content, extension, position, frame, frames, onComment) {
+  const { index } = position;
+  const char = content[index];
+  if (char === '"' || char === "'") {
+    return frame.typeDepth ? escapedLiteralEnd(content, index, false) : delimiterEnd(content, index + 1, char);
+  }
+  const prefix = sourceCommentPrefix(content, index, extension);
+  if (prefix !== undefined) return deliverLexicalComment(content, extension, position, frame, prefix, onComment);
+  if (extension === 'tsx' && char === '<') frame.typeDepth += 1;
+  if (frame.typeDepth) {
+    if (char === '>' && content[index - 1] !== '=') frame.typeDepth -= 1;
+    return index + 1;
+  }
+  if (content.startsWith('/>', index)) return finishJsxTag(frames, index + 2);
+  if (char === '>') frame.jsxMode = 'text';
+  if (char === '{') frames.push(javaScriptCodeFrame(1));
+  return index + 1;
+}
+
+function advanceJsxText(content, index, extension, frame, frames) {
+  if (content.startsWith('</', index)) {
+    const tag = readJsxTag(content, index + 2);
+    const end = tag?.name === frame.jsxName ? afterJavaScriptSpace(content, tag.end) : index;
+    if (content[end] === '>') return finishJsxTag(frames, end + 1);
+  }
+  if (content[index] === '<') return openJsxTag(content, index, extension, frames, false) ?? index + 1;
+  if (content[index] === '{') frames.push(javaScriptCodeFrame(1));
+  return index + 1;
+}
+
+function advanceJsxPosition(content, extension, position, frame, frames, onComment) {
+  const { index } = position;
+  if (frame.jsxMode === 'tag') return advanceJsxOpeningTag(content, extension, position, frame, frames, onComment);
+  if (frame.jsxMode === 'text') return advanceJsxText(content, index, extension, frame, frames);
+  if (frame.regexAllowed && content[index] === '<') return openJsxTag(content, index, extension, frames, true);
+  return undefined;
+}
+
+function activeForBinding(frame) {
+  const header = frame.parentheses.at(-1);
+  if (header?.binding && header.braces === frame.braces.length && header.square === frame.squareDepth) return header;
+  return undefined;
+}
+
+function forHeaderExpectsOperand(identifier, frame) {
+  const header = activeForBinding(frame);
+  if (header === undefined) return false;
+  if (identifier === 'in' || (identifier === 'of' && !frame.regexAllowed)) {
+    header.binding = false;
+    return true;
+  }
+  return frame.regexAllowed && (JAVASCRIPT_DECLARATION_WORDS.has(identifier) || identifier === 'using');
+}
+
+function declarationFollowsValue(frame) {
+  // A declaration after a complete value starts a new statement through ASI.
+  return Boolean(frame.statementAllowed || frame.declarationPrefix || !frame.regexAllowed);
+}
+
+function recordJavaScriptBodyHeader(content, afterKeyword, identifier, extension, frame) {
+  if (frame.propertyName) return;
+  const typeDeclaration = (extension === 'ts' || extension === 'tsx') && TYPESCRIPT_BODY_DECLARATIONS.has(identifier);
+  if (identifier !== 'class' && !typeDeclaration) return;
+  const next = afterJavaScriptTrivia(content, afterKeyword);
+  const anonymousClass = !typeDeclaration && content[next] === '{';
+  if (!anonymousClass && !matchAt(SOURCE_IDENTIFIER, content, next)) return;
+  frame.bodyHeaders ??= [];
+  frame.bodyHeaders.push({
+    brace: frame.braces.at(-1), parenthesis: frame.parentheses.at(-1), squareDepth: frame.squareDepth,
+    statement: typeDeclaration || declarationFollowsValue(frame), typeDepth: typeDeclaration ? 0 : undefined,
+  });
+}
+
+function advanceTypeScriptBodyHeader(content, index, frame) {
+  const char = content[index];
+  if (char !== '<' && char !== '>') return;
+  const header = activeJavaScriptBodyHeader(frame);
+  if (header?.typeDepth === undefined) return;
+  advanceTypeScriptAngles(content, index, header);
+}
+
+function advanceTypeScriptAngles(content, index, header) {
+  const char = content[index];
+  if (char === '<') header.typeDepth += 1;
+  else if (char === '>' && header.typeDepth > 0 && content[index - 1] !== '=') header.typeDepth -= 1;
+}
+
+const TYPE_ALIAS_OPERAND_WORDS = new Set(['abstract', 'asserts', 'extends', 'infer', 'is', 'keyof', 'new', 'readonly', 'typeof', 'unique']);
+const TYPE_ALIAS_CONTINUATION_WORDS = new Set(['extends', 'is']);
+
+function recordTypeScriptAlias(content, afterKeyword, extension, frame) {
+  if (extension !== 'ts' && extension !== 'tsx' || frame.propertyName || frame.braces.at(-1)?.code === false) return;
+  const start = afterJavaScriptTrivia(content, afterKeyword);
+  if (JAVASCRIPT_LINE_BREAK.test(content.slice(afterKeyword, start))) return;
+  const name = matchAt(SOURCE_IDENTIFIER, content, start)?.[0];
+  if (!name) return;
+  const next = content[afterJavaScriptTrivia(content, start + name.length)];
+  if (next !== '=' && next !== '<') return;
+  frame.typeAlias = {
+    brace: frame.braces.at(-1), parenthesis: frame.parentheses.at(-1), squareDepth: frame.squareDepth,
+    typeDepth: 0, assigned: false, word: undefined,
+  };
+}
+
+function endsTypeScriptAlias(content, index, tokenEnd, alias) {
+  const char = content[index];
+  if (char === ';' || char === '}') return true;
+  if (!JAVASCRIPT_LINE_BREAK.test(content.slice(tokenEnd, index))) return false;
+  if ('[<|&?:.'.includes(char) || '=|&?:.,<'.includes(content[tokenEnd - 1])) return false;
+  if (TYPE_ALIAS_OPERAND_WORDS.has(alias.word) || content.startsWith('=>', tokenEnd - 2)) return false;
+  return !TYPE_ALIAS_CONTINUATION_WORDS.has(matchAt(SOURCE_IDENTIFIER, content, index)?.[0]);
+}
+
+function advanceTypeScriptAlias(content, index, frame) {
+  const alias = frame.typeAlias;
+  if (alias === undefined || !sameJavaScriptLexicalScope(frame, alias)) return;
+  if (alias.assigned && alias.typeDepth === 0 && endsTypeScriptAlias(content, index, frame.tokenEnd, alias)) {
+    frame.typeAlias = undefined;
+    frame.statementAllowed = true;
+    frame.regexAllowed = true;
+    return;
+  }
+  if (content[index] === '=' && alias.typeDepth === 0) alias.assigned = true;
+  advanceTypeScriptAngles(content, index, alias);
+  alias.word = matchAt(SOURCE_IDENTIFIER, content, index)?.[0];
+}
+
+function atJavaScriptModuleLevel(frame) {
+  return frame.expressionDepth === 0 && frame.braces.length === 0 && frame.parentheses.length === 0 && frame.squareDepth === 0;
+}
+
+function recordJavaScriptModuleDeclaration(content, afterKeyword, identifier, frame) {
+  if (frame.propertyName || !atJavaScriptModuleLevel(frame)) return;
+  if (identifier === 'from' && (frame.exportListEnd === undefined || frame.exportListEnd !== frame.tokenEnd)) return;
+  const next = afterJavaScriptTrivia(content, afterKeyword);
+  const char = content[next];
+  if (identifier === 'import') {
+    frame.moduleSpecifierExpected = char !== '(' && char !== '.';
+  } else if (identifier === 'export' && char === '{') {
+    frame.exportListStart = next;
+  } else if ((identifier === 'export' && char === '*') || (identifier === 'from' && ['"', "'"].includes(char))) {
+    frame.moduleSpecifierExpected = true;
+  }
+}
+
+function endsJavaScriptModuleSpecifier(content, index, literalEnd, frame) {
+  if (!frame.moduleSpecifierExpected || !atJavaScriptModuleLevel(frame) || !['"', "'"].includes(content[index])) return false;
+  frame.moduleSpecifierExpected = false;
+  const afterSpecifier = afterJavaScriptTrivia(content, literalEnd);
+  if (matchAt(SOURCE_IDENTIFIER, content, afterSpecifier)?.[0] === 'with') {
+    const attributes = afterJavaScriptTrivia(content, afterSpecifier + 'with'.length);
+    if (content[attributes] === '{') {
+      frame.moduleAttributes = attributes;
+      return false;
+    }
+  }
+  return true;
+}
+
+function recordJavaScriptHeader(identifier, frame, extension) {
+  const statement = frame.statementAllowed || frame.declarationPrefix;
+  if (identifier === 'function' && !frame.propertyName) frame.functionDeclaration = declarationFollowsValue(frame);
+  frame.declarationPrefix = statement && ['async', 'export', 'default'].includes(identifier);
+  if (extension !== 'ts' && extension !== 'tsx') return;
+  if (!frame.regexAllowed && !frame.propertyName && (identifier === 'as' || identifier === 'satisfies')) {
+    frame.typeArgumentDepth = 0;
+  }
+}
+
+function closesAssertedType(char, frame) {
+  if (frame.typeArgumentDepth === undefined) return false;
+  if (char === '<') {
+    frame.typeArgumentDepth += 1;
+  } else if (char === '>' && frame.typeArgumentDepth > 0) {
+    frame.typeArgumentDepth -= 1;
+    if (frame.typeArgumentDepth === 0) frame.typeArgumentDepth = undefined;
+    return true;
+  } else if (frame.typeArgumentDepth === 0 && char !== '.') {
+    frame.typeArgumentDepth = undefined;
+  }
+  return false;
+}
+
+const TYPESCRIPT_INSTANTIATION_PUNCTUATION = /[<>,.|&]/;
+
+function typeScriptInstantiationTermEnd(content, index, needsName) {
+  if (needsName) {
+    const name = matchAt(SOURCE_IDENTIFIER, content, index);
+    return name === null ? undefined : index + name[0].length;
+  }
+  if (content[index] !== '[') return index;
+  const end = afterJavaScriptTrivia(content, index + 1);
+  return content[end] === ']' ? end + 1 : undefined;
+}
+
+function typeScriptInstantiation(content, index) {
+  let cursor = index + 1;
+  let depth = 1;
+  let needsName = true;
+  while (cursor < content.length) {
+    cursor = afterJavaScriptTrivia(content, cursor);
+    const termEnd = typeScriptInstantiationTermEnd(content, cursor, needsName);
+    if (termEnd === undefined) break;
+    if (termEnd > cursor) {
+      cursor = termEnd;
+      needsName = false;
+      continue;
+    }
+    const char = content[cursor];
+    if (!TYPESCRIPT_INSTANTIATION_PUNCTUATION.test(char ?? '')) break;
+    if (char === '<') depth += 1;
+    if (char === '>') depth -= 1;
+    if (depth === 0) return { scanned: cursor, closing: cursor };
+    cursor += 1;
+    needsName = char !== '>';
+  }
+  return { scanned: cursor };
+}
+
+function closesTypeScriptInstantiation(content, index, extension, frame) {
+  if (extension !== 'ts' && extension !== 'tsx') return false;
+  // Only the close before a slash affects the regex-versus-division choice.
+  // Remember how far failed probes reached so long type lists are read once.
+  if (content[index] === '<' && !frame.regexAllowed && index >= (frame.typeInstantiationScanned ?? 0)) {
+    const { scanned, closing } = typeScriptInstantiation(content, index);
+    frame.typeInstantiationScanned = scanned;
+    if (closing !== undefined) {
+      const next = afterJavaScriptTrivia(content, closing + 1);
+      if (content[next] === '/') frame.typeInstantiationEnd = closing;
+    }
+  }
+  return index === frame.typeInstantiationEnd;
+}
+
+const JAVASCRIPT_LINE_BREAK = /[\r\n\u2028\u2029]/u;
+const JAVASCRIPT_LINE_TEXT = /[^\r\n\u2028\u2029]*/uy;
+
+const JAVASCRIPT_LINE_STATEMENTS = new Set(['break', 'continue', 'debugger', 'return']);
+
+function statementAfterLineBreak(content, end, keyword) {
+  let next = afterJavaScriptTrivia(content, end);
+  if (JAVASCRIPT_LINE_BREAK.test(content.slice(end, next))) return next;
+  if (keyword !== 'break' && keyword !== 'continue') return undefined;
+  const label = matchAt(SOURCE_IDENTIFIER, content, next)?.[0];
+  if (!label) return undefined;
+  end = next + label.length;
+  next = afterJavaScriptTrivia(content, end);
+  return JAVASCRIPT_LINE_BREAK.test(content.slice(end, next)) ? next : undefined;
+}
+
+function statementAfterBareDeclaration(content, end) {
+  let cursor = end;
+  while (cursor < content.length) {
+    const start = afterJavaScriptTrivia(content, cursor);
+    const binding = matchAt(SOURCE_IDENTIFIER, content, start)?.[0];
+    if (!binding) return undefined;
+    const bindingEnd = start + binding.length;
+    const next = afterJavaScriptTrivia(content, bindingEnd);
+    if (content[next] !== ',') {
+      return content[next] === '/' && JAVASCRIPT_LINE_BREAK.test(content.slice(bindingEnd, next)) ? next : undefined;
+    }
+    cursor = next + 1;
+  }
+  return undefined;
+}
+
+function recordJavaScriptStatementBoundary(content, end, identifier, frame) {
+  if (frame.propertyName) return;
+  if (JAVASCRIPT_LINE_STATEMENTS.has(identifier)) {
+    frame.nextStatement = statementAfterLineBreak(content, end, identifier);
+  } else if ((identifier === 'let' || identifier === 'var') && !activeForBinding(frame)) {
+    const next = statementAfterBareDeclaration(content, end);
+    if (next !== undefined) frame.nextStatement = next;
+  }
+}
+
+function recordStatementColon(content, index, identifier, frame) {
+  const block = frame.braces.at(-1);
+  if (block?.switchBody && !frame.propertyName && (identifier === 'case' || identifier === 'default')) {
+    block.clause = { parentheses: frame.parentheses.length, squareDepth: frame.squareDepth, ternaries: 0 };
+    return;
+  }
+  if (!frame.statementAllowed || block?.code === false) return;
+  const colon = afterJavaScriptTrivia(content, index + identifier.length);
+  if (content[colon] === ':') frame.labelColon = colon;
+}
+
+function statementColon(content, index, frame) {
+  const char = content[index];
+  if (char === ':' && frame.labelColon === index) return true;
+  const block = frame.braces.at(-1);
+  const clause = block?.clause;
+  if (!clause || frame.parentheses.length !== clause.parentheses || frame.squareDepth !== clause.squareDepth) return false;
+  if (char === '?' && content[index - 1] !== '?' && !['?', '.'].includes(content[index + 1])) clause.ternaries += 1;
+  if (char !== ':') return false;
+  if (clause.ternaries > 0) {
+    clause.ternaries -= 1;
+    return false;
+  }
+  block.clause = undefined;
+  return true;
+}
+
+function endJavaScriptArrowExpressions(frame, body) {
+  const arrows = body.expressionArrows;
+  while (arrows?.length) {
+    const arrow = arrows.at(-1);
+    if (arrow.parentheses !== frame.parentheses.length || arrow.squareDepth !== frame.squareDepth) return;
+    arrows.pop();
+  }
+}
+
+function endJavaScriptArrowsBeforeStatement(content, index, identifier, frame) {
+  const body = frame.braces.at(-1) ?? frame;
+  if (!body.expressionArrows?.length || frame.regexAllowed || frame.propertyName) return;
+  if (identifier !== 'await' && identifier !== 'yield' && !JAVASCRIPT_DECLARATION_WORDS.has(identifier)) return;
+  if (JAVASCRIPT_LINE_BREAK.test(content.slice(frame.tokenEnd, index))) endJavaScriptArrowExpressions(frame, body);
+}
+
+function ordinaryJavaScriptContextualName(identifier, frame) {
+  if (identifier !== 'await' && identifier !== 'yield') return false;
+  const body = frame.braces.at(-1) ?? frame;
+  if (body.expressionArrows?.length) return false;
+  const inScriptBody = body === frame && frame.expressionDepth === 0;
+  const declaration = frame.declaringName;
+  // Declaring either name in the outer body rules out the module grammar.
+  if (declaration) {
+    if (inScriptBody) frame.scriptGoal = true;
+    const words = declaration === 'var' ? body.varWords : body.words;
+    words.add(identifier);
+  }
+  return (inScriptBody && frame.scriptGoal) || body.words.has(identifier) || body.varWords.has(identifier);
+}
+
+function advanceJavaScriptIdentifier(identifier, frame) {
+  const ordinaryName = ordinaryJavaScriptContextualName(identifier, frame);
+  const keyword = !frame.propertyName && !ordinaryName;
+  frame.declaringName = keyword && JAVASCRIPT_DECLARATION_WORDS.has(identifier) ? identifier : undefined;
+  const expectsOperand = keyword && forHeaderExpectsOperand(identifier, frame);
+  frame.propertyName = false;
+  frame.statementAllowed = keyword && JAVASCRIPT_BLOCK_WORDS.has(identifier);
+  frame.regexAllowed = frame.statementAllowed || expectsOperand || (keyword && REGEX_PREFIX_WORDS.has(identifier));
+  if (frame.control === 'for' && identifier === 'await') return;
+  frame.control = keyword && JAVASCRIPT_CONTROL_WORDS.has(identifier) ? identifier : undefined;
+}
+
+function advanceJavaScriptPunctuation(char, frame) {
+  const binding = activeForBinding(frame);
+  if (binding && (char === ';' || char === '=')) binding.binding = false;
+  if (char === '[') frame.squareDepth += 1;
+  if (char === ']') frame.squareDepth -= 1;
+  if (char === '(') {
+    frame.parentheses.push({
+      functionDeclaration: frame.functionDeclaration, control: frame.control, binding: frame.control === 'for',
+      braces: frame.braces.length, square: frame.squareDepth,
+    });
+    frame.functionDeclaration = undefined;
+  }
+}
+
+function advanceJavaScriptOperator(content, index, frame, frames) {
+  const char = content[index];
+  const body = frame.braces.at(-1) ?? frame;
+  if (char === '=' && content[index + 1] === '>') {
+    body.expressionArrows ??= [];
+    body.expressionArrows.push({ parentheses: frame.parentheses.length, squareDepth: frame.squareDepth });
+    frame.arrowAt = index + 2;
+  }
+  if (';,)]'.includes(char)) endJavaScriptArrowExpressions(frame, body);
+  if (content.startsWith('...', index)) {
+    frame.regexAllowed = true;
+    frame.propertyName = false;
+    return index + 3;
+  }
+  frame.propertyName = char === '.' || char === '#';
+  if (char === '{' || char === '}') {
+    advanceJavaScriptBrace(char, index, frame, frames);
+    return index + 1;
+  }
+  if (char === ')') {
+    const header = frame.parentheses.pop();
+    frame.previousParen = index + 1;
+    frame.switchBody = header?.control === 'switch';
+    frame.functionBody = header?.functionDeclaration;
+    frame.statementAllowed = header?.control !== undefined;
+    frame.regexAllowed = frame.statementAllowed;
+    frame.control = undefined;
+    return index + 1;
+  }
+  if (char === '(') frame.parameterBody = contextualNamesBeforeBlock(content, index);
+  advanceJavaScriptPunctuation(char, frame);
+  frame.control = undefined;
+  frame.statementAllowed = char === ';';
+  if ((char === '+' || char === '-') && content[index + 1] === char) return index + 2;
+  frame.regexAllowed = '=([{;,!~?:&|^%*+-<>/'.includes(char);
+  return index + 1;
+}
+
+function advanceJavaScriptToken(content, index, extension, frame, frames) {
+  const char = content[index];
+  const identifier = matchAt(SOURCE_IDENTIFIER, content, index)?.[0];
+  if (identifier !== undefined) {
+    endJavaScriptArrowsBeforeStatement(content, index, identifier, frame);
+    if (identifier === 'import' || identifier === 'export' || identifier === 'from') {
+      recordJavaScriptModuleDeclaration(content, index + identifier.length, identifier, frame);
+    }
+    recordJavaScriptStatementBoundary(content, index + identifier.length, identifier, frame);
+    recordStatementColon(content, index, identifier, frame);
+    if (identifier === 'type') recordTypeScriptAlias(content, index + identifier.length, extension, frame);
+    recordJavaScriptBodyHeader(content, index + identifier.length, identifier, extension, frame);
+    recordJavaScriptHeader(identifier, frame, extension);
+    advanceJavaScriptIdentifier(identifier, frame);
+    return index + identifier.length;
+  }
+  frame.declarationPrefix = false;
+  frame.declaringName = false;
+  if (frame.moduleSpecifierExpected && (char === '=' || char === ';') && atJavaScriptModuleLevel(frame)) {
+    frame.moduleSpecifierExpected = false;
+  }
+  advanceTypeScriptBodyHeader(content, index, frame);
+  if (statementColon(content, index, frame)) {
+    frame.statementAllowed = true;
+    frame.regexAllowed = true;
+    return index + 1;
+  }
+  if (closesAssertedType(char, frame) || closesTypeScriptInstantiation(content, index, extension, frame)) {
+    frame.regexAllowed = false;
+    frame.statementAllowed = false;
+    return index + 1;
+  }
+  return advanceJavaScriptOperator(content, index, frame, frames);
+}
+
+function advanceJavaScriptTemplate(content, index, frames) {
+  if (content[index] === '\\') return Math.min(index + 2, content.length);
+  if (content[index] === '`') {
+    frames.pop();
+    frames.at(-1).tokenEnd = index + 1;
+  }
+  if (content.startsWith('${', index)) {
+    frames.push(javaScriptCodeFrame(1));
+    return index + 2;
+  }
+  return index + 1;
+}
+
+function sourceLiteralEnd(content, index, extension, jsFrame) {
+  const char = content[index];
+  const rawEnd = rawLiteralEnd(content, index, extension);
+  if (rawEnd !== undefined) return rawEnd;
+  if (CPP_EXTENSIONS.has(extension) && /[.0-9]/.test(char) && sourceTokenBoundary(content, index)) {
+    const number = matchAt(CPP_PP_NUMBER, content, index);
+    if (number) return index + number[0].length;
+  }
+  if (jsFrame?.regexAllowed && char === '/') return regexLiteralEnd(content, index);
+  if (char !== '"' && char !== "'") return undefined;
+  if (char === "'" && extension === 'rs') return index + narrowQuoteWidth(content, index);
+  return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
+}
+
+function advanceSourcePosition(content, position, end) {
+  for (let index = position.index; index < end; index += 1) {
+    if (content[index] === '\n') {
+      position.line += 1;
+      position.startOfLine = index + 1;
+    }
+  }
+  position.index = end;
+}
+
+function advanceRubyLiteral(content, index, frames, ruby) {
+  const char = content[index];
+  if (char === '?') return advanceRubyCharacter(content, index, ruby);
+  if (char === '$') {
+    const end = rubyPunctuationGlobalEnd(content, index);
+    if (end !== undefined) ruby.literalEnd = end;
+    return end;
+  }
+  if (char === '"' || char === "'" || char === '`') {
+    if (char !== '`' || rubyBacktickStartsLiteral(content, index)) {
+      frames.push({ delimiter: char, end: char, depth: 1, interpolates: char !== "'" });
+    }
+    return index + 1;
+  }
+  if (char === '/' && rubyStartsLiteral(content, index, ruby, !isWhitespace(content[index + 1]))) {
+    frames.push({ delimiter: '/', end: '/', depth: 1, interpolates: true, regexp: true });
+    return index + 1;
+  }
+  const literal = rubyPercentFrame(content, index, ruby);
+  if (literal !== undefined) {
+    frames.push(literal);
+    return index + literal.width;
+  }
+  if (content.startsWith('<<', index)) return enqueueRubyHeredoc(content, index, ruby);
+  return undefined;
+}
+
+function advanceRubyCode(content, index, frame, frames) {
+  if (frames.length === 0) frames.push({ ruby: { locals: new Set(), scopes: [], pendingHeredocs: [], listDepth: 0 } });
+  const { ruby } = frames[0];
+  const literalEnd = advanceRubyLiteral(content, index, frames, ruby);
+  if (literalEnd !== undefined) return literalEnd;
+  const char = content[index];
+  if (char === '(' || char === '[') ruby.listDepth += 1;
+  if (char === ')' || char === ']') ruby.listDepth = Math.max(0, ruby.listDepth - 1);
+  if (char === '{') {
+    if (frame?.expressionDepth !== undefined) frame.expressionDepth += 1;
+    enterRubyScope(ruby, '}', rubyParameterNames(RUBY_BLOCK_SCOPE, content, index + 1));
+  } else if (char === '}') {
+    if (frame?.expressionDepth === 1) frames.pop();
+    else {
+      if (frame?.expressionDepth !== undefined) frame.expressionDepth -= 1;
+      leaveRubyScope(ruby, '}');
+    }
+  }
+  return recordRubyLocal(content, index, ruby);
+}
+
+function deliverLexicalComment(content, extension, position, frame, prefix, onComment) {
+  const { index, line, startOfLine } = position;
+  let end;
+  if (prefix === '/*') {
+    end = blockCommentEnd(content, index, extension === 'rs');
+  } else if (prefix === '//' && CPP_EXTENSIONS.has(extension)) {
+    end = cppLineCommentEnd(content, index);
+  } else if (prefix === '<!--' || prefix === '-->') {
+    end = index + matchAt(JAVASCRIPT_LINE_TEXT, content, index)[0].length;
+  } else {
+    const newline = content.indexOf('\n', index);
+    end = newline < 0 ? content.length : newline;
+  }
+  onComment({ index, end, line, column: index - startOfLine, prefix, inExpression: (frame?.expressionDepth ?? 0) > 0 });
+  return end;
+}
+
+function nextJavaScriptPosition(content, index, extension, frame, frames) {
+  const char = content[index];
+  if (/\s/u.test(char)) return index + 1;
+  advanceTypeScriptAlias(content, index, frame);
+  if (char === '`') {
+    frames.push('template');
+    frame.regexAllowed = false;
+    frame.statementAllowed = false;
+    return index + 1;
+  }
+  const literalEnd = sourceLiteralEnd(content, index, extension, frame);
+  if (literalEnd !== undefined) {
+    const endsDeclaration = endsJavaScriptModuleSpecifier(content, index, literalEnd, frame);
+    frame.regexAllowed = endsDeclaration;
+    frame.statementAllowed = endsDeclaration;
+    frame.tokenEnd = literalEnd;
+    return literalEnd;
+  }
+  // A TypeScript non-null assertion can follow an expression on the same line.
+  // Whitespace and block comments between the two can include line terminators.
+  if (char === '!' && !frame.regexAllowed && (extension === 'ts' || extension === 'tsx') &&
+      !JAVASCRIPT_LINE_BREAK.test(content.slice(frame.tokenEnd, index))) {
+    frame.tokenEnd = index + 1;
+    return frame.tokenEnd;
+  }
+  frame.tokenEnd = advanceJavaScriptToken(content, index, extension, frame, frames);
+  return frame.tokenEnd;
+}
+
+function nextLexicalSourcePosition(content, extension, js, position, frames, onComment) {
+  const { index } = position;
+  const frame = frames.at(-1);
+  if (frame === 'template') return advanceJavaScriptTemplate(content, index, frames);
+  if (frame?.nextStatement === index) {
+    frame.statementAllowed = true;
+    frame.regexAllowed = true;
+    frame.nextStatement = undefined;
+  }
+  if (extension === 'rb') {
+    const rubyDataEnd = advanceRubyLiteralOrDocumentation(content, position, frame, frames);
+    if (rubyDataEnd !== undefined) return rubyDataEnd;
+  }
+  if (extension === 'jsx' || extension === 'tsx') {
+    const jsxNext = advanceJsxPosition(content, extension, position, frame, frames, onComment);
+    if (jsxNext !== undefined) return jsxNext;
+  }
+  const prefix = sourceCommentPrefix(content, index, extension, frame);
+  if (prefix !== undefined) return deliverLexicalComment(content, extension, position, frame, prefix, onComment);
+  if (js) return nextJavaScriptPosition(content, index, extension, frame, frames);
+  const rubyNext = extension === 'rb' ? advanceRubyCode(content, index, frame, frames) : undefined;
+  if (rubyNext !== undefined) return rubyNext;
+  return sourceLiteralEnd(content, index, extension, frame) ?? index + 1;
+}
+
+// One pass over the source preserves real comment boundaries across hunks.
+// The callback receives only comments, with offsets in the original text.
+function scanLexicalSourceComments(content, file, onComment) {
+  const extension = fileExtension(file);
+  const js = JAVASCRIPT_EXTENSIONS.has(extension);
+  const frames = js ? [javaScriptCodeFrame(0, extension === 'cjs')] : [];
+  const position = { index: 0, line: 1, startOfLine: 0 };
+  if (js && content.startsWith('#!')) {
+    const lineBreak = content.search(JAVASCRIPT_LINE_BREAK);
+    advanceSourcePosition(content, position, lineBreak === -1 ? content.length : lineBreak);
+  }
+  while (position.index < content.length) {
+    const end = nextLexicalSourcePosition(content, extension, js, position, frames, onComment);
+    advanceSourcePosition(content, position, end);
+  }
+}
+
+function lexicalMarkerIndexes(lines, file) {
+  if (!usesLexicalCommentScan(file)) return undefined;
+  const indexes = new Map();
+  scanLexicalSourceComments(lines.join('\n'), file, ({ line, column, prefix, end, index }) => {
+    if (indexes.has(line)) return;
+    const content = lines[line - 1];
+    if (fileExtension(file) !== 'go' && !isCommentBoundary(content, column, file, prefix)) return;
+    const comment = content.slice(column, column + end - index);
+    const marker = markerIndexInLexicalComment(comment, prefix, file);
+    if (marker !== -1) indexes.set(line, column + marker);
+  });
+  return indexes;
+}
+
+function markerIndexInLexicalComment(comment, prefix, file) {
+  if (hasMarkerAfterCommentPrefix(comment, markerStartAfterPrefix(comment, 0, prefix))) return 0;
+  if (prefix === '/*') return -1;
+  // Preserve existing matching within line comments. Block comment prose is
+  // handled above as a single lexical region.
+  return commentPrefixIndexForMarker(comment, file);
+}
+
+function commentPrefixIndexForMarker(content, file, initialQuote, shellScan) {
   const prefixes = commentPrefixesFor(file);
   const activeShellScan = typeof file === 'string' && SHELL_EXTENSIONS.has(fileExtension(file)) ? (shellScan ?? scanShellLine(content)) : undefined;
   for (let index = 0; index < content.length; index += 1) {
@@ -874,14 +1997,14 @@ function commentPrefixIndexForMarker(content, file, initialQuote, goScan, shellS
       continue;
     }
     if (hasMarkerAfterCommentPrefix(content, markerStartAfterPrefix(content, index, prefix))) {
-      return goScan.markerIndex === -1 || index < goScan.markerIndex ? index : goScan.markerIndex;
+      return index;
     }
   }
-  return goScan.markerIndex;
+  return -1;
 }
 
-function hasInlineSuppressionMarker(content, file, initialQuote, initialGoState, initialShellState) {
-  return commentPrefixIndexForMarker(content, file, initialQuote, scanGoLine(content, file, initialGoState), scanShellLine(content, initialShellState)) !== -1;
+function hasInlineSuppressionMarker(content, file) {
+  return markerIndexesInFile(content.split('\n').map(stripTrailingCR), file).size !== 0;
 }
 
 function parseHunkHeader(rawLine, file) {
@@ -1007,58 +2130,121 @@ async function scanPatch(records, { github, file, patch, context, headSHA }) {
 
 // The queue audits the complete immutable tree, including unchanged files.
 // Return locations without allowing tracking metadata to waive a marker.
-function scanFullFileMarkers(content, file) {
+function markerIndexesInFile(lines, file) {
+  const lexical = lexicalMarkerIndexes(lines, file);
+  if (lexical !== undefined) return lexical;
   let state = {};
-  const lines = [];
-  for (const [index, rawLine] of content.split('\n').entries()) {
-    const line = stripTrailingCR(rawLine);
-    const goScan = scanGoLine(line, file, state.goState);
-    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(line, state.shellState) : undefined;
-    if (commentPrefixIndexForMarker(line, file, state.quoteState, goScan, shellScan) !== -1) {
-      lines.push(index + 1);
+  const indexes = new Map();
+  for (const [index, line] of lines.entries()) {
+    const shellScan = typeof file === 'string' && SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(line, state.shellState) : undefined;
+    const marker = commentPrefixIndexForMarker(line, file, state.quoteState, shellScan);
+    if (marker !== -1) {
+      indexes.set(index + 1, marker);
     }
     state = {
-      goState: goScan.state,
-      quoteState: goScan.hasColonLineComment ? undefined : carryQuoteState(line, file, state.quoteState, shellScan),
+      quoteState: carryQuoteState(line, file, state.quoteState, shellScan),
       shellState: shellScan?.state ?? state.shellState,
     };
   }
-  return lines;
+  return indexes;
+}
+
+function scanFullFileMarkers(content, file) {
+  return [...markerIndexesInFile(content.split('\n').map(stripTrailingCR), file).keys()];
+}
+
+function localAddedLines(diff) {
+  const additions = new Map();
+  let file;
+  let line = 0;
+  let remaining = 0;
+  for (const raw of patchLines(diff)) {
+    if (remaining === 0 && raw.startsWith('+++ b/')) {
+      file = raw.slice(6).replace(/\t$/, '');
+    } else if (raw.startsWith('@@ ')) {
+      const hunk = parseHunkHeader(raw, file);
+      line = hunk.newStart;
+      remaining = hunk.newLines;
+    } else if (remaining > 0 && (raw.startsWith('+') || raw.startsWith(' '))) {
+      if (file && isSourceFile(file) && raw.startsWith('+')) {
+        if (!additions.has(file)) additions.set(file, new Map());
+        additions.get(file).set(line, stripTrailingCR(raw.slice(1)));
+      }
+      line += 1;
+      remaining -= 1;
+    }
+  }
+  return additions;
+}
+
+function writeLocalFileMarkers(file, lines, addedLines, stdout) {
+  if (addedLines === undefined) return;
+  const markers = markerIndexesInFile(lines, file);
+  for (const [line, content] of addedLines) {
+    if (lines[line - 1] !== content) throw new Error(`Inline suppression diff does not match ${file}:${line} in the checked tree.`);
+    const column = markers.get(line);
+    if (column === undefined) continue;
+    const fields = [file, String(line), content, content.slice(column)];
+    if (fields.some((field) => field.includes('\0'))) throw new Error(`Unsupported inline suppression record in ${file}:${line}.`);
+    stdout.write(`${fields.join('\0')}\0`);
+  }
+}
+
+async function* localBundleLines(input) {
+  let partial = [];
+  for await (const chunk of input) {
+    const lines = chunk.split('\n');
+    partial.push(lines[0]);
+    if (lines.length === 1) continue;
+    yield stripTrailingCR(partial.join(''));
+    for (let index = 1; index < lines.length - 1; index += 1) {
+      yield stripTrailingCR(lines[index]);
+    }
+    partial = [lines.at(-1)];
+  }
+  const remainder = partial.join('');
+  if (remainder !== '') yield stripTrailingCR(remainder);
+}
+
+async function scanLocalDiffBundle(input, diff, stdout) {
+  const additions = localAddedLines(diff);
+  let file;
+  let lines = [];
+  for await (const rawLine of localBundleLines(input)) {
+    if (rawLine.startsWith('\u0001')) {
+      writeLocalFileMarkers(file, lines, additions.get(file), stdout);
+      additions.delete(file);
+      file = rawLine.slice(1);
+      lines = [];
+    } else if (additions.has(file)) {
+      lines.push(rawLine);
+    }
+  }
+  writeLocalFileMarkers(file, lines, additions.get(file), stdout);
+  additions.delete(file);
+  if (additions.size > 0) throw new Error('Inline suppression source bundle omitted changed files.');
 }
 
 function scanPatchLines(records, { file, patch, context, headSHA, headLines }) {
+  const markers = markerIndexesInFile(headLines, file);
   let line = 0;
-  let state = {};
   for (const rawLine of patchLines(patch)) {
     if (rawLine.startsWith('@@ ')) {
       line = parseHunkStart(rawLine, file);
-      state = scanStateSeedFromLines(headLines, line, file);
       continue;
     }
-    if (rawLine.startsWith('-') || rawLine.startsWith('\\')) {
-      continue;
-    }
-    const content = stripTrailingCR(rawLine.slice(1));
-    const goScan = scanGoLine(content, file, state.goState);
-    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(content, state.shellState) : undefined;
+    if (rawLine.startsWith('-') || rawLine.startsWith('\\')) continue;
     if (rawLine.startsWith('+')) {
-      recordPatchSuppression(records, { file, line, content, context, headSHA, headLines, state, goScan, shellScan });
+      const content = stripTrailingCR(rawLine.slice(1));
+      if (content !== headLines[line - 1]) throw new Error(`Inline suppression diff does not match ${file}:${line} in the head tree.`);
+      const markerIndex = markers.get(line);
+      if (markerIndex !== undefined) recordPatchMarker(records, { file, line, content, context, headSHA, headLines, markerIndex });
     }
-    // Both added and context lines contribute to the resulting file's state.
-    state = {
-      goState: goScan.state,
-      quoteState: goScan.hasColonLineComment ? undefined : carryQuoteState(content, file, state.quoteState, shellScan),
-      shellState: shellScan?.state ?? state.shellState,
-    };
     line += 1;
   }
 }
 
-function recordPatchSuppression(records, { file, line, content, context, headSHA, headLines, state, goScan, shellScan }) {
-  const markerIndex = commentPrefixIndexForMarker(content, file, state.quoteState, goScan, shellScan);
-  if (markerIndex === -1) {
-    return;
-  }
+function recordPatchMarker(records, { file, line, content, context, headSHA, headLines, markerIndex }) {
   if (records.size >= MAX_RECORDS) {
     throw new RangeError(`Inline suppression records exceed the ${MAX_RECORDS}-record publication limit.`);
   }
@@ -1390,6 +2576,7 @@ async function trackInlineSuppressions({ github, context, core }) {
 }
 
 module.exports = trackInlineSuppressions;
+module.exports.scanLocalDiffBundle = scanLocalDiffBundle;
 module.exports.testables = {
   MAX_CHANGED_FILES,
   MAX_RECORDS,
@@ -1404,7 +2591,9 @@ module.exports.testables = {
   parseHunkStart,
   recomputeSuppressionRecords,
   scanFullFileMarkers,
+  scanLexicalSourceComments,
   scanPatch,
   trackingBody,
+  usesLexicalCommentScan,
   validateFile,
 };

@@ -233,8 +233,8 @@ function normalizeMarkers(content, path = '') {
     .replace(/#[ \t]*pragma[ \t]+warning[ \t]+disable\b/gi, LINE_MARKER)
     .replace(/#[ \t]*pragma[ \t]+(?:GCC|clang)[ \t]+diagnostic[ \t]+ignored\b/gi, LINE_MARKER)
     .replace(/#[ \t]*nullable[ \t]+disable\b/gi, LINE_MARKER)
-    .replace(/#\s*(?:!\s*)?\[\s*(?:allow|expect)\s*\(/g, `${BLOCK_MARKER}(`)
-    .replace(/^([ \t]*)\*[ \t]+(?=nolint\b)/gm, '$1/* ');
+    .replace(/#\s*(?:!\s*)?\[\s*(?:allow|expect)\s*\(/g, `${BLOCK_MARKER}(`);
+  if (!tracker.usesLexicalCommentScan(path)) normalized = normalized.replace(/^([ \t]*)\*[ \t]+(?=nolint\b)/gm, '$1/* ');
   return normalized;
 }
 
@@ -412,10 +412,10 @@ function inlineESLintDisable(comment) {
   return inlineRuleColons(content).some((cursor) => disabledValueAt(content, cursor + 1));
 }
 
-function directiveInComment(comment) {
+function directiveInComment(comment, path) {
   // Sonar recognizes its marker anywhere in a comment, including prose.
   if (/\bNOSONAR\b/i.test(comment) || inlineESLintDisable(comment)) return true;
-  const normalized = normalizeMarkers(comment);
+  const normalized = normalizeMarkers(comment, path);
   return /^(?:\/\/|\/\*+|#)\s*@?nolint\b|^[ \t]*\*[ \t]*nolint\b/m.test(normalized);
 }
 
@@ -434,6 +434,9 @@ function commentAt(content, cursor, prefixes, shell) {
 // not cross physical lines. Only closed literals are accepted as data.
 function supplementalMarkers(content, path, shell) {
   const normalized = normalizeMarkers(content, path);
+  if (!shell && tracker.usesLexicalCommentScan(path)) {
+    return lexicalSupplementalMarkers(normalized, path);
+  }
   const prefixes = tracker.commentPrefixesFor(shell ? `${path}.sh` : path);
   const lines = [];
   let cursor = 0;
@@ -441,12 +444,24 @@ function supplementalMarkers(content, path, shell) {
     const commentEnd = commentAt(normalized, cursor, prefixes, shell);
     if (commentEnd !== undefined) {
       const comment = normalized.slice(cursor, commentEnd);
-      if (directiveInComment(comment)) lines.push(normalized.slice(0, cursor).split('\n').length);
+      if (directiveInComment(comment, path)) lines.push(normalized.slice(0, cursor).split('\n').length);
       cursor = commentEnd;
       continue;
     }
     cursor = literalEnd(normalized, cursor, path, shell) ?? cursor + 1;
   }
+  return lines;
+}
+
+function lexicalSupplementalMarkers(normalized, path) {
+  const lines = [];
+  // Verify policy-specific directives in the same comment spans used by the
+  // tracker. Marker-shaped literal text stays outside those spans.
+  tracker.scanLexicalSourceComments(normalized, path, ({ index, end, line, inExpression }) => {
+    if (!directiveInComment(normalized.slice(index, end), path)) return;
+    if (inExpression) hold(`suppression in executable string interpolation in ${path}:${line}; syntax requires review`);
+    lines.push(line);
+  });
   return lines;
 }
 

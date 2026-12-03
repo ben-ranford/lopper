@@ -108,11 +108,12 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		t.Fatalf("suppression tracking gate must run on hosted pull requests, got if: %q", gate.If)
 	}
 	assertWorkflowStepEnv(t, gate, "suppression tracking gate", map[string]string{
-		"GH_TOKEN":          "${{ github.token }}",
-		"GH_REPO":           "${{ github.repository }}",
-		"PR_NUMBER":         "${{ github.event.pull_request.number }}",
-		"SUPPRESSIONS_FILE": "${{ runner.temp }}/pr-report-inputs/inline-suppressions.json",
-		"JOB_START_MS":      "${{ steps.verify_job_start.outputs.job-start-ms }}",
+		"GH_TOKEN":             "${{ github.token }}",
+		"GH_REPO":              "${{ github.repository }}",
+		"PR_NUMBER":            "${{ github.event.pull_request.number }}",
+		"SUPPRESSION_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+		"SUPPRESSIONS_FILE":    "${{ runner.temp }}/pr-report-inputs/inline-suppressions.json",
+		"JOB_START_MS":         "${{ steps.verify_job_start.outputs.job-start-ms }}",
 	})
 	assertWorkflowStepRunContainsAll(t, gate, "suppression tracking gate", []string{
 		"jq -r '.suppressions[].fingerprint'",
@@ -210,13 +211,8 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		// otherwise-open string literal (e.g. `"Use //nolint to
 		// suppress"`); blanking out quoted-region interiors before
 		// matching mirrors the trusted tracker's isInsideQuotedRegion.
-		"function mask_quoted_regions(s, initial_quote,    result, i, c, quote, n, narrow_single_quote, past_comment_start, shell_language, no_escapes_in_this_quote, strict_hash_boundary_language)",
+		"function mask_quoted_regions(s, initial_quote,    result, i, c, quote, n, past_comment_start, shell_language, no_escapes_in_this_quote, strict_hash_boundary_language)",
 		`tolower(masked) ~ pat`,
-		// Rust and C/C++ have no multi-character single-quoted strings, so
-		// treating every apostrophe as a generic string delimiter would let
-		// an unterminated Rust lifetime or C++ digit separator swallow the
-		// rest of the line and hide a real suppression comment after it.
-		`narrow_single_quote = (tolower(fname) ~ /\.(rs|c|cc|cpp|cxx|h|hh|hpp)$/)`,
 		// Quote state resets per line by default; a multi-line string
 		// (e.g. a JavaScript template literal) that closes partway
 		// through a later added line must carry that state across, or the
@@ -314,14 +310,13 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 	// active pattern must be chosen per file extension, mirroring
 	// HASH_ONLY_EXTENSIONS/SLASH_STYLE_EXTENSIONS in the trusted JS tracker,
 	// rather than always matching every comment style universally. Python
-	// and Ruby further need the lenient "#" boundary while YAML/shell need
+	// needs the lenient "#" boundary while YAML and shell need
 	// the strict one, mirroring STRICT_HASH_BOUNDARY_EXTENSIONS.
 	assertWorkflowStepRunContainsAll(t, gate, "suppression tracking gate", []string{
 		`suspect_pattern_hash_yaml="(^|[[:space:]])(#[[:space:]]*${marker_names})([^[:alnum:]_-]|$)"`,
 		`suspect_pattern_hash_shell="(^|[[:space:];|&()])(#[[:space:]]*${marker_names})([^[:alnum:]_-]|$)"`,
 		`suspect_pattern_hash_lenient="(^|[^:])(#[[:space:]]*${marker_names})([^[:alnum:]_-]|$)"`,
 		`suspect_pattern_slash="(^|[^:])((//|/[*]+)[[:space:]]*${marker_names})([^[:alnum:]_-]|$)"`,
-		`suspect_go_marker_pattern="^(//|/[*]+)`,
 		`yaml_file_pattern=`,
 		`shell_file_pattern=`,
 		`lenient_hash_file_pattern=`,
@@ -331,7 +326,9 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		`active_suspect_pattern="${suspect_pattern_hash_lenient}"`,
 		`active_suspect_pattern="${suspect_pattern_slash}"`,
 		`active_suspect_pattern="${suspect_pattern_all}"`,
-		`awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}"`,
+		`awk -v pat="${active_suspect_pattern}" -v fname="${filename}"`,
+		`contents/scripts/inline_suppression_tracker.js?ref=${SUPPRESSION_BASE_SHA}`,
+		`scan_base_lexical_suspects`,
 	})
 	// SUPPRESSIONS_FILE is PR-controlled, and each fingerprint from it is
 	// later interpolated directly into a `gh issue list --jq` expression;
@@ -602,8 +599,21 @@ printf '[{"filename":"a.go"},{"filename":"b.go"},{"filename":"c.go"}][{"filename
 // serve the given blob content for any `gh api` call.
 func runSuspectScan(t *testing.T, varsBlock, loopBody, filename, sha, patch, blob string) (string, error) {
 	t.Helper()
+	file := suspectScanFile{filename: filename, sha: sha, patch: patch, blob: blob}
+	return runSuspectScanWithEnv(t, varsBlock, loopBody, file, nil)
+}
 
-	fileJSON, err := json.Marshal(map[string]string{"filename": filename, "sha": sha, "patch": patch})
+type suspectScanFile struct {
+	filename string
+	sha      string
+	patch    string
+	blob     string
+}
+
+func runSuspectScanWithEnv(t *testing.T, varsBlock, loopBody string, file suspectScanFile, overrides map[string]string) (string, error) {
+	t.Helper()
+
+	fileJSON, err := json.Marshal(map[string]string{"filename": file.filename, "sha": file.sha, "patch": file.patch})
 	if err != nil {
 		t.Fatalf("marshal file_json fixture: %v", err)
 	}
@@ -613,18 +623,70 @@ func runSuspectScan(t *testing.T, varsBlock, loopBody, filename, sha, patch, blo
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatalf("mkdir bin: %v", err)
 	}
-	// Stands in for the real `gh api .../git/blobs/<sha> --jq '.content'`
-	// call: the script under test only cares that this prints the blob's
-	// base64 content to stdout, not that it actually reached GitHub.
-	fakeGH := "#!/usr/bin/env bash\nif [ \"$1\" = api ]; then printf '%s' \"$BLOB_CONTENT_B64\"; exit 0; fi\nexit 1\n"
+	const detectorName = "inline_suppression_tracker.js"
+	detector := readFile(t, detectorName)
+	oid, err := exec.Command("git", "hash-object", detectorName).Output()
+	if err != nil {
+		t.Fatalf("hash classifier fixture: %v", err)
+	}
+	sourceJSON, err := json.Marshal(map[string]any{
+		"type": "file", "path": "scripts/" + detectorName, "encoding": "base64",
+		"content": base64.StdEncoding.EncodeToString([]byte(detector)),
+		"sha":     strings.TrimSpace(string(oid)), "size": len(detector),
+	})
+	if err != nil {
+		t.Fatalf("marshal classifier fixture: %v", err)
+	}
+	const fakeGH = `#!/usr/bin/env bash
+if [ "$1" != api ]; then exit 1; fi
+case "$2" in
+  "repos/octo/lopper/git/blobs/$BLOB_SHA") printf '%s' "$BLOB_CONTENT_B64" ;;
+  "repos/octo/lopper/contents/scripts/inline_suppression_tracker.js?ref=$SUPPRESSION_BASE_SHA") cat "$DETECTOR_RESPONSE" ;;
+  *) exit 1 ;;
+esac
+`
 	writeFileMode(t, filepath.Join(binDir, "gh"), fakeGH, 0o755)
+	responsePath := filepath.Join(dir, "detector.json")
+	writeFile(t, responsePath, string(sourceJSON))
 
 	script := "set -euo pipefail\n" + varsBlock + "\nfile_json=" + shellQuote(string(fileJSON)) + "\n" + loopBody
-	return runShellCommand(dir, script, map[string]string{
-		"PATH":              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"BLOB_CONTENT_B64":  base64.StdEncoding.EncodeToString([]byte(blob)),
-		"GITHUB_REPOSITORY": "octo/lopper",
-	})
+	env := map[string]string{
+		"PATH":                 binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"BLOB_CONTENT_B64":     base64.StdEncoding.EncodeToString([]byte(file.blob)),
+		"BLOB_SHA":             file.sha,
+		"DETECTOR_RESPONSE":    responsePath,
+		"GITHUB_REPOSITORY":    "octo/lopper",
+		"SUPPRESSION_BASE_SHA": strings.Repeat("b", 40),
+	}
+	maps.Copy(env, overrides)
+	return runShellCommand(dir, script, env)
+}
+
+func TestCIWorkflowSuspectScanRejectsUnverifiedBaseClassifier(t *testing.T) {
+	t.Parallel()
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
+	varsBlock, loopBody := extractSuspectScanVarsAndLoop(t, gate)
+	damagedResponse := filepath.Join(t.TempDir(), "classifier.json")
+	writeFile(t, damagedResponse, `{"type":"file","path":"scripts/inline_suppression_tracker.js","encoding":"base64","content":"IA==","sha":"0000000000000000000000000000000000000000","size":1}`)
+	source := "package fixture //" + "no" + "lint\n"
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]string
+	}{
+		{"mutable base", map[string]string{"SUPPRESSION_BASE_SHA": "main"}},
+		{"missing classifier", map[string]string{"DETECTOR_RESPONSE": filepath.Join(t.TempDir(), "missing")}},
+		{"incorrect Git object identity", map[string]string{"DETECTOR_RESPONSE": damagedResponse}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := suspectScanFile{filename: "fixture.go", sha: "deadbeef", patch: "@@ -0,0 +1 @@\n+" + source, blob: source}
+			output, err := runSuspectScanWithEnv(t, varsBlock, loopBody, file, tc.overrides)
+			if err == nil || strings.Contains(output, "fixture.go\x01") {
+				t.Fatalf("expected a hard failure before emitting suspect evidence, got %v: %q", err, output)
+			}
+		})
+	}
 }
 
 // TestCIWorkflowSuspectScanDetectsMarkersAcrossLanguageQuotingRules actually
@@ -658,7 +720,8 @@ func TestCIWorkflowSuspectScanDetectsMarkersAcrossLanguageQuotingRules(t *testin
 			// hunk below starts at "line2", one line after the opener).
 			name:     "seeds quote state from blob content beyond the patch context window",
 			filename: "tpl.js",
-			blob:     "package main\n\nvar tpl = `line1\nline2\nline3\nline4\ntail`;\n",
+			blob: "package main\n\nvar tpl = `line1\nline2\nline3\nline4\ntail`; //" +
+				"eslint-disable-line rationale=temporary scanner false positive; owner=@security; remove-when=analyzer handles generated guard\n",
 			patch: "@@ -4,4 +4,4 @@\n line2\n line3\n line4\n-tail`;\n+tail`; //" +
 				"eslint-disable-line rationale=temporary scanner false positive; owner=@security; remove-when=analyzer handles generated guard\n",
 			want: "tpl.js\x017\x01tail`; //eslint-disable-line",
@@ -689,7 +752,7 @@ func TestCIWorkflowSuspectScanDetectsMarkersAcrossLanguageQuotingRules(t *testin
 			// exact content that was actually added.
 			name:     "strips a trailing CR from a CRLF-encoded file",
 			filename: "main.go",
-			blob:     "package main\r\n",
+			blob:     "package main //nolint:staticcheck // rationale=temporary scanner false positive; owner=@security; remove-when=analyzer handles generated guard\r\n",
 			patch:    "@@ -1 +1 @@\r\n-package main\r\n+package main //nolint:staticcheck // rationale=temporary scanner false positive; owner=@security; remove-when=analyzer handles generated guard\r\n",
 			want:     "main.go\x011\x01package main //nolint:staticcheck",
 		},
@@ -947,7 +1010,7 @@ func TestCIWorkflowSuspectScanCarriesGoColonLineComments(t *testing.T) {
 	}
 }
 
-func TestCIWorkflowSuspectScanKeepsIndependentGoLexicalState(t *testing.T) {
+func TestCIWorkflowSuspectScanUsesFullGoLexicalState(t *testing.T) {
 	t.Parallel()
 
 	var workflow workflowConfig
@@ -983,7 +1046,7 @@ func TestCIWorkflowSuspectScanKeepsIndependentGoLexicalState(t *testing.T) {
 		{
 			name:  "seeded raw backslash closes at its backtick",
 			patch: "@@ -5 +5 @@\n-old\n+retry://" + marker + "\n",
-			blob:  "package retry\nfunc f() {\nraw := `literal backslash \\\\\\nclosed`\nretry://" + marker + "\n}\n",
+			blob:  "package retry\nfunc f() {\nraw := `literal backslash " + "\\" + "\nclosed`\nretry://" + marker + "\n}\n",
 			want:  "retry.go\x015\x01retry://nolint",
 		},
 	}
@@ -992,7 +1055,7 @@ func TestCIWorkflowSuspectScanKeepsIndependentGoLexicalState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			output, err := runSuspectScan(t, varsBlock, loopBody, "retry.go", "deadbeef", tc.patch, tc.blob)
 			if err != nil {
-				t.Fatalf("expected the independent Go-state scan to run, output:\n%s", output)
+				t.Fatalf("expected the full Go-state scan to run, output:\n%s", output)
 			}
 			if !strings.Contains(output, tc.want) {
 				t.Fatalf("expected %q in the workflow suspect output, got:\n%q", tc.want, output)
