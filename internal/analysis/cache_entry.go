@@ -71,8 +71,7 @@ func (c *analysisCache) prepareEntryWithSchemaVersionAndIsolationRoots(req Reque
 		baseKey["javaImportLocations"] = "logical-lines-v1"
 	case "swift":
 		baseKey["swiftUsagePolicy"] = "v2"
-	}
-	if adapterID == "dart" {
+	case "dart":
 		baseKey["dartDirectiveLiterals"] = "v1"
 	}
 	if command := strings.TrimSpace(req.RuntimeTestCommand); command != "" {
