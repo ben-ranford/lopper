@@ -161,12 +161,14 @@ func TestHooksInstallRefreshesManagedSnapshot(t *testing.T) {
 		t.Fatalf("installed snapshot was not refreshed: %v", err)
 	}
 	assertHookFixtureContents(t, managedHook, original)
-	runCommand(t, repoDir, "make", "hooks-uninstall")
-	if output, err := hookCommand(repoDir, "git", "config", "--local", "--get", "core.hooksPath"); err == nil || output != "" {
-		t.Fatalf("uninstall left a legacy or generation setting: %q, %v", output, err)
+	for range 2 {
+		runCommand(t, repoDir, "make", "hooks-uninstall")
+		if output, err := hookCommand(repoDir, "git", "config", "--local", "--get", "core.hooksPath"); err == nil || output != "" {
+			t.Fatalf("uninstall left a legacy or generation setting: %q, %v", output, err)
+		}
+		assertHookFixtureContents(t, managedHook, original)
+		assertHookFixtureContents(t, filepath.Join(selected, "pre-commit"), string(want))
 	}
-	assertHookFixtureContents(t, managedHook, original)
-	assertHookFixtureContents(t, filepath.Join(selected, "pre-commit"), string(want))
 }
 
 func TestHooksRefreshRetainsPreviousSnapshotOnConfigConflict(t *testing.T) {
