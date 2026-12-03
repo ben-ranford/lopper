@@ -55,8 +55,8 @@ func localCheckDeclarations(body string) []string {
 	references := make(map[string]struct{})
 	sourceLines := strings.Split(body, "\n")
 	lines := scanLocalCheckDeclarations(sourceLines, references)
-	if len(references) > 0 && strings.Contains(body, "![") {
-		// A reference can be defined after the image that uses it.
+	if len(references) > 0 {
+		// A reference can be defined after the link or image that uses it.
 		return scanLocalCheckDeclarations(sourceLines, references)
 	}
 	return lines
@@ -66,6 +66,7 @@ func scanLocalCheckDeclarations(sourceLines []string, references map[string]stru
 	var lines []string
 	block := markdownBlock{references: references}
 	for i, rawLine := range sourceLines {
+		block.sourceLine = i
 		line := strings.TrimSuffix(rawLine, "\r")
 		if !block.skip(line, sourceLines[i+1:]) && strings.HasPrefix(line, "Local-Checks:") {
 			lines = append(lines, line)
@@ -89,7 +90,8 @@ type markdownBlock struct {
 	table           bool
 	referenceLines  int
 	references      map[string]struct{}
-	linkLabels      int
+	linkLabels      []markdownLinkLabel
+	sourceLine      int
 }
 
 func (b *markdownBlock) skip(line string, following []string) bool {
@@ -114,7 +116,7 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 		content = b.startContainers(content)
 	}
 	if !b.paragraph || breaksMarkdownParagraph(content) {
-		b.linkLabels = 0
+		b.linkLabels = b.linkLabels[:0]
 	}
 	if !b.comment && b.startLiteralBlock(content, following) {
 		b.paragraph = false
@@ -273,7 +275,7 @@ func (b *markdownBlock) afterInlineLiteral(line string, following []string) stri
 	case '\\':
 		return afterMarkdownEscape(line[1:])
 	case '[':
-		b.linkLabels++
+		b.linkLabels = append(b.linkLabels, b.openingLinkLabel(line, following))
 		return line[1:]
 	case ']':
 		return b.afterLinkLabel(line[1:], following)
@@ -302,18 +304,18 @@ func (b *markdownBlock) afterImage(line string, following []string) string {
 }
 
 func (b *markdownBlock) afterLinkLabel(line string, following []string) string {
-	if b.linkLabels == 0 {
+	if len(b.linkLabels) == 0 {
 		return line
 	}
-	b.linkLabels--
-	if !strings.HasPrefix(line, "(") {
-		return line
+	label := b.linkLabels[len(b.linkLabels)-1]
+	b.linkLabels = b.linkLabels[:len(b.linkLabels)-1]
+	if strings.HasPrefix(line, "(") {
+		if end, found := markdownInlineLinkEnd(line, b.inlineContainerLines(following)); found {
+			b.linkLabels = b.linkLabels[:0]
+			return b.afterInlineRange(line, end)
+		}
 	}
-	if end, found := markdownInlineLinkEnd(line, b.inlineContainerLines(following)); found {
-		b.linkLabels = 0
-		return b.afterInlineRange(line, end)
-	}
-	return line
+	return b.afterReferenceLink(line, following, label)
 }
 
 func (b *markdownBlock) afterInlineRange(line string, end inlineEnd) string {

@@ -249,3 +249,48 @@ func assertLocalChecksResult(t *testing.T, err error, want string) {
 		t.Fatalf("validation error = %v, want %q", err, want)
 	}
 }
+
+func TestValidateLocalChecksNestedReferenceLinks(t *testing.T) {
+	const head = "00000000000000000000000000000000000000ab"
+	const declaration = "Local-Checks: make ci @ " + head
+	const outerDestination = "(/outer \"\n" + declaration + "\n\")"
+	const inner = "\n\n[inner]: /inner"
+	const multiword = "\n\n[some ref]: /inner"
+	tests := []struct {
+		name    string
+		body    string
+		visible bool
+	}{
+		{"late shortcut", "[outer [inner]]" + outerDestination + inner, true},
+		{"early case-insensitive shortcut", "[inner]: /inner\n\n[outer [INNER]]" + outerDestination, true},
+		{"collapsed reference", "[outer [inner][]]" + outerDestination + inner, true},
+		{"explicit reference", "[outer [words][inner]]" + outerDestination + inner, true},
+		{"explicit multiline reference", "[outer [words][some\n ref]]" + outerDestination + multiword, true},
+		{"multiline shortcut", "[outer [some\n ref]]" + outerDestination + multiword, true},
+		{"explicit reference with nested link text", "[outer [words [literal]][inner]]" + outerDestination + inner, true},
+		{"undefined shortcut", "[outer [missing]]" + outerDestination + inner, false},
+		{"undefined explicit does not use shortcut", "[outer [inner][missing]]" + outerDestination + inner, false},
+		{"actual reference label remains visible", "[link\n" + declaration + "\n][inner]" + inner, true},
+		{"reference image preserves enclosing link", "[outer ![image][inner]]" + outerDestination + inner, false},
+		{"unrelated later link stays active", "[inner] [outer]" + outerDestination + inner, false},
+		{"escaped inner brackets", `[outer \[inner\]]` + outerDestination + inner, false},
+		{"all enclosing links become inactive", "[first [second [inner]]]" + outerDestination + inner, true},
+		{"inline destination takes precedence", "[inner]" + outerDestination + inner, false},
+		{"literal code bracket cannot close a candidate", "[outer [foo `]`]]" + outerDestination + "\n\n[foo `]: /inner", false},
+		{"Unicode reference at GitHub byte limit", "[outer [" + strings.Repeat("😀", 250) + "]]" + outerDestination + "\n\n[" + strings.Repeat("😀", 250) + "]: /inner", true},
+		{"Unicode reference above GitHub byte limit", "[outer [" + strings.Repeat("😀", 251) + "]]" + outerDestination + "\n\n[" + strings.Repeat("😀", 251) + "]: /inner", false},
+		{"spaced reference at GitHub byte limit", "[outer [a" + strings.Repeat(" ", 998) + "b]]" + outerDestination + "\n\n[a b]: /inner", true},
+		{"spaced reference above GitHub byte limit", "[outer [a" + strings.Repeat(" ", 999) + "b]]" + outerDestination + "\n\n[a b]: /inner", false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateLocalChecks(test.body, head)
+			if test.visible && err != nil {
+				t.Fatalf("expected visible declaration, got %v", err)
+			}
+			if !test.visible && (err == nil || !strings.Contains(err.Error(), "exactly one")) {
+				t.Fatalf("expected hidden declaration to fail validation, got %v", err)
+			}
+		})
+	}
+}
