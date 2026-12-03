@@ -470,7 +470,7 @@ hooks-install:
 		read_config git config --get core.hooksPath; effective_path="$$value"; effective_path_present="$$value_present"; \
 		read_config git config --local --get core.hooksPath; local_path="$$value"; local_path_present="$$value_present"; \
 		refresh_hook() { \
-			set -- refresh --prior "$$1" "$$source_hook"; \
+			set -- refresh; \
 			[ "$$local_path_present" -eq 0 ] || set -- "$$@" --local "$$local_path"; \
 			[ "$$effective_path_present" -eq 0 ] || set -- "$$@" --effective "$$effective_path"; \
 			read_preflight_git python3 -B scripts/refresh-hook-snapshot.py "$$@"; \
@@ -478,7 +478,7 @@ hooks-install:
 		}; \
 		case "$$effective_path" in "$$managed_dir"/snapshot-*) \
 			[ "$$local_path" = "$$effective_path" ] || { echo "Refusing to replace existing core.hooksPath: $$effective_path" >&2; exit 1; }; \
-			refresh_hook "$$effective_path"; exit 0;; \
+			refresh_hook; exit 0;; \
 		esac; \
 		case "$$effective_path:$$local_path" in \
 			:|"$$managed_dir":|"$$managed_dir":"$$managed_dir"|.githooks:.githooks) ;; \
@@ -493,7 +493,7 @@ hooks-install:
 		elif [ -e "$$managed_hook" ]; then \
 			[ -f "$$managed_hook" ] && [ ! -L "$$managed_hook" ] || { echo "Unsafe managed pre-commit hook: $$managed_hook" >&2; exit 1; }; \
 			[ -x "$$managed_hook" ] || { echo "Managed pre-commit hook is not executable: $$managed_hook" >&2; exit 1; }; \
-			install_started=0; refresh_hook "$$managed_dir"; exit 0; \
+			install_started=0; refresh_hook; exit 0; \
 		else \
 			tmp_hook="$$(mktemp "$$managed_dir/pre-commit.XXXXXX")"; \
 			cp "$$source_hook" "$$tmp_hook"; chmod 755 "$$tmp_hook"; if ! ln "$$tmp_hook" "$$managed_hook" 2>/dev/null; then mv -n "$$tmp_hook" "$$managed_hook"; [ ! -e "$$tmp_hook" ] || { echo "Concurrent managed hook publication; leaving existing hook untouched" >&2; exit 1; }; fi; \
