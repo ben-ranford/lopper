@@ -9,6 +9,12 @@ import (
 const localChecksPrefix = "Local-Checks: make ci @ "
 const markdownDelimiterChars = "<`\\[]!"
 
+// CommonMark angle autolinks keep punctuation in the URI or email literal.
+const autolinkURI = `[A-Za-z][A-Za-z0-9.+-]{1,31}:[^\x00-\x20\x7f<>]*`
+const autolinkEmailLabel = `[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?`
+const autolinkEmail = `[A-Za-z0-9.!#$%&'*+/=?^_\x60{|}~-]+@` + autolinkEmailLabel + `(?:\.` + autolinkEmailLabel + `)*`
+
+var markdownAutolink = regexp.MustCompile(`^<(?:` + autolinkURI + `|` + autolinkEmail + `)>`)
 var fullHeadSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var markdownCommentBlock = regexp.MustCompile("^ {0,3}<!--")
 var markdownFence = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
@@ -274,6 +280,9 @@ func (b *markdownBlock) afterInlineLiteral(line string, following []string) stri
 	case '!':
 		return b.afterImage(line, following)
 	default:
+		if link := markdownAutolink.FindString(line); link != "" {
+			return line[len(link):]
+		}
 		var found bool
 		if end, found = b.closingInlineHTML(line, following); !found {
 			return line[1:]
