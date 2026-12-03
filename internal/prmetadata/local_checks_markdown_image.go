@@ -69,9 +69,12 @@ func imageLabelEnd(source string) int {
 }
 
 func imageLabelMarkupLength(source string) int {
-	if strings.HasPrefix(source, "<!--") {
-		if after, found := nextRawHTMLComment(source[4:], true); found {
-			return len(source) - len(after)
+	if rest, found := strings.CutPrefix(source, "<!--"); found {
+		if end := shortInlineCommentEnd(rest); end > 0 {
+			return len("<!--") + end
+		}
+		if end := markdownInlineCommentEnd(rest); end > 0 {
+			return len("<!--") + end
 		}
 	}
 	if tag := markdownHTMLTag.FindString(source); tag != "" {

@@ -231,21 +231,25 @@ func (b *markdownBlock) skipComments(line string, following []string, startsBloc
 
 func (b *markdownBlock) nextCommentDelimiter(line string, following []string) (string, bool) {
 	if b.comment {
-		_, rest, found := strings.Cut(line, "-->")
-		return rest, found
+		if b.rawComment {
+			return nextRawHTMLComment(line, true)
+		}
+		return nextInlineCommentClose(line)
 	}
 	if b.rawComment {
 		_, rest, found := strings.Cut(line, "<!--")
 		return rest, found
 	}
-	at := strings.IndexAny(line, markdownDelimiterChars)
-	if at < 0 {
-		return "", false
-	}
-	for ; at >= 0; at = strings.IndexAny(line, markdownDelimiterChars) {
+	for at := strings.IndexAny(line, markdownDelimiterChars); at >= 0; at = strings.IndexAny(line, markdownDelimiterChars) {
 		line = line[at:]
-		if rest, found := strings.CutPrefix(line, "<!--"); found && hasInlineCommentEnd(rest, b.inlineContainerLines(following)) {
-			return rest, true
+		if rest, found := strings.CutPrefix(line, "<!--"); found {
+			if end := shortInlineCommentEnd(rest); end > 0 {
+				line = rest[end:]
+				continue
+			}
+			if hasMarkdownInlineCommentEnd(rest, b.inlineContainerLines(following)) {
+				return rest, true
+			}
 		}
 		line = b.afterInlineLiteral(line, following)
 		if b.inlineLiteral.line > 0 {
@@ -316,21 +320,6 @@ func afterMarkdownEscape(line string) string {
 		return line[1:]
 	}
 	return line
-}
-
-func hasInlineCommentEnd(line string, following []string) bool {
-	if strings.Contains(line, "-->") {
-		return true
-	}
-	for i, next := range following {
-		if endsInlineParagraph(strings.TrimSuffix(next, "\r"), following[i+1:]) {
-			break
-		}
-		if strings.Contains(next, "-->") {
-			return true
-		}
-	}
-	return false
 }
 
 func breaksMarkdownParagraph(line string) bool {
