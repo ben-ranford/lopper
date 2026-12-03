@@ -142,4 +142,14 @@ grep -F 'higher-priority core.hooksPath prevents shared hook activation' "$root/
 cmp "$root/original-config" .git/config
 cmp "$root/original" "$previous_dir/pre-commit"
 test "$("$git" config --get core.hooksPath)" = "$previous"
+initialize_fixture execution-fixture
+printf 'CASE Git executes both saved and current hook selections after refresh\n'
+printf '#!/bin/sh\necho previous-generation\n' > .githooks/pre-commit
+"$make" hooks-install
+saved_selection=$("$git" config --get core.hooksPath)
+printf '#!/bin/sh\necho current-generation\n' > .githooks/pre-commit
+"$make" hooks-install
+test "$("$git" -c "core.hooksPath=$saved_selection" hook run pre-commit 2>&1)" = previous-generation
+test "$("$git" hook run pre-commit 2>&1)" = current-generation
+
 printf 'PASS native Windows managed hook selection and lifecycle for %s\n' "$EXPECTED_SUBJECT"

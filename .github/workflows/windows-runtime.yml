@@ -19,7 +19,7 @@ jobs:
       - name: Checkout the exact hook candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 720bf59aeba633830ba9d73f0737e64b05b74951
+          ref: 71c9a3fb5b939fe89f0eafdf360f41404d299f21
           path: subject
           persist-credentials: false
       - name: Select cached native CPython
@@ -37,7 +37,7 @@ jobs:
       - name: Run the native hook refresh fixture
         shell: pwsh
         env:
-          EXPECTED_SUBJECT: 720bf59aeba633830ba9d73f0737e64b05b74951
+          EXPECTED_SUBJECT: 71c9a3fb5b939fe89f0eafdf360f41404d299f21
         run: |
           $ErrorActionPreference = 'Stop'
           $env:QA_GIT = 'C:\Program Files\Git\cmd\git.exe'
