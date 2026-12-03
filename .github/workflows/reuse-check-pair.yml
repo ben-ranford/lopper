@@ -19,6 +19,7 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
+      statuses: read
     outputs:
       snapshot: ${{ steps.bind.outputs.snapshot }}
       policy_source: ${{ steps.bind.outputs.policy_source }}

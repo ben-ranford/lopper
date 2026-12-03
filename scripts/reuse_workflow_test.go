@@ -212,6 +212,9 @@ for readiness in ('blocked', 'waiting', 'ready'):
 func TestReuseWorkflowProtectsExecutableSourceAndCredentials(t *testing.T) {
 	t.Parallel()
 	workflow := readReuseControllerAndProof(t)
+	assertWorkflowJobPermissions(t, workflowJobByName(t, workflow.Jobs, "bind"), "reuse binder", map[string]string{
+		"actions": "read", "contents": "read", "pull-requests": "read", "statuses": "read",
+	})
 	if workflow.Permissions == nil || len(workflow.Permissions) != 0 {
 		t.Fatal("controller must deny permissions by default and grant them per job")
 	}

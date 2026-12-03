@@ -598,6 +598,19 @@ def require_recovery_ownership(api, snapshot, request):
         raise RecoveryObsoleted("Recovery snapshot changed before publication")
 
 
+def may_correct_publication(api, snapshot, recovery, success_started):
+    if recovery is None:
+        return True
+    if success_started and current_recovery_success(api, snapshot):
+        return True
+    try:
+        require_recovery_ownership(api, snapshot, recovery)
+    except RecoveryObsoleted as error:
+        print(str(error))
+        return False
+    return True
+
+
 def resolve_ci_pull(api, run, repository, identifier):
     associations = run["pull_requests"]
     if not isinstance(associations, list) or len(associations) > 1:
@@ -769,8 +782,8 @@ def live_target(pulls, identifier, pull, default_branch, protected):
     return stack_parent_sha(pulls, identifier, pull, default_branch)
 
 
-def current_success(api, repository, head):
-    """True or False from a complete combined-status read; None when it is unreadable or incomplete."""
+def combined_statuses(api, repository, head):
+    """Return the full current status set, or None when it is unreadable or incomplete."""
     rows = []
     try:
         for page in range(1, STATUS_PAGES + 1):
@@ -781,11 +794,31 @@ def current_success(api, repository, head):
             rows.extend(batch)
             if len(batch) < 100 or len(rows) >= total:
                 break
-        if len(rows) != total:
-            return None
-        return any(row["context"] == CONTEXT and row["state"] == "success" for row in rows)
+        return rows if len(rows) == total else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def current_success(api, repository, head):
+    rows = combined_statuses(api, repository, head)
+    try:
+        return None if rows is None else any(row["context"] == CONTEXT and row["state"] == "success" for row in rows)
+    except (KeyError, TypeError):
+        return None
+
+
+def current_recovery_success(api, snapshot):
+    repository = snapshot["repository"]
+    target = status_target_url(repository)
+    rows = combined_statuses(api, repository, snapshot["head"])
+    if not target or rows is None:
+        return False
+    matching = [row for row in rows if isinstance(row, dict) and row.get("context") == CONTEXT]
+    if len(matching) != 1:
+        return False
+    status = matching[0]
+    return (status.get("state") == "success" and status.get("description") == certification(snapshot)
+            and status.get("target_url") == target)
 
 
 def certification(snapshot):
@@ -832,11 +865,18 @@ def status(api, snapshot, state, description):
     post_status(api, snapshot["repository"], snapshot["head"], state, description)
 
 
-def post_status(api, repository, head, state, description):
-    payload = {"state": state, "context": CONTEXT, "description": description}
+def status_target_url(repository):
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     if re.fullmatch(r"[1-9]\d*", run_id):
-        payload["target_url"] = f"https://github.com/{repository}/actions/runs/{run_id}"
+        return f"https://github.com/{repository}/actions/runs/{run_id}"
+    return None
+
+
+def post_status(api, repository, head, state, description):
+    payload = {"state": state, "context": CONTEXT, "description": description}
+    target = status_target_url(repository)
+    if target:
+        payload["target_url"] = target
     api.request(f"/repos/{repository}/statuses/{policy.immutable_sha(head)}", payload)
 
 
@@ -1125,6 +1165,7 @@ def validate_publication_inputs(snapshot, result, analysis_result, suppression, 
 def publish(api, snapshot, result, analysis_result, reviewers, suppression=None, suppression_result="failure",
             deferred=None, *, recovery=None):
     validate_snapshot(snapshot)
+    success_started = False
     try:
         require_recovery_ownership(api, snapshot, recovery)
         validate_publication_inputs(snapshot, result, analysis_result, suppression, suppression_result, deferred)
@@ -1138,6 +1179,7 @@ def publish(api, snapshot, result, analysis_result, reviewers, suppression=None,
         producer = suppression_evidence(api, snapshot, suppression)
         same_live_pair(api, snapshot)
         require_recovery_ownership(api, snapshot, recovery)
+        success_started = True
         status(api, snapshot, "success", certification(snapshot))
         # GitHub's status write is not conditional on PR/review state. Correct
         # a write overtaken by a withdrawal or base update as soon as observed.
@@ -1152,8 +1194,11 @@ def publish(api, snapshot, result, analysis_result, reviewers, suppression=None,
     except CIDeferred:
         # A genuine new CI epoch invalidates this proof without making an
         # optional PR-head job permanently fail. Correct our own old success.
-        status(api, snapshot, "pending", "Current CI requires fresh protected reuse evidence")
+        if may_correct_publication(api, snapshot, recovery, success_started):
+            status(api, snapshot, "pending", "Current CI requires fresh protected reuse evidence")
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+        if not may_correct_publication(api, snapshot, recovery, success_started):
+            return
         status(api, snapshot, "failure", "Reuse, suppression provenance or policy review failed; see run")
         raise EventError(str(error)) from error
 
