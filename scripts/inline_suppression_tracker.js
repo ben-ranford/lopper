@@ -792,6 +792,10 @@ const RUBY_PAREN_PARAMETERS = /\(([^()\r\n]*)\)/y;
 const RUBY_BARE_PARAMETERS = /([^()#;\r\n]+)(?=[#;\r\n]|$)/y;
 const RUBY_BLOCK_SCOPE = /[ \t]*\|([^|\r\n]*)\|/y;
 const RUBY_PARAMETER_NAME = /^[\p{ID_Start}_]\p{ID_Continue}*$/u;
+const RUBY_RESCUE_TARGET = /[ \t]*=>[ \t]*([\p{ID_Start}_]\p{ID_Continue}*)/uy;
+const RUBY_RESCUE_CLASS = /[ \t]*(?:::)?\p{Uppercase_Letter}\p{ID_Continue}*(?:::\p{Uppercase_Letter}\p{ID_Continue}*)*/uy;
+const RUBY_RESCUE_CONTINUATION = /[ \t]*,[ \t\r\n]*/y;
+const RUBY_RESCUE_BODY = /[ \t]*(?:[;\r\n#]|then\b|$)/y;
 const RUBY_FOR_SEPARATOR = /[ \t]+in(?![!?\p{ID_Continue}])/uy;
 const RUBY_FOR_TARGET = /[ \t\r\n]*(?:([(),*])|((?:@{1,2}|\$)?[\p{ID_Start}_]\p{ID_Continue}*))/uy;
 const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]/u;
@@ -970,18 +974,37 @@ function rubyForTargets(content, start) {
   return undefined;
 }
 
+function addRubyEnclosingLocal(state, name) {
+  if (state.locals.has(name)) return;
+  state.locals.add(name);
+  state.scopes.at(-1)?.localAdditions?.push(name);
+}
+
 function enterRubyForScope(content, start, state) {
   const targets = rubyForTargets(content, start);
-  if (targets) {
-    // A for loop uses its enclosing local scope, including after its end.
-    const additions = state.scopes.at(-1)?.localAdditions;
-    for (const name of targets.names) {
-      if (state.locals.has(name)) continue;
-      state.locals.add(name);
-      additions?.push(name);
-    }
-  }
+  // A for loop uses its enclosing local scope, including after its end.
+  for (const name of targets?.names ?? []) addRubyEnclosingLocal(state, name);
   enterRubyScope(state, 'end', [], false, targets?.end ?? start);
+}
+
+function rubyRescueTarget(content, start) {
+  let cursor = start;
+  // A rescue clause can omit the exception classes or list ordinary constant names.
+  while (matchAt(RUBY_RESCUE_CLASS, content, cursor)) {
+    cursor = RUBY_RESCUE_CLASS.lastIndex;
+    if (!matchAt(RUBY_RESCUE_CONTINUATION, content, cursor)) break;
+    cursor = RUBY_RESCUE_CONTINUATION.lastIndex;
+  }
+  const target = matchAt(RUBY_RESCUE_TARGET, content, cursor);
+  if (!target || !RUBY_LOCAL_NAME.test(target[1])) return undefined;
+  return matchAt(RUBY_RESCUE_BODY, content, RUBY_RESCUE_TARGET.lastIndex) ? target[1] : undefined;
+}
+
+function recordRubyRescueTarget(content, end, state, qualifier) {
+  // A postfix rescue expression has no exception binding.
+  if (!'\r\n;'.includes(qualifier ?? '\n')) return;
+  const target = rubyRescueTarget(content, end);
+  if (target !== undefined) addRubyEnclosingLocal(state, target);
 }
 
 function advanceRubyScopeWord(content, index, end, word, state, qualifier) {
@@ -995,6 +1018,8 @@ function advanceRubyScopeWord(content, index, end, word, state, qualifier) {
     enterRubyDoScope(content, index, end, state);
   } else if (word === 'for') {
     enterRubyForScope(content, end, state);
+  } else if (word === 'rescue') {
+    recordRubyRescueTarget(content, end, state, qualifier);
   } else if (RUBY_NESTED_SCOPES.has(word) ||
       (RUBY_CONDITIONAL_SCOPES.has(word) && '\r\n=([{;,'.includes(qualifier ?? '\n'))) {
     const loopAt = word === 'until' || word === 'while' ? end : undefined;
@@ -1303,13 +1328,23 @@ function opensJavaScriptCallable(frame, parent) {
 
 function javaScriptBlockBindings(index, frame) {
   const parent = frame.braces.at(-1);
-  const outer = opensJavaScriptCallable(frame, parent) ? undefined : parent ?? frame;
+  const enclosing = parent ?? frame;
+  const callable = opensJavaScriptCallable(frame, parent);
+  const functionBody = callable ? frame.functionBody : undefined;
+  const outer = !callable || functionBody ? enclosing : undefined;
   const words = new Set(outer?.words);
+  if (functionBody) {
+    // Capture visible outer var bindings without sharing the new function's var scope.
+    for (const word of enclosing.varWords) words.add(word);
+  }
   if (frame.parameterBody?.body === index) {
     for (const word of frame.parameterBody.words) words.add(word);
   }
-  // Nested blocks share function-scoped var bindings and copy lexical bindings.
-  return { words, varWords: outer?.varWords ?? new Set() };
+  return {
+    words,
+    varWords: callable ? new Set() : enclosing.varWords,
+    contextualKeywords: callable ? functionBody?.contextualKeywords : enclosing.contextualKeywords,
+  };
 }
 
 function advanceJavaScriptBrace(char, index, frame, frames) {
@@ -1319,7 +1354,7 @@ function advanceJavaScriptBrace(char, index, frame, frames) {
     }
     const declaration = takeJavaScriptBodyHeader(frame);
     const exportList = frame.exportListStart === index;
-    const statement = declaration?.statement ?? frame.functionBody ??
+    const statement = declaration?.statement ?? frame.functionBody?.statement ??
       (frame.statementAllowed || frame.control === 'catch' || frame.moduleAttributes === index || exportList);
     const code = statement || frame.functionBody !== undefined || frame.previousParen === frame.tokenEnd || frame.arrowAt === frame.tokenEnd;
     const bindings = javaScriptBlockBindings(index, frame);
@@ -1564,9 +1599,21 @@ function endsJavaScriptModuleSpecifier(content, index, literalEnd, frame) {
   return true;
 }
 
-function recordJavaScriptHeader(identifier, frame, extension) {
+function recordJavaScriptFunction(content, index, identifier, frame) {
+  if (identifier === 'function' && !frame.propertyName) {
+    const contextualKeywords = {
+      await: frame.asyncPrefixEnd !== undefined && frame.asyncPrefixEnd === frame.tokenEnd &&
+        !JAVASCRIPT_LINE_BREAK.test(content.slice(frame.asyncPrefixEnd, index)),
+      yield: content[afterJavaScriptTrivia(content, index + identifier.length)] === '*',
+    };
+    frame.functionDeclaration = { statement: declarationFollowsValue(frame), contextualKeywords };
+  }
+  frame.asyncPrefixEnd = identifier === 'async' && !frame.propertyName ? index + identifier.length : undefined;
+}
+
+function recordJavaScriptHeader(content, index, identifier, frame, extension) {
   const statement = frame.statementAllowed || frame.declarationPrefix;
-  if (identifier === 'function' && !frame.propertyName) frame.functionDeclaration = declarationFollowsValue(frame);
+  recordJavaScriptFunction(content, index, identifier, frame);
   frame.declarationPrefix = statement && ['async', 'export', 'default'].includes(identifier);
   if (extension !== 'ts' && extension !== 'tsx') return;
   if (!frame.regexAllowed && !frame.propertyName && (identifier === 'as' || identifier === 'satisfies')) {
@@ -1786,7 +1833,7 @@ function endJavaScriptArrowsBeforeStatement(content, index, identifier, frame) {
 function ordinaryJavaScriptContextualName(identifier, frame) {
   if (identifier !== 'await' && identifier !== 'yield') return false;
   const body = frame.braces.at(-1) ?? frame;
-  if (body.expressionArrows?.length) return false;
+  if (body.expressionArrows?.length || body.contextualKeywords?.[identifier]) return false;
   const inScriptBody = body === frame && frame.expressionDepth === 0;
   const declaration = frame.declaringName;
   // Declaring either name in the outer body rules out the module grammar.
@@ -1874,7 +1921,7 @@ function advanceJavaScriptToken(content, index, extension, frame, frames) {
     recordStatementColon(content, index, identifier, frame);
     if (identifier === 'type') recordTypeScriptAlias(content, index + identifier.length, extension, frame);
     recordJavaScriptBodyHeader(content, index + identifier.length, identifier, extension, frame);
-    recordJavaScriptHeader(identifier, frame, extension);
+    recordJavaScriptHeader(content, index, identifier, frame, extension);
     advanceJavaScriptIdentifier(identifier, frame);
     return index + identifier.length;
   }

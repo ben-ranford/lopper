@@ -57,6 +57,38 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 			"\nemit %/don't/; " + hash + "\ntext = % don't ; " + hash +
 			"\nq = 4\nvalue = q %!true; " + hash + "\nvalue = unknown % divisor; " + hash +
 			"\ntext = %#don't#; " + hash + "\n", []int{1, 2, 3, 4, 5, 6, 8, 9, 10}},
+		{"ruby-rescue-bindings.rb", "class ValueError < StandardError" + "\n" +
+			"  def %(operand)" + "\n" +
+			"    10 % operand" + "\n" +
+			"  end" + "\n" +
+			"end" + "\n" +
+			"begin" + "\n" +
+			"  raise ValueError" + "\n" +
+			"rescue => err" + "\n" +
+			"  q = 2" + "\n" +
+			"  value = err %q; " + hash + "\n" +
+			"end" + "\n" +
+			"after = err %q; " + hash + "\n" +
+			"begin" + "\n" +
+			"  raise ValueError" + "\n" +
+			"rescue ::IOError," + "\n" +
+			"       ValueError => typed" + "\n" +
+			"  q = 3" + "\n" +
+			"  typed_value = typed %q; " + hash + "\n" +
+			"end" + "\n" +
+			"def isolated(input = nil); input; end" + "\n" +
+			"1.times do" + "\n" +
+			"  begin" + "\n" +
+			"    raise ValueError" + "\n" +
+			"  rescue => isolated" + "\n" +
+			"    q = 4" + "\n" +
+			"    discarded = isolated %q; " + hash + "\n" +
+			"    raise unless discarded == 2" + "\n" +
+			"  end" + "\n" +
+			"end" + "\n" +
+			"literal = isolated %q!" + "\n" +
+			hash + "\n" +
+			"!; " + hash + "\n", []int{10, 12, 18, 26, 32}},
 		{"ruby-for-bindings.rb", "for n in [10]" + "\n" +
 			"  q = 2" + "\n" +
 			"  value = n %q; " + hash + "\n" +
@@ -157,6 +189,34 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 		{"classes.js", "class Plain {} /['\"]/.test(text); " + js + "\nconst ratio = class Named {} / 2; " + js + "\n", []int{1, 2}},
 		{"functions.js", "function f() {} /['\"]/.test('text'); " + js + "\nconst ratio = function f() {} / 2; " + js + "\n", []int{1, 2}},
 		{"keywords.cjs", "const await = 4; const a = await / 2; " + js + "\nfunction scale(yield) { const b = yield / 2; " + js + "\n}\n", []int{1, 2}},
+		{"captured-functions.cjs", "function outer() {" + "\n" +
+			"  const await = 4;" + "\n" +
+			"  if (true) { var yield = 8; }" + "\n" +
+			"  function ordinary() {" + "\n" +
+			"    const first = await / 2; " + js + "\n" +
+			"    return yield / first; " + js + "\n" +
+			"  }" + "\n" +
+			"  async /* comment keeps the async prefix */ function asyncWorker() {" + "\n" +
+			"    const match = await /[// " + "NO" + "SONAR" + "]/.test(\"N\");" + "\n" +
+			"    const restored = yield / 2; " + js + "\n" +
+			"    function nested() {" + "\n" +
+			"      return await / 2; " + js + "\n" +
+			"    }" + "\n" +
+			"    return [match, restored, nested()];" + "\n" +
+			"  }" + "\n" +
+			"  function /* comment before star */ *generator() {" + "\n" +
+			"    yield /[// " + "NO" + "SONAR" + "]/.test(\"N\");" + "\n" +
+			"    yield await / 2; " + js + "\n" +
+			"  }" + "\n" +
+			"  async function* both() {" + "\n" +
+			"    yield await /[// " + "NO" + "SONAR" + "]/.test(\"N\");" + "\n" +
+			"  }" + "\n" +
+			"  const async = 4;" + "\n" +
+			"  async /* A line terminator cancels the async prefix." + "\n" +
+			"  */ function afterLineBreak() {" + "\n" +
+			"    return await / 2 + yield / 2; " + js + "\n" +
+			"  }" + "\n" +
+			"  return { ordinary, asyncWorker, generator, both, afterLineBreak };" + "\n}\n", []int{5, 6, 10, 12, 18, 26}},
 		{"contextual-locals.cjs", "function scale() {\nconst await = 4; const direct = await / 2; " + js +
 			"\nif (direct) {\nconst nested = await / 2; " + js + "\nconst yield = 8; { const other = yield / 2; " + js +
 			"\n}\n}\nasync function active() {\nconst data = await /[// " + "NO" + "SONAR]/.test(\"x\");" +
