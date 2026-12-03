@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/ben-ranford/lopper/internal/dashboard"
@@ -170,6 +171,31 @@ func TestDashboardNotificationRequestRequiresCLIOptIn(t *testing.T) {
 	}
 }
 
+func TestDashboardRejectsUnavailableNotificationPolicyBeforeAnalysis(t *testing.T) {
+	t.Setenv(notify.EnvOn, "")
+	t.Setenv(notify.EnvSlackWebhook, "")
+	t.Setenv(notify.EnvTeamsWebhook, "")
+	target := "https://fixture.invalid/notify"
+	breach := notify.TriggerBreach
+	analyzer := &fakeAnalyzer{}
+	application := &App{Analyzer: analyzer}
+	request := DefaultRequest()
+	request.Mode = ModeDashboard
+	request.Dashboard.Repos = []DashboardRepo{{Path: t.TempDir()}}
+	request.Dashboard.NotificationFlags = &notify.Overrides{SlackWebhookURL: &target, GlobalTrigger: &breach}
+	if _, err := application.Execute(t.Context(), request); err == nil || !strings.Contains(err.Error(), DashboardAnalysisPolicyPreviewFeature) {
+		t.Fatalf("expected a preview requirement for notification flags, got %v", err)
+	}
+
+	request.Dashboard.Features = mustResolveAppTestFeatures(t, DashboardAnalysisPolicyPreviewFeature)
+	if _, err := application.Execute(t.Context(), request); err == nil || !strings.Contains(err.Error(), "dashboard has no threshold gating") {
+		t.Fatalf("expected dashboard to reject a breach notification, got %v", err)
+	}
+	if analyzer.called {
+		t.Fatal("analysis ran with an invalid notification policy")
+	}
+}
+
 func TestResolveDashboardNotificationTriggerPrecedence(t *testing.T) {
 	t.Setenv(notify.EnvOn, "regression")
 	t.Setenv(notify.EnvSlackWebhook, "https://env.invalid/slack")
@@ -212,18 +238,26 @@ func TestDashboardNotificationFailureBecomesReportWarning(t *testing.T) {
 	t.Setenv(notify.EnvOn, "")
 	t.Setenv(notify.EnvSlackWebhook, "")
 	t.Setenv(notify.EnvTeamsWebhook, "")
+	for _, format := range []string{"json", "csv"} {
+		t.Run(format, func(t *testing.T) {
+			testDashboardNotificationFailure(t, format)
+		})
+	}
+}
+
+func testDashboardNotificationFailure(t *testing.T, format string) {
+	t.Helper()
 	target := "https://fixture.invalid/private"
 	sender := &fakeNotifier{err: errors.New("delivery unavailable")}
-	application := &App{
-		Analyzer: &fakeAnalyzer{},
-		Notify:   notify.NewDispatcher(map[notify.Channel]notify.Notifier{notify.ChannelSlack: sender}),
-	}
+	application := &App{Analyzer: &fakeAnalyzer{}, Notify: notify.NewDispatcher(map[notify.Channel]notify.Notifier{notify.ChannelSlack: sender})}
 	request := DefaultRequest()
 	request.Mode = ModeDashboard
 	request.Dashboard.Features = mustResolveAppTestFeatures(t, DashboardAnalysisPolicyPreviewFeature)
-	request.Dashboard.Format = "json"
+	request.Dashboard.Format = format
 	request.Dashboard.Repos = []DashboardRepo{{Path: t.TempDir()}}
 	request.Dashboard.NotificationFlags = &notify.Overrides{SlackWebhookURL: &target}
+	var warnings []string
+	request.Dashboard.Warn = func(warning string) { warnings = append(warnings, warning) }
 	output, err := application.Execute(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)
@@ -231,5 +265,14 @@ func TestDashboardNotificationFailureBecomesReportWarning(t *testing.T) {
 	if !sender.called || sender.lastDelivery.Report.Summary == nil || sender.lastDelivery.Report.Summary.DependencyCount != 0 {
 		t.Fatalf("expected a dashboard notice for the empty analysis, got %#v", sender.lastDelivery)
 	}
-	assertContainsAll(t, output, []string{"notification delivery failed", "delivery unavailable"})
+	if format == "json" {
+		assertContainsAll(t, output, []string{"notification delivery failed", "delivery unavailable"})
+		if len(warnings) != 0 {
+			t.Fatalf("JSON report also emitted stream warnings: %v", warnings)
+		}
+		return
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "delivery unavailable") {
+		t.Fatalf("expected a delivery warning on the warning stream, got %v", warnings)
+	}
 }

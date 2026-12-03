@@ -83,6 +83,11 @@ func TestReposFromDashboardConfigRemoteRevisionValidation(t *testing.T) {
 			want: "full 40- or 64-character hex SHA",
 		},
 		{
+			name: "full length non-hex commit",
+			repo: dashboard.ConfigRepo{RepoURL: testHTTPSRepoURL, Commit: strings.Repeat("a", 39) + "g"},
+			want: "full 40- or 64-character hex SHA",
+		},
+		{
 			name: "local path pin",
 			repo: dashboard.ConfigRepo{Path: "./api", Branch: "main"},
 			want: "revision fields require repoUrl",

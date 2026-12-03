@@ -9,6 +9,7 @@ import (
 
 	"github.com/ben-ranford/lopper/internal/analysis"
 	"github.com/ben-ranford/lopper/internal/dashboard"
+	"github.com/ben-ranford/lopper/internal/report"
 )
 
 func TestDashboardExecutionUsesEffectiveOptions(t *testing.T) {
@@ -55,6 +56,35 @@ func TestDashboardExecutionResolvesTraceRelativeToRepo(t *testing.T) {
 	}
 }
 
+func TestDashboardChangedPackagesFallbackUsesFormatSpecificWarnings(t *testing.T) {
+	fallback := analysis.ChangedPackagesFallbackWarningPrefix + " no parent commit"
+	for _, format := range []string{"json", "csv"} {
+		t.Run(format, func(t *testing.T) {
+			application := &App{Analyzer: &fakeAnalyzer{report: report.Report{Warnings: []string{"ordinary analysis note", fallback}}}}
+			request := DefaultRequest()
+			request.Mode = ModeDashboard
+			request.Dashboard.Format = format
+			request.Dashboard.Repos = []DashboardRepo{{Name: "api", Path: t.TempDir()}}
+			var warnings []string
+			request.Dashboard.Warn = func(warning string) { warnings = append(warnings, warning) }
+
+			output, err := application.Execute(t.Context(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if format == "json" {
+				if len(warnings) != 0 || !strings.Contains(output, fallback) {
+					t.Fatalf("expected fallback text in JSON and no stream warnings, got %v", warnings)
+				}
+				return
+			}
+			if !slices.Equal(warnings, []string{"api: " + fallback}) {
+				t.Fatalf("unexpected warning stream: %v", warnings)
+			}
+		})
+	}
+}
+
 func TestResolveDashboardRequestRejectsInvalidEffectiveAnalysisOptions(t *testing.T) {
 	invalid := "unexpected"
 	for _, test := range []struct {
@@ -73,6 +103,30 @@ func TestResolveDashboardRequestRejectsInvalidEffectiveAnalysisOptions(t *testin
 				t.Fatalf("wanted a validation error for %s, got %v", test.name, err)
 			}
 		})
+	}
+}
+
+func TestDashboardExecutionRequiresPreviewForExplicitAnalysisOptions(t *testing.T) {
+	scope := ScopeModePackage
+	analyzer := &fakeAnalyzer{}
+	application := &App{Analyzer: analyzer}
+	request := DefaultRequest()
+	request.Mode = ModeDashboard
+	request.Dashboard.Repos = []DashboardRepo{{Name: "api", Path: t.TempDir()}}
+	request.Dashboard.Analysis = dashboard.AnalysisOptions{ScopeMode: &scope}
+	if _, err := application.Execute(t.Context(), request); err == nil || !strings.Contains(err.Error(), DashboardAnalysisPolicyPreviewFeature) {
+		t.Fatalf("expected a preview requirement for explicit scope, got %v", err)
+	}
+	if analyzer.called {
+		t.Fatal("analysis ran before the preview check")
+	}
+
+	request.Dashboard.Analysis = dashboard.AnalysisOptions{}
+	if _, err := application.Execute(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	if !analyzer.called || analyzer.lastReq.ScopeMode != analysis.ScopeModeRepo || analyzer.lastReq.Cache != nil {
+		t.Fatalf("defaults after clearing the override: %#v", analyzer.lastReq)
 	}
 }
 
@@ -249,6 +303,50 @@ func TestDashboardRemoteAnalysisCacheAllowsExternalAbsolutePath(t *testing.T) {
 	got, err := resolveDashboardRemoteAnalysisCache(repo, root, options)
 	if err != nil || got == nil || got.Path != path {
 		t.Fatalf("wanted the absolute cache path %q, got %#v, %v", path, got, err)
+	}
+}
+
+func TestDashboardAnalysisCacheRejectsAnInvalidDirectory(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("not a directory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(file, "cache")
+	options := &analysis.CacheOptions{Enabled: true, Path: path}
+	for _, repoPath := range []string{t.TempDir(), filepath.Join(root, "missing-repo")} {
+		local := resolveDashboardLocalAnalysisCache(repoPath, options)
+		if local != options || local.ResolvedPath != "" {
+			t.Fatalf("invalid local cache promoted to a resolved directory for %q: %#v", repoPath, local)
+		}
+	}
+
+	remote := dashboard.RepoInput{RepoURL: "https://example.com/team/project.git"}
+	for _, cacheRoot := range []string{root, filepath.Join(root, "missing")} {
+		got, err := resolveDashboardRemoteAnalysisCache(remote, cacheRoot, options)
+		if err == nil || got != nil {
+			t.Fatalf("invalid remote cache with root %q accepted: %#v, %v", cacheRoot, got, err)
+		}
+	}
+}
+
+func TestDashboardLocalCacheFollowsTheVolumesCaseSensitivity(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "Checkout")
+	alias := filepath.Join(parent, "checkout")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(alias)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	path := filepath.Join(alias, "cache")
+	if got, want := dashboardAnalysisCachePathWithin(root, path), dashboardPathWithinDir(root, path) || err == nil; got != want {
+		t.Fatalf("case-variant cache path classified as within the checkout = %t, want %t", got, want)
 	}
 }
 
