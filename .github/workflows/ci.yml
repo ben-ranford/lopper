@@ -1975,6 +1975,12 @@ jobs:
             snapshot="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.base.sha, .head.sha, .changed_files] | @tsv')" || return 1
             [[ "${snapshot}" == "${PR_BASE_SHA}"$'\t'"${PR_HEAD_SHA}"$'\t'"${changed_files}" ]]
           }
+          require_current_patchless_snapshot() {
+            if [ "${patchless_count}" -gt 0 ] && ! assert_patchless_snapshot; then
+              echo "::error::Pull request revisions or changed-file count changed during missing patch verification." >&2
+              exit 1
+            fi
+          }
           if [ "${patchless_count}" -gt 0 ] && {
             [ "${patchless_count}" -gt 16 ] ||
             [[ ! "${PR_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ || ! "${PR_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
@@ -2509,10 +2515,7 @@ jobs:
             fi
             rm -f "${content_tmp}"
           done > "${suspect_pairs_file}"
-          if [ "${patchless_count}" -gt 0 ] && ! assert_patchless_snapshot; then
-            echo "::error::Pull request revisions or changed-file count changed during missing patch verification." >&2
-            exit 1
-          fi
+          require_current_patchless_snapshot
           suspect_count="$(wc -l < "${suspect_pairs_file}" | tr -d ' ')"
 
           # A PR could also leave the detector partially working -- e.g. it
@@ -2715,6 +2718,7 @@ jobs:
           fi
 
           if [ "${recorded_count}" -eq 0 ]; then
+            require_current_patchless_snapshot
             echo "No inline suppressions were recorded in this pull request, and GitHub's diff independently confirms no suppression markers were added; nothing to verify."
             exit 0
           fi
@@ -2759,6 +2763,7 @@ jobs:
             echo "::error::No trusted inline suppression tracking issue was found for fingerprint(s): ${missing[*]}. The 'inline suppression tracking' workflow must publish a tracking issue for every new suppression before this required check can pass; re-run it or check its logs if this persists." >&2
             exit 1
           fi
+          require_current_patchless_snapshot
           echo "Verified a trusted tracking issue exists for every inline suppression in this pull request."
 
   verify-rolling:

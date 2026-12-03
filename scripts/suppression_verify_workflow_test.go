@@ -337,6 +337,10 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		`active_suspect_pattern="${suspect_pattern_all}"`,
 		`awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}"`,
 	})
+	assertWorkflowStepRunContainsAll(t, gate, "patchless final snapshot", []string{
+		"require_current_patchless_snapshot\n  echo \"No inline suppressions were recorded",
+		"require_current_patchless_snapshot\necho \"Verified a trusted tracking issue",
+	})
 	// SUPPRESSIONS_FILE is PR-controlled, and each fingerprint from it is
 	// later interpolated directly into a `gh issue list --jq` expression;
 	// an unvalidated value containing jq syntax (e.g. `")))] | 1 #`) could
@@ -1086,7 +1090,8 @@ func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 		{name: "pure rename exempt", status: "renamed"},
 		{name: "complete file contains a marker", status: "modified", source: marker, diagnostic: "could not establish complete marker evidence"},
 		{name: "wrong blob bytes of equal size", status: "modified", source: clean, alterContent: true, diagnostic: "complete exact-head file content could not be verified"},
-		{name: "changed head", status: "modified", source: clean, driftingHead: true, diagnostic: "exact pull request snapshot could not be verified"},
+		{name: "changed head before scanning", status: "modified", source: clean, headChangesOnRead: "1", diagnostic: "exact pull request snapshot could not be verified"},
+		{name: "changed head before reporting success", status: "modified", source: clean, headChangesOnRead: "4", diagnostic: "changed during missing patch verification"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runPatchlessGateFixture(t, gate.Run, tc)
@@ -1096,7 +1101,8 @@ func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 
 type patchlessGateCase struct {
 	name, status, filename, source, diagnostic string
-	alterContent, driftingHead, traceSource    bool
+	headChangesOnRead                          string
+	alterContent, traceSource                  bool
 }
 
 func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
@@ -1112,10 +1118,6 @@ func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
 		gate = tracePatchlessSourceRecords(t, gate)
 	}
 	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	reportedHead := head
-	if tc.driftingHead {
-		reportedHead = strings.Repeat("c", 40)
-	}
 	hash := exec.Command("git", "hash-object", "--stdin", "--no-filters")
 	hash.Dir = dir
 	hash.Stdin = strings.NewReader(source)
@@ -1156,7 +1158,13 @@ set -eu
 case "$*" in
   "api repos/octo/lopper/pulls/1 --jq .changed_files") printf '1\n';;
   "api repos/octo/lopper/pulls/1 --jq [.base.sha, .head.sha, .changed_files] | @tsv")
-    printf '%s\t%s\t1\n' "$PR_BASE_SHA" "$REPORTED_HEAD";;
+    reads=0
+    if [ -f "$SNAPSHOT_READS" ]; then read -r reads < "$SNAPSHOT_READS"; fi
+    reads=$(( reads + 1 ))
+    printf '%s\n' "$reads" > "$SNAPSHOT_READS"
+    reported_head="$PR_HEAD_SHA"
+    if [ "$reads" = "$HEAD_CHANGES_ON_READ" ]; then reported_head="$CHANGED_HEAD"; fi
+    printf '%s\t%s\t1\n' "$PR_BASE_SHA" "$reported_head";;
   "api repos/octo/lopper/pulls/1/files --paginate") printf '%s\n' "$FILES";;
   "api --method GET repos/octo/lopper/contents/$FILENAME -f ref=$PR_HEAD_SHA")
     printf '%s\n' "$CONTENTS";;
@@ -1166,8 +1174,9 @@ esac
 	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate, map[string]string{
 		"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR": dir,
 		"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "1", "PR_BASE_SHA": base, "PR_HEAD_SHA": head,
-		"REPORTED_HEAD": reportedHead, "FILES": string(files), "CONTENTS": string(contents),
-		"FILENAME": filename, "SCANNED_LINES": tracePath,
+		"FILES": string(files), "CONTENTS": string(contents),
+		"FILENAME": filename, "SCANNED_LINES": tracePath, "HEAD_CHANGES_ON_READ": tc.headChangesOnRead,
+		"SNAPSHOT_READS": filepath.Join(dir, "snapshot-reads"), "CHANGED_HEAD": strings.Repeat("c", 40),
 		"SUPPRESSIONS_FILE": filepath.Join(dir, "absent.json"),
 	})
 	if tc.diagnostic != "" {
