@@ -374,7 +374,7 @@
   },
   "dependencies": {
     "adm-zip": "^0.6.0",
-    "tar": "^7.4.3"
+    "tar": "^8.0.0"
   },
   "devDependencies": {
     "@vscode/vsce": "^4.1.1",
