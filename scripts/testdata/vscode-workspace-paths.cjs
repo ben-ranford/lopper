@@ -11,6 +11,15 @@ try {
   const missing = path.join("not-created", "file.ts");
   assert.equal(workspacePaths.resolveWorkspaceFilePath(root, missing), path.join(root, missing));
 
+  const brokenLink = path.join(root, "broken-link");
+  fs.symlinkSync(path.join(root, "missing-target"), brokenLink, process.platform === "win32" ? "junction" : "dir");
+  for (const relativePath of ["broken-link", path.join("broken-link", "missing", "file.ts")]) {
+    const unavailable = path.join(root, relativePath);
+    assert.equal(workspacePaths.canonicalizeExistingPath(unavailable), undefined, relativePath);
+    assert.equal(workspacePaths.resolveWorkspaceFilePath(root, relativePath), undefined, relativePath);
+    assert.equal(workspacePaths.isSameWorkspacePath(unavailable, unavailable), false, relativePath);
+  }
+
   for (const code of ["EACCES", "ENOTDIR", "EIO", "ELOOP"]) {
     const unavailable = path.join(root, code);
     fs.realpathSync.native = (target) => {

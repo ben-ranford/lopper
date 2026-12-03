@@ -60,6 +60,23 @@ suite("workspace path resolution", () => {
     }
   });
 
+  test("rejects dangling workspace links and their missing descendants", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "lopper-workspace-paths-"));
+    const folder: vscode.WorkspaceFolder = { uri: vscode.Uri.file(workspaceRoot), name: "Workspace", index: 0 };
+
+    try {
+      await symlink(
+        path.join(workspaceRoot, "missing-target"),
+        path.join(workspaceRoot, "broken-link"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      assert.equal(__testing.resolveWorkspaceFileUri(folder, "broken-link"), undefined);
+      assert.equal(__testing.resolveWorkspaceFileUri(folder, "broken-link/missing/file.ts"), undefined);
+    } finally {
+      await rm(workspaceRoot, { recursive: true, force: true });
+    }
+  });
+
   test("allows symlinked workspace roots when resolved files stay inside the workspace", async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "lopper-workspace-paths-"));
     const realWorkspaceRoot = path.join(tempRoot, "real-workspace");
