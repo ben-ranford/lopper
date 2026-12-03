@@ -86,8 +86,8 @@ func cachedModuleProxy(ctx context.Context, goCommand generatedGoCommand, scratc
 	return (&url.URL{Scheme: "file", Path: "/" + strings.TrimLeft(path, "/")}).String(), nil
 }
 
-func (inputs revisionModuleInputs) verifyDownloads(cache string) (moduleProvenance, error) {
-	result := inputs.provenance
+func (in *revisionModuleInputs) verifyDownloads(cache string) (moduleProvenance, error) {
+	result := in.provenance
 	directory := filepath.Join(cache, "cache", "download")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return moduleProvenance{}, err
@@ -124,7 +124,7 @@ func (inputs revisionModuleInputs) verifyDownloads(cache string) (moduleProvenan
 			return err
 		}
 		record := path + " " + version + " " + checksum
-		if !inputs.allowed[record] {
+		if !in.allowed[record] {
 			return fmt.Errorf("module input %s %s is not authenticated by the committed go.sum", path, version)
 		}
 		result.Downloads = append(result.Downloads, record)

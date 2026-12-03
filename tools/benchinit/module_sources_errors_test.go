@@ -33,6 +33,7 @@ func TestRevisionModulesRequiresReadableManifests(t *testing.T) {
 }
 
 func TestPrivateModuleCacheRejectsIncompleteArtifacts(t *testing.T) {
+	var inputs revisionModuleInputs
 	for _, tc := range []struct{ name, record, contents string }{
 		{"unexpected location", "stray.mod", "module example.org/library\n"},
 		{"unrecognized module path", "invalid!/@v/v1.0.0.mod", "module example.org/library\n"},
@@ -43,7 +44,7 @@ func TestPrivateModuleCacheRejectsIncompleteArtifacts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cache := t.TempDir()
 			testutil.MustWriteFile(t, filepath.Join(cache, "cache", "download", tc.record), tc.contents)
-			if _, err := (revisionModuleInputs{}).verifyDownloads(cache); err == nil {
+			if _, err := inputs.verifyDownloads(cache); err == nil {
 				t.Fatal("unexpected proof for an unverified module input")
 			}
 		})
@@ -51,7 +52,7 @@ func TestPrivateModuleCacheRejectsIncompleteArtifacts(t *testing.T) {
 	tree := t.TempDir()
 	file := filepath.Join(tree, "occupied")
 	testutil.MustWriteFile(t, file, "existing file")
-	if _, err := (revisionModuleInputs{}).verifyDownloads(file); err == nil {
+	if _, err := inputs.verifyDownloads(file); err == nil {
 		t.Fatal("unavailable private cache supplied evidence")
 	}
 	if _, err := moduleFileSum(filepath.Join(tree, "absent")); !errors.Is(err, fs.ErrNotExist) {
