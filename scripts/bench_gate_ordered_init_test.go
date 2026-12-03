@@ -3,6 +3,7 @@ package scripts
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,9 +14,20 @@ func TestBenchGateReportsOrderedTestBinaryInitialization(t *testing.T) {
 	evidenceDir := t.TempDir()
 	t.Setenv("MEMORY_BENCH_INIT_EVIDENCE_DIR", evidenceDir)
 	fixture := newBenchGateFixture(t, "benchpkg")
+	const root = "github.com/ben-ranford/lopper/benchpkg"
+	// A depends on Z. B and Z start ready, so B runs first even though a
+	// depth-first walk from the benchmark package would visit Z and A first.
+	for _, leaf := range []string{"b", "z"} {
+		fixture.writeFile("benchpkg/"+leaf+"/init.go", "package "+leaf+"\nfunc init() { println(\""+leaf+"\") }\n")
+	}
+	fixture.writeFile("benchpkg/a/init.go", "package a\nimport _ \""+root+"/z\"\nfunc init() { println(\"a\") }\n")
 	const bench = `package benchpkg
 
-import "testing"
+import (
+	"testing"
+	_ "github.com/ben-ranford/lopper/benchpkg/a"
+	_ "github.com/ben-ranford/lopper/benchpkg/b"
+)
 
 var TestHarness = First
 var sink int
@@ -67,7 +79,7 @@ func TestExternal(t *testing.T) {}
 	if code != 2 || !strings.Contains(output, "does not match the resolved head harness fingerprint") {
 		t.Fatalf("ordered evidence must leave the legacy admission decision intact, exit=%d\n%s", code, output)
 	}
-	root := "github.com/ben-ranford/lopper/benchpkg"
+	native := benchFixtureRuntimeOrder(t, fixture, root)
 	base := readBenchInitEvidence(t, evidenceDir, "base")
 	head := readBenchInitEvidence(t, evidenceDir, "head")
 	if base.Revision == head.Revision {
@@ -75,7 +87,44 @@ func TestExternal(t *testing.T) {}
 	}
 	for _, report := range []benchInitEvidenceFixture{base, head} {
 		assertBenchInitVariantSchedule(t, report, root)
+		var scheduled []string
+		for _, pkg := range report.Packages {
+			if strings.HasPrefix(pkg.Variant, root+"/") {
+				scheduled = append(scheduled, pkg.Variant)
+			}
+		}
+		if !slices.Equal(scheduled, native) {
+			t.Fatalf("inventory scheduled %v, linked test binary ran %v", scheduled, native)
+		}
 	}
+}
+
+func benchFixtureRuntimeOrder(t *testing.T, fixture benchGateFixture, root string) []string {
+	t.Helper()
+	exe := filepath.Join(t.TempDir(), "fixture.test.exe")
+	build := exec.Command(fixture.goBin, "test", "-c", "-o", exe, fixture.pkgPath)
+	build.Dir = fixture.root
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build test binary: %v\n%s", err, output)
+	}
+	cmd := exec.Command(exe, "-test.run=^$")
+	cmd.Dir = fixture.root
+	cmd.Env = append(os.Environ(), "GODEBUG=inittrace=1")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("trace test initialization: %v\n%s", err, output)
+	}
+	var packages []string
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.HasPrefix(line, "init "+root+"/") {
+			pkg, _, _ := strings.Cut(strings.TrimPrefix(line, "init "), " @")
+			packages = append(packages, pkg)
+		}
+	}
+	if want := []string{root + "/b", root + "/z", root + "/a"}; !slices.Equal(packages, want) {
+		t.Fatalf("linked test binary initialized %v, want %v", packages, want)
+	}
+	return packages
 }
 
 type benchInitEvidenceFixture struct {
