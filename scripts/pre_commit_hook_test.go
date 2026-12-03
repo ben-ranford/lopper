@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -141,7 +142,7 @@ func TestHooksInstallRefreshesManagedSnapshot(t *testing.T) {
 	hookDir := strings.TrimSpace(testutil.GitOutput(t, repoDir, "config", "--get", "core.hooksPath"))
 	managedHook := filepath.Join(hookDir, "pre-commit")
 	const original = "#!/bin/sh\nexit 99\n"
-	writeFileMode(t, managedHook, original, 0o755)
+	writeFileMode(t, managedHook, original, 0o700)
 	runCommand(t, repoDir, "make", "hooks-install")
 	want, err := os.ReadFile(filepath.Join(repoDir, ".githooks", "pre-commit"))
 	if err != nil {
@@ -151,7 +152,17 @@ func TestHooksInstallRefreshesManagedSnapshot(t *testing.T) {
 	if selected == hookDir {
 		t.Fatal("refresh reused the previous hook path")
 	}
-	got, err := os.ReadFile(filepath.Join(selected, "pre-commit"))
+	refreshedHook := filepath.Join(selected, "pre-commit")
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(refreshedHook)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o500 {
+			t.Fatalf("private refreshed executable has permissions %o, want 500", mode)
+		}
+	}
+	got, err := os.ReadFile(refreshedHook)
 	if err != nil || string(got) != string(want) {
 		t.Fatalf("installed snapshot was not refreshed: %v", err)
 	}
