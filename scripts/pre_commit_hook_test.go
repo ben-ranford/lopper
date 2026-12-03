@@ -154,13 +154,7 @@ func TestHooksInstallRefreshesManagedSnapshot(t *testing.T) {
 	}
 	refreshedHook := filepath.Join(selected, "pre-commit")
 	if runtime.GOOS != "windows" {
-		info, err := os.Stat(refreshedHook)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); mode != 0o500 {
-			t.Fatalf("private refreshed executable has permissions %o, want 500", mode)
-		}
+		assertHookPermissions(t, refreshedHook, 0o500)
 	}
 	got, err := os.ReadFile(refreshedHook)
 	if err != nil || string(got) != string(want) {

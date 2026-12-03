@@ -63,7 +63,9 @@ directory under the shared `lopper-hooks` directory. Python 3 is required.
 The installer changes the local Git configuration under Git's config lock
 after it verifies the previous selection. A Git process that already selected
 the previous directory can still run its hook. An unchanged refresh keeps the
-current path. Uninstall removes the managed settings and retains the previous
+current path. On POSIX, a completed generation preserves traversal for users of
+the shared hook directory and retains the previous hook's read and execute
+permissions. Uninstall removes the managed settings and retains the previous
 generations for processes that still reference them.
 
 Cleanup audits every durable `core.hooksPath` value, including values hidden by higher-precedence overrides. It conservatively retains snapshots when system or global configuration contains relative hook paths or conditional includes, since other repositories may resolve those settings to the snapshot. Local and worktree conditional includes are evaluated in each owning worktree's context.
