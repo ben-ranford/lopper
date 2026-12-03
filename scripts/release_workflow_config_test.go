@@ -951,8 +951,8 @@ func TestReleaseWorkflowPublishesFromFreshValidatedInputs(t *testing.T) {
 	})
 	cosignInstall := workflowStepByName(t, workflow.Jobs, "publish", "Install Cosign")
 	assertWorkflowStringValues(t, []workflowStringValue{
-		{label: "release cosign installer", got: cosignInstall.Uses, want: "sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532"},
-		{label: "release cosign version", got: cosignInstall.With["cosign-release"], want: "v3.1.4"},
+		{label: "release cosign installer", got: cosignInstall.Uses, want: "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab"},
+		{label: "release cosign version", got: cosignInstall.With["cosign-release"], want: "v3.1.6"},
 	})
 	signChecksums := workflowStepByName(t, workflow.Jobs, "publish", "Sign release checksum manifest")
 	assertWorkflowStepRunContainsAll(t, signChecksums, "release checksum signature", []string{

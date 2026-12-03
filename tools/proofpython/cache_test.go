@@ -20,7 +20,7 @@ func TestCachedPythonMissHasNoProvisioningSideEffect(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatal("cache miss created files")
 	}
-	runtime := filepath.Join(root, "Python", "3.13.16", "x64")
+	runtime := filepath.Join(root, "Python", "3.15.2", "x64")
 	if err := os.MkdirAll(runtime, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +38,13 @@ func TestCachedPythonMissHasNoProvisioningSideEffect(t *testing.T) {
 	}
 	if _, err := cachedPython(root, filepath.Join(root, "other")); err == nil {
 		t.Fatal("ambient alternate tool cache admitted")
+	}
+	previousVersion := filepath.Join(root, "Python", "3.13.16")
+	if err := os.Rename(filepath.Dir(runtime), previousVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cachedPython(root, root); err == nil {
+		t.Fatal("completed cache for the previous Python version admitted")
 	}
 }
 
@@ -59,7 +66,7 @@ func TestCachedPythonRejectsMissingRootsWithoutWriting(t *testing.T) {
 
 func TestCachedPythonRequiresRegularInterpreterAfterCompletion(t *testing.T) {
 	root := providerTestRoot(t)
-	runtime := filepath.Join(root, "Python", "3.13.16", "x64")
+	runtime := filepath.Join(root, "Python", "3.15.2", "x64")
 	if err := os.MkdirAll(runtime, 0700); err != nil {
 		t.Fatal(err)
 	}

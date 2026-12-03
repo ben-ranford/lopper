@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 )
@@ -55,7 +56,7 @@ func decodeReady(data []byte, nonce, root, executable string) (probeReady, error
 	if ready.Kind != "READY" || ready.Nonce != nonce || !strings.EqualFold(ready.Executable, executable) || !strings.EqualFold(ready.Prefix, root) {
 		return probeReady{}, errors.New("probe READY identity mismatch")
 	}
-	if len(ready.Version) != 3 || ready.Version[0] != 3 || ready.Version[1] != 13 || ready.Version[2] != 16 {
+	if len(ready.Version) != 3 || fmt.Sprintf("%d.%d.%d", ready.Version[0], ready.Version[1], ready.Version[2]) != requiredPythonVersion {
 		return probeReady{}, errors.New("unexpected Python version")
 	}
 	if len(ready.Origins) != 5 {
