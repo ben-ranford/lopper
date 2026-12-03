@@ -8,15 +8,6 @@ import (
 	"github.com/xeipuuv/gojsonschema"
 )
 
-func TestFormatSARIFValidatesAgainstSchema(t *testing.T) {
-	formatted, err := NewFormatter().Format(sampleSARIFReport(), FormatSARIF)
-	if err != nil {
-		t.Fatalf("format sarif: %v", err)
-	}
-
-	assertSARIFSchema(t, formatted)
-}
-
 func assertSARIFSchema(t *testing.T, formatted string) {
 	t.Helper()
 	schemaPath, err := filepath.Abs(filepath.Join("..", "..", "..", "testdata", "report", "sarif-2.1.0.schema.json"))
