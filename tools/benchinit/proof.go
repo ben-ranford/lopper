@@ -34,11 +34,11 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 	if err != nil {
 		return moveProof{}, err
 	}
-	base, err := prepareSide(ctx, before, left, plan.Initializers, plan.Moves, plan.BaseAliases, true, storage)
+	base, err := prepareSide(ctx, before, left, plan, true, storage)
 	if err != nil {
 		return moveProof{}, fmt.Errorf("base changed packages: %w", err)
 	}
-	head, err := prepareSide(ctx, after, right, plan.Initializers, plan.Moves, plan.HeadAliases, false, storage)
+	head, err := prepareSide(ctx, after, right, plan, false, storage)
 	if err != nil {
 		return moveProof{}, fmt.Errorf("head changed packages: %w", err)
 	}
@@ -107,7 +107,7 @@ func retainedInitializationOrder(side, other *compilerSide, generated string) []
 	return order
 }
 
-func prepareSide(ctx context.Context, side *compilerSide, changed []string, pairs, moves []benchinit.Pair, aliases []alias, base bool, storage map[benchinit.Symbol]string) ([]*benchinit.Package, error) {
+func prepareSide(ctx context.Context, side *compilerSide, changed []string, plan movePlan, base bool, storage map[benchinit.Symbol]string) ([]*benchinit.Package, error) {
 	packages := make([]*benchinit.Package, 0, len(changed))
 	for _, variant := range changed {
 		loaded, err := side.loadPackage(ctx, variant)
@@ -116,14 +116,18 @@ func prepareSide(ctx context.Context, side *compilerSide, changed []string, pair
 		}
 		packages = append(packages, loaded)
 	}
-	covered, err := coveredSymbols(pairs, aliases, base)
+	aliases := plan.HeadAliases
+	if base {
+		aliases = plan.BaseAliases
+	}
+	covered, err := coveredSymbols(plan.Initializers, aliases, base)
 	if err != nil {
 		return nil, err
 	}
 	if err := benchinit.VerifyCoverageWithStorage(packages, covered, storage); err != nil {
 		return nil, err
 	}
-	for _, pair := range moves {
+	for _, pair := range plan.Moves {
 		id := sideSymbol(pair, base)
 		if side.checked[id.Package] != nil {
 			continue

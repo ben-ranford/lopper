@@ -171,7 +171,7 @@ func assertIncompleteMoveEvidence(t *testing.T, plan movePlan, proof moveProof, 
 	if _, _, err := changedPackages(&opaque, after, root, plan); err == nil || !strings.Contains(err.Error(), "opaque") {
 		t.Fatalf("removing an opaque package was accepted: %v", err)
 	}
-	if _, err := prepareSide(ctx, before, []string{"missing/variant"}, plan.Initializers, plan.Moves, nil, true, nil); err == nil {
+	if _, err := prepareSide(ctx, before, []string{"missing/variant"}, plan, true, nil); err == nil {
 		t.Fatal("accepted a changed package without selected compiler inputs")
 	}
 	withoutMain := *after
