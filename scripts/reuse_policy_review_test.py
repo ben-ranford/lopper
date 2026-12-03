@@ -169,6 +169,7 @@ class PolicyPathTests(unittest.TestCase):
             "scripts/check_duplication.py", "scripts/duplication_policy.py",
             "scripts/duplication_index.go", "internal/reusecheck/contracts.go",
             "internal/reusecheck/legacy_catalog.go", "tools/reusecheck/main.go",
+            "internal/prmetadata/local_checks.go", "tools/prcheck/main.go",
             ".gitattributes", "internal/.gitattributes", "a/b/.gitattributes",
         )
         for path in paths:
@@ -193,7 +194,7 @@ class PolicyPathTests(unittest.TestCase):
     def test_unrelated_paths_do_not_create_a_global_review_rule(self):
         for path in ("README.md", "internal/app/main.go", "docs/guide.md",
                      "go.module", "Makefile.example", "docs/CODEOWNERS.md",
-                     "internal/reusechecker/check.go", "notes/.gitattributes.md"):
+                     "internal/reusechecker/check.go", "tools/prchecker/main.go", "notes/.gitattributes.md"):
             with self.subTest(path=path):
                 self.assertFalse(policy.is_policy_path(path))
 

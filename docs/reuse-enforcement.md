@@ -122,6 +122,7 @@ Native `APPROVED` state alone does not establish this explicit agent signoff.
 
 Review is required only when the prospective merge changes policy paths:
 the baseline; duplication script, policy and indexer; helper CLI/rules/catalog;
+the PR metadata validator and its metadata package;
 combined runner, event driver and review validator; Makefile and Go build
 configuration; all `.github` files; local action definitions; checkout
 attributes at any depth; and root, `.github` or `docs` CODEOWNERS. A diff with

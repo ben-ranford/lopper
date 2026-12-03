@@ -1123,6 +1123,36 @@ func TestPRMetadataWorkflowPassesMaintainerExemptionLabel(t *testing.T) {
 	})
 }
 
+func TestPRMetadataWorkflowValidatesHeadUsingBasePolicy(t *testing.T) {
+	t.Parallel()
+
+	const path = ".github/workflows/pr-metadata.yml"
+	var workflow workflowConfig
+	readYAMLConfig(t, path, &workflow)
+	checkout := workflowStepByName(t, workflow.Jobs, "validate", "Checkout PR metadata policy from the base")
+	validation := workflowStepByName(t, workflow.Jobs, "validate", "Validate PR title and template")
+	assertWorkflowStringValues(t, []workflowStringValue{
+		{label: "checkout repository", got: checkout.With["repository"], want: "${{ github.repository }}"},
+		{label: "checkout base", got: checkout.With["ref"], want: "${{ github.event.pull_request.base.sha }}"},
+		{label: "checkout credentials", got: checkout.With["persist-credentials"], want: "false"},
+		{label: "declaration head", got: validation.Env["PR_HEAD_SHA"], want: "${{ github.event.pull_request.head.sha }}"},
+	})
+	assertWorkflowStepRunContainsAll(t, validation, "PR metadata validation", []string{
+		`^[0-9a-f]{40}$`,
+		`go run ./tools/prcheck`,
+	})
+	var settings struct {
+		Concurrency struct {
+			Group            string `yaml:"group"`
+			CancelInProgress bool   `yaml:"cancel-in-progress"`
+		} `yaml:"concurrency"`
+	}
+	readYAMLConfig(t, path, &settings)
+	if settings.Concurrency.Group != "pr-metadata-${{ github.event.pull_request.number }}" || !settings.Concurrency.CancelInProgress {
+		t.Fatalf("metadata concurrency must cancel superseded runs for the same PR, got %+v", settings.Concurrency)
+	}
+}
+
 func assertPullRequestTriggerTypes(t *testing.T, workflowPath string) {
 	t.Helper()
 
