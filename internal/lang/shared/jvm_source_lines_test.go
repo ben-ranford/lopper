@@ -90,12 +90,12 @@ func TestJVMSourceLinesKeepsKotlinParsing(t *testing.T) {
 	}
 	usage := source.CountUsage(imports, func(content []byte, records []ImportRecord) map[string]int {
 		if string(content) != input || !slices.Equal(records, want) {
-			t.Errorf("Kotlin usage input = %q, %#v", content, records)
+			t.Errorf("unexpected Kotlin usage input = %q, %#v", content, records)
 		}
 		return map[string]int{"Widget": 7}
 	})
 	if usage["Widget"] != 7 {
-		t.Errorf("Kotlin usage = %#v", usage)
+		t.Errorf("unexpected Kotlin usage = %#v", usage)
 	}
 }
 
