@@ -16,9 +16,9 @@ const BASE = 'b'.repeat(40);
 const OTHER = 'c'.repeat(40);
 const DETECTOR_PATH = 'scripts/inline_suppression_tracker.js';
 const detectorSource = fs.readFileSync(path.join(__dirname, 'inline_suppression_tracker.js'));
-const detectorOID = 'e01752210406117a6f6146fbebf36020eda5cb95';
+const detectorOID = '402525a8a7eef84f1e34d7df7c63694413d8eaed';
 test.before(() => {
-  assert.equal(createHash('sha256').update(detectorSource).digest('hex'), 'ca093a890389a13cc3e7de790a9216e0d70db84586025e657a3aa199c696d35c');
+  assert.equal(createHash('sha256').update(detectorSource).digest('hex'), '06c4138e56461dcfe43ccd560a7c60a1bd47bb259b8c7fd5ff28dfd09b3aa98f');
 });
 const hostileSource = "require('node:fs').writeFileSync(process.env.LOPPER_G038_TEST_PARENT_MARKER, 'executed'); module.exports.testables = {recomputeSuppressionRecords: async () => ({records: new Map()})};";
 const hostileOID = '07f3e86e1e5f9becb0c37dc4946ffb037a0dde25';
@@ -620,7 +620,7 @@ test('marker environment restores exact prior value after an exception', async (
 test('suppression exact decoded limit succeeds and overflow never reaches Git', async t => {
   const maximum = Buffer.concat([detectorSource, Buffer.alloc(1048576 - detectorSource.length, 0x20)]);
   const fixture = harness();
-  replaceDetector(fixture, maximum, 'f3f4ee3b37f9ea17f986be5fdc784cdd5e0ddc72');
+  replaceDetector(fixture, maximum, '1f3a939b6c275e67335aac90418d61dddb3bdf92');
   await verifySuppressionProvenance(fixture.args);
   const childProcess = require('node:child_process');
   const spawn = t.mock.method(childProcess, 'spawnSync', () => assert.fail('oversized detector reached Git'));

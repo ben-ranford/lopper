@@ -6,6 +6,47 @@ const test = require('node:test');
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
 const { testables } = trackInlineSuppressions;
 
+test('inherits lexical context in JSX child and attribute expressions', () => {
+  const fixtures = [
+    ['bound-child.jsx', [
+      'function Child(await) {',
+      '  return <><span>{await / 2 /* half the value */}</span></>;',
+      '}',
+    ], ['/* half the value */']],
+    ['bound-attribute.tsx', [
+      'function Gauge(await) {',
+      '  return <section><meter value={await / 4 /* quarter scale */} /></section>;',
+      '}',
+    ], ['/* quarter scale */']],
+    ['arrow-attribute.tsx', [
+      'function panel(await) {',
+      '  return () => <aside size={<meter value={await / 3 /* one third */} />} />;',
+      '}',
+    ], ['/* one third */']],
+    ['async-child.tsx', [
+      'function panel(await) {',
+      '  return async () => <><span>{await /[/*]/.test("*") /* checked punctuation */}</span></>;',
+      '}',
+    ], ['/* checked punctuation */']],
+    ['generator-attribute.jsx', [
+      'function* Panel() {',
+      '  return <span value={yield /[/*]/.test("*") /* yielded result */} />;',
+      '}',
+    ], ['/* yielded result */']],
+    ['plain.js', [
+      'function divide(yield) { return yield / 2 /* ordinary division */; }',
+    ], ['/* ordinary division */']],
+  ];
+  for (const [file, lines, expected] of fixtures) {
+    const source = lines.join('\n');
+    const comments = [];
+    testables.scanLexicalSourceComments(source, file, ({ index, end }) => {
+      comments.push(source.slice(index, end));
+    });
+    assert.deepEqual(comments, expected, file);
+  }
+});
+
 function trackedLine(marker = 'nolint:staticcheck') {
   return `\t_ = 1 //${marker} // rationale=temporary scanner false positive; owner=@security; remove-when=analyzer handles generated guard`;
 }
