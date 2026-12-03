@@ -53,6 +53,9 @@ func planPreparedDashboardExecution(request DashboardRequest, repos []dashboardP
 		repoInput := repo.input
 		options := dashboardExecutionOptions(repoInput)
 		if repo.remoteCacheRoot != "" {
+			if options.cache == nil && request.Features.Enabled(DashboardAnalysisPolicyPreviewFeature) {
+				options.cache = &analysis.CacheOptions{Enabled: true}
+			}
 			cache, err := resolveDashboardRemoteAnalysisCache(repoInput, repo.remoteCacheRoot, options.cache)
 			if err != nil {
 				initialResults[repo.index].Err = err

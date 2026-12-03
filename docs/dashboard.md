@@ -154,11 +154,12 @@ overrides can explicitly set false, such as `--cache=false` and
 clear the corresponding configured path. Relative runtime trace paths start at
 the selected repository. Relative cache paths for local repositories start
 there too. Repository-local caches can receive writes. Choose an external
-host directory to reuse reports across runs from a trusted cache. For remote repositories, a relative cache path starts in the
-dashboard host’s analysis cache for that repository and revision. This lets
-the cache survive checkout refreshes. An absolute cache path can select an
-external host directory. Managed checkout directories cannot hold an explicit
-analysis cache.
+host directory to reuse reports across runs from a trusted cache. With the
+analysis policy enabled, remote repositories use the dashboard host's analysis
+cache for that repository and revision by default. Relative cache paths start
+there, so the cache survives checkout refreshes. An absolute cache path can
+select an external host directory. Managed checkout directories cannot hold
+an explicit analysis cache.
 
 With `changed-packages`, a remote checkout includes the selected commit and
 its first parent. A root commit has no parent for comparison. The dashboard

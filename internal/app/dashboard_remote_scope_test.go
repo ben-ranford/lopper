@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +15,53 @@ import (
 	"github.com/ben-ranford/lopper/internal/testutil"
 	"github.com/ben-ranford/lopper/internal/workspace"
 )
+
+func TestDashboardRemoteDefaultAnalysisCacheSurvivesCheckoutRefresh(t *testing.T) {
+	cacheRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(dashboardRepoCacheEnv, cacheRoot)
+	repo := initDashboardRemoteGitRepo(t)
+	testutil.MustWriteFile(t, filepath.Join(repo, "package.json"), `{"name":"dashboard-fixture","private":true}`)
+	testutil.MustWriteFile(t, filepath.Join(repo, "index.js"), "export const result = 42;\n")
+	testutil.RunGit(t, repo, "add", ".")
+	testutil.RunGit(t, repo, "-c", "user.name=Lopper Test", "-c", "user.email=lopper@example.invalid", "commit", "-m", "add JavaScript fixture")
+	repos := []dashboard.RepoInput{{Name: "remote", RepoURL: fileURL(repo), Language: "js"}}
+	application := &App{Analyzer: analysis.NewService()}
+	ctx := t.Context()
+	request := DashboardRequest{Features: mustResolveAppTestFeatures(t, DashboardAnalysisPolicyPreviewFeature)}
+	for _, test := range []struct {
+		name   string
+		hits   int
+		writes int
+	}{
+		{"first analysis", 0, 1},
+		{"after checkout refresh", 1, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plan := application.prepareDashboardExecutionPlan(ctx, request, repos)
+			result := application.executeDashboardAnalysisPlan(ctx, plan)[0]
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			cache := result.Report.Cache
+			if cache == nil || !cache.Enabled || cache.Hits != test.hits || cache.Writes != test.writes {
+				t.Fatalf("unexpected remote cache metadata: %#v; want %d hits and %d writes", cache, test.hits, test.writes)
+			}
+			if !dashboardAnalysisCachePathWithin(filepath.Join(cacheRoot, "analysis"), cache.Path) {
+				t.Fatalf("cache %q is outside the host analysis directory", cache.Path)
+			}
+			if _, err := os.Lstat(filepath.Join(result.Input.Path, ".lopper-cache")); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("expected the checkout to have no local analysis cache, got %v", err)
+			}
+		})
+	}
+	legacyPlan := application.prepareDashboardExecutionPlan(ctx, DashboardRequest{}, repos)
+	if len(legacyPlan.jobs) != 1 || legacyPlan.jobs[0].analyseInput.Cache != nil {
+		t.Fatalf("remote cache default changed with the preview disabled: %#v", legacyPlan)
+	}
+}
 
 func TestDashboardRemoteChangedPackagesUsesPinnedRevisionParent(t *testing.T) {
 	t.Setenv(dashboardRepoCacheEnv, t.TempDir())
