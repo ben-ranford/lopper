@@ -1904,7 +1904,7 @@ function ordinaryJavaScriptContextualName(identifier, frame) {
     const words = declaration === 'var' ? body.varWords : body.words;
     words.add(identifier);
   }
-  return (inScriptBody && frame.scriptGoal) || body.words.has(identifier) || body.varWords.has(identifier);
+  return (body === frame && frame.scriptGoal) || body.words.has(identifier) || body.varWords.has(identifier);
 }
 
 function advanceJavaScriptIdentifier(identifier, frame) {
@@ -2014,6 +2014,16 @@ function advanceJavaScriptToken(content, index, extension, frame, frames) {
   return advanceJavaScriptOperator(content, index, frame, frames);
 }
 
+function javaScriptTemplateExpression(parent) {
+  const enclosing = parent.braces.at(-1) ?? parent;
+  const frame = javaScriptCodeFrame(1, enclosing === parent && parent.scriptGoal);
+  // Interpolations have independent token state and share the surrounding lexical context.
+  for (const word of enclosing.words) frame.words.add(word);
+  for (const word of enclosing.varWords) frame.words.add(word);
+  frame.contextualKeywords = enclosing.expressionArrows?.at(-1)?.contextualKeywords ?? enclosing.contextualKeywords;
+  return frame;
+}
+
 function advanceJavaScriptTemplate(content, index, frames) {
   if (content[index] === '\\') return Math.min(index + 2, content.length);
   if (content[index] === '`') {
@@ -2021,7 +2031,7 @@ function advanceJavaScriptTemplate(content, index, frames) {
     frames.at(-1).tokenEnd = index + 1;
   }
   if (content.startsWith('${', index)) {
-    frames.push(javaScriptCodeFrame(1));
+    frames.push(javaScriptTemplateExpression(frames.at(-2)));
     return index + 2;
   }
   return index + 1;

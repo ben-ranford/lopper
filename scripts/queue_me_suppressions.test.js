@@ -287,6 +287,21 @@ test('trusted tracker and tree verifier distinguish language comments from liter
       '  }',
       '}',
     ], found: [2, 4, 5, 10, 12, 16, 19] },
+    { file: 'template-contextual-bindings.cjs', lines: [
+      'const await = 4; const outer = `value ${await / 2 ' + js,
+      '}`;',
+      'function cost(yield) {',
+      '  return `outer ${`nested ${yield / 2 ' + js,
+      '  }`}`;',
+      '}',
+    ], found: [1, 4], hold: true },
+    { file: 'template-contextual-keywords.cjs', lines: [
+      'const await = 4; const yield = 8;',
+      'const worker = async () => `value ${await /[// ' + 'NO' + 'SONAR]/.test("N")}`; ' + js,
+      'function* generator() {',
+      '  return `value ${yield /[// ' + 'NO' + 'SONAR]/.test("N")}`; ' + js,
+      '}',
+    ], found: [2, 4] },
     { file: 'methods.cjs', lines: [
       `const object = { scale(await) { const ratio = await / 2; ${js}`, '} };',
       `class Cost { calc(await) { const ratio = await / 2; ${js}`, '} }',
