@@ -104,3 +104,59 @@ run_preflight_git true
 	}
 	assertHookPreflightStateRemoved(t, state)
 }
+
+func TestHookPreflightWaitPreservesCompletedChildStatus(t *testing.T) {
+	for _, status := range []string{"129", "255"} {
+		t.Run(status, func(t *testing.T) {
+			command := exec.CommandContext(t.Context(), "sh", "-c", `. ./hook-config-preflight.sh
+preflight_state_dir=$1
+test_waits=0
+wait() {
+	test_waits=$((test_waits + 1))
+	# Some shells retain the result for a second wait. Bound a mistaken retry.
+	[ "$test_waits" -eq 1 ] || return 127
+	command wait "$@"
+}
+kill() {
+	# Record a numeric probe without checking or signalling another process.
+	: >"$preflight_state_dir/numeric-probe"
+	return 0
+}
+(exit "$2") & preflight_wait_pid=$!
+test_status=0
+wait_preflight_child || test_status=$?
+printf 'status=%s waits=%s\n' "$test_status" "$test_waits"
+[ "$test_status" = "$2" ] && [ "$test_waits" -eq 1 ] && [ ! -e "$preflight_state_dir/numeric-probe" ]
+`, "sh", t.TempDir(), status)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("completed child wait did not preserve status %s: %v\n%s", status, err, output)
+			}
+		})
+	}
+}
+
+func TestHookPreflightWaitRetriesInterruptedLiveChild(t *testing.T) {
+	command := exec.CommandContext(t.Context(), "sh", "-c", `. ./hook-config-preflight.sh
+preflight_state_dir=$1
+trap ': >"$preflight_state_dir/release"' EXIT
+test_waits=0
+wait() {
+	test_waits=$((test_waits + 1))
+	# An interrupted first wait leaves the real child in the shell job table.
+	[ "$test_waits" -ne 1 ] || return 143
+	: >"$preflight_state_dir/release"
+	command wait "$@"
+}
+(
+	while [ ! -f "$preflight_state_dir/release" ]; do sleep 0.01; done
+	exit 42
+) </dev/null >/dev/null 2>&1 & preflight_wait_pid=$!
+test_status=0
+wait_preflight_child || test_status=$?
+printf 'status=%s waits=%s\n' "$test_status" "$test_waits"
+[ "$test_status" -eq 42 ] && [ "$test_waits" -eq 2 ]
+`, "sh", t.TempDir())
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("interrupted wait did not retry the live child: %v\n%s", err, output)
+	}
+}

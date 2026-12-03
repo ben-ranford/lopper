@@ -29,12 +29,12 @@ wait_preflight_child() {
 		[ "$preflight_wait_status" -gt 128 ] || break
 		# A trapped signal can interrupt wait without reaping a live child.
 		# Keep ownership until it exits so cleanup cannot strand its temp state.
-		kill -0 "$preflight_wait_pid" 2>/dev/null || break
+		preflight_child_is_active "$preflight_wait_pid" || break
 	done
 	return "$preflight_wait_status"
 }
 
-preflight_runner_is_active() {
+preflight_child_is_active() {
 	# Use the current shell's job table. A PID probe cannot establish ownership,
 	# and jobs -p can include a reaped child on some shells.
 	LC_ALL=C jobs -l >"$preflight_state_dir/supervisor-jobs" || return 1
@@ -44,7 +44,7 @@ preflight_runner_is_active() {
 			+|-) : ;;
 			*) preflight_job_state=$preflight_job_pid; preflight_job_pid=$preflight_marker ;;
 		esac
-		[ "$preflight_job_pid" = "$preflight_runner_pid" ] || continue
+		[ "$preflight_job_pid" = "$1" ] || continue
 		case "$preflight_job_state" in Running|Stopped) return 0 ;; esac
 	done <"$preflight_state_dir/supervisor-jobs"
 	return 1
@@ -329,7 +329,7 @@ exit "$status"
 	wait_preflight_child defer || status=$?
 	# A signal status can also be the outcome of a completed wait. Enter
 	# cancellation with the runner PID only if the shell still owns a live job.
-	if [ "$status" -le 128 ] || [ -z "$preflight_pending_signal" ] || ! preflight_runner_is_active; then
+	if [ "$status" -le 128 ] || [ -z "$preflight_pending_signal" ] || ! preflight_child_is_active "$preflight_runner_pid"; then
 		preflight_runner_pid=
 	fi
 	preflight_defer_signals=0
