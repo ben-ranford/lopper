@@ -234,6 +234,16 @@ its original event, analyze that exact group pair, and require aggregate policy
 authorization. Candidate group YAML and constituent PR signoffs are not trusted
 substitutes. Live group proof remains an explicit future adoption prerequisite.
 
+## Scheduled status writer preparation
+
+Phase 1 of #2080 defines a dormant scheduled job and a separate read-only proof producer. The event-driven controller remains active. The new job has read-only status permissions, a blank activation ID, and no schedule trigger. It retains a manifest and a pull request cursor before applying the exact uploaded manifest, then retains the result receipt. Phase 1 leaves #2080 open.
+
+Before any write-authority handoff, run a reviewed read-only rehearsal on protected `main`. Record the actual scheduled run and attempt, the immutable workflow revision, the manifest and cursor artifact IDs, and the terminal step record showing that apply never ran. Verify that the retained artifacts can be read from a later protected attempt. A local fixture, missing artifact, or unconfirmed writer outcome cannot establish activation.
+
+The cutover must pin that reviewed run ID in the protected workflow and move status write authority to the serialized job. Check that no already-issued legacy attempt can still write. Workflow edits leave those older attempts with their original permissions. Keep the current required contexts and verify that admission rechecks the exact pull request evidence and holds when the journal has an unresolved write.
+
+Verify the actual scheduled behavior, including a displaced job and a later successful cursor advance. If GitHub reports a terminal attempt without enough step evidence to prove that apply did not run, the next writer must hold. The native commit status API has no atomic previous-status precondition. The protected journal can quarantine an unresolved write, while GitHub branch protection still sees the latest status on the commit.
+
 ## Trusted suppression caller
 
 The controller also invokes the separate #1606 adapter from #1770 in a read-only

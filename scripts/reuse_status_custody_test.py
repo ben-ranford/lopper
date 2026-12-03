@@ -1,0 +1,195 @@
+"""Simulate protected startup, interrupted status writes, and retained recovery."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import reuse_event as controller
+import reuse_status_drain as drain
+from reuse_event_test import pull_document
+from reuse_status_cursor_test import CursorAPI, SOURCE, schedule
+from reuse_status_artifact_fixture import encoded
+from reuse_status_inventory_test import REPO, REPO_ID, ROOT, stamp
+
+
+ACTIVATION = 10
+END = stamp(19)
+FIRST = "b" * 40
+SECOND = "c" * 40
+
+
+class WriterAPI(CursorAPI):
+    def __init__(self):
+        super().__init__([])
+        self.pulls = []
+        self.appended = []
+        self.history = {}
+        self.status_id = 900
+        self.skipped = set()
+        self.live_step = None
+        self.writer_source = SOURCE
+
+    def scheduler(self, run_id, second, *, attempt=1, status="in_progress", conclusion=None):
+        row = {**schedule(run_id, run_id + 200, second, attempt, status=status, conclusion=conclusion),
+               "head_branch": "main"}
+        self.rows[:] = [item for item in self.rows if item["id"] != run_id]
+        self.rows.append(row)
+        self.add_attempt(row)
+
+    def set_shared_head(self, head, numbers):
+        for number in numbers:
+            pull = pull_document()
+            pull.update(number=number, draft=False)
+            pull["head"].update(sha=head, ref=f"fixture-{number}")
+            pull["base"].update(sha=SOURCE, repo={"id": REPO_ID, "full_name": REPO})
+            self.pulls.append(pull)
+        self.add_status(head, "success", "Old certification")
+
+    def add_status(self, head, state, description, target_url=None):
+        self.status_id += 1
+        row = {"id": self.status_id, "context": controller.CONTEXT, "state": state,
+               "description": description, "target_url": target_url}
+        self.history.setdefault(head, []).insert(0, row)
+        return row
+
+    def request(self, path, data=None):
+        if data is not None and path.startswith(ROOT + "/statuses/"):
+            head = path.rsplit("/", 1)[1]
+            self.appended.append((head, deepcopy(data)))
+            return self.add_status(head, data["state"], data["description"], data["target_url"])
+        if path == ROOT:
+            return {"id": REPO_ID, "full_name": REPO, "default_branch": "main", "owner": {"login": "ben-ranford"}}
+        if path == ROOT + "/git/ref/heads/main":
+            return {"object": {"sha": SOURCE}}
+        if path == ROOT + "/pulls?per_page=100&page=1":
+            return deepcopy(self.pulls)
+        if path.endswith("/jobs?per_page=100&page=1"):
+            coordinates = path.removeprefix(ROOT + "/actions/runs/").split("/")
+            run_id, attempt = int(coordinates[0]), int(coordinates[2])
+            if self.attempts[run_id, attempt]["status"] == "in_progress":
+                steps = [{"name": self.live_step, "status": "in_progress"}]
+                if self.live_step == drain.APPLY_STEP:
+                    names = (drain.STAGE_STEP, drain.ownership.MANIFEST_STEP)
+                    steps = [{"name": name, "status": "completed", "conclusion": "success"} for name in names] + steps
+                return {"total_count": 1, "jobs": [{
+                    "name": drain.WRITER_JOB, "status": "in_progress", "head_sha": self.writer_source,
+                    "run_id": run_id, "run_attempt": attempt,
+                    "steps": steps,
+                }]}
+            skipped = (run_id, attempt) in self.skipped
+            return {"total_count": 1, "jobs": [{"name": drain.WRITER_JOB, "status": "completed", "steps": [
+                {"name": drain.APPLY_STEP, "status": "completed", "conclusion": "skipped" if skipped else "success",
+                 "started_at": None if skipped else stamp(9)},
+            ]}]}
+        return super().request(path, data)
+
+    def pages(self, path):
+        if path.endswith("/statuses"):
+            return deepcopy(self.history[path.split("/")[-2]])
+        raise AssertionError(f"Unexpected additional writer read {path}")
+
+    def graphql(self, query, _variables):
+        if query != controller.STATUS_QUERY:
+            raise AssertionError("Writer requested unexpected GraphQL")
+        nodes = []
+        for pull in self.pulls:
+            head = pull["head"]["sha"]
+            row = self.history[head][0]
+            leaf = {"oid": head, "status": {"context": {**row, "state": row["state"].upper()}}}
+            nodes.append({"number": pull["number"], "commits": {"nodes": [{"commit": leaf}]}})
+        return {"data": {"repository": {"pullRequests": {
+            "nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None},
+        }}}}
+
+    def publish(self, document, artifact_id):
+        item = (document["run_id"], document["attempt"])
+        kind = document["kind"]
+        run = self.attempts[item]
+        archive = encoded(document, drain.filename(kind))
+        self.archives[artifact_id] = archive
+        self.artifacts[artifact_id] = {
+            "id": artifact_id, "name": drain.artifact_name(kind, *item), "expired": False,
+            "size_in_bytes": len(archive), "digest": "sha256:" + hashlib.sha256(archive).hexdigest(),
+            "created_at": run["updated_at"], "workflow_run": {
+                "id": item[0], "head_sha": SOURCE, "repository_id": REPO_ID, "head_repository_id": REPO_ID,
+            },
+        }
+
+
+def eligible_source(source):
+    return source == SOURCE
+
+
+def read(root, name):
+    return json.loads((root / name).read_text())
+
+
+class RetainedWriterTest(unittest.TestCase):
+    def setUp(self):
+        self.api = WriterAPI()
+        self.api.scheduler(ACTIVATION, 1)
+        self.api.set_shared_head(FIRST, [12, 13])
+
+    def invoke(self, root, run_id, *arguments, attempt=1, origin=ACTIVATION, through=END):
+        self.api.live_step = drain.STAGE_STEP if arguments[0] == "plan-desired" else drain.APPLY_STEP
+        env = {"RUNNER_TEMP": str(root), "GITHUB_EVENT_NAME": "schedule",
+               "GITHUB_RUN_ID": str(run_id), "GITHUB_RUN_ATTEMPT": str(attempt),
+               "REUSE_WRITER_ACTIVATION_RUN_ID": str(origin)}
+        retained = drain.custody.retained
+
+        def closed_interval(*args, **kwargs):
+            return retained(*args, through=through, **kwargs)
+
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(drain, "protected_environment",
+                           return_value=(self.api, REPO, REPO_ID, SOURCE, eligible_source)),
+              patch.object(drain.ownership, "require_ownership"),
+              patch.object(drain.custody, "retained", side_effect=closed_interval),
+              redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO())):
+            exit_code = drain.main(arguments)
+            return exit_code, errors.getvalue()
+
+    def prepare(self, root, run_id, artifact_id, *, through=END):
+        self.assertEqual(self.invoke(root, run_id, "plan-desired", through=through), (0, ""))
+        manifest = read(root, drain.filename(drain.MANIFEST))
+        self.api.publish(manifest, artifact_id)
+        return manifest, read(root, drain.desired_status.CURSOR_FILE)
+
+    def test_first_authenticated_attempt_stages_and_applies_a_pending_revocation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            manifest, progress = self.prepare(root, ACTIVATION, 800)
+            self.assertEqual((manifest["selection_cursor"], progress["next_pr"]), (0, 13))
+            self.assertEqual(self.invoke(root, ACTIVATION, "apply-desired", "--manifest-artifact-id", "800"), (0, ""))
+            receipt = read(root, drain.filename(drain.RECEIPT))
+            self.assertEqual(list(receipt["outcomes"].values()), ["applied"])
+        self.assertEqual([head for head, _ in self.api.appended], [FIRST])
+        self.assertEqual(self.api.appended[0][1]["state"], "pending")
+
+    def test_proven_unstarted_attempt_keeps_the_previous_committed_cursor(self):
+        with tempfile.TemporaryDirectory() as first:
+            root = Path(first)
+            _, progress = self.prepare(root, ACTIVATION, 800)
+            self.assertEqual(self.invoke(root, ACTIVATION, "apply-desired", "--manifest-artifact-id", "800"), (0, ""))
+            self.api.publish(read(root, drain.filename(drain.RECEIPT)), 801)
+            self.api.attach(ACTIVATION, 1, 802, progress["next_pr"])
+        self.api.scheduler(ACTIVATION, 1, status="completed", conclusion="success")
+        self.api.scheduler(20, 3, status="completed", conclusion="cancelled")
+        self.api.skipped.add((20, 1))
+        self.api.scheduler(30, 5)
+        with tempfile.TemporaryDirectory() as third:
+            manifest, _ = self.prepare(Path(third), 30, 803)
+            self.assertEqual(manifest["selection_cursor"], 13)
+            self.assertEqual(manifest["plans"], [])
+        self.assertEqual([head for head, _ in self.api.appended], [FIRST])
+
+
+if __name__ == "__main__":
+    unittest.main()

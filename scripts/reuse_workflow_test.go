@@ -20,6 +20,18 @@ type reuseWorkflowConfig struct {
 	Jobs        map[string]workflowJobConfig   `yaml:"jobs"`
 }
 
+func TestReuseStatusProducerAndDrain(t *testing.T) {
+	t.Parallel()
+	command := exec.Command("python3", "-E", "-S", "-B", "-m", "unittest",
+		"reuse_status_inventory_test", "reuse_status_cursor_test", "reuse_status_reconcile_test",
+		"reuse_status_custody_test", "reuse_status_proof_test")
+	command.Dir = repoPath(t, "scripts")
+	command.Env = gitexec.SanitizedEnv()
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("reuse status producer and drain tests: %v\n%s", err, output)
+	}
+}
+
 func TestReuseWorkflowReceivesEvidenceInvalidationEvents(t *testing.T) {
 	t.Parallel()
 	var workflow reuseWorkflowConfig

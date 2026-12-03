@@ -20,7 +20,7 @@ POLICY_FILES = frozenset((
 POLICY_DIRECTORIES = (".github/", "internal/reusecheck/", "tools/reusecheck/")
 POLICY_SCRIPT_PREFIXES = (
     "scripts/check_reuse", "scripts/reuse_policy_review", "scripts/reuse_event", "scripts/check_duplication",
-    "scripts/duplication_", "scripts/reuse_suppression", "scripts/suppression_provenance",
+    "scripts/duplication_", "scripts/reuse_status_", "scripts/reuse_suppression", "scripts/suppression_provenance",
     "scripts/inline_suppression_tracker", "scripts/check-inline-suppressions.sh",
     "scripts/queue_me_",
 )
