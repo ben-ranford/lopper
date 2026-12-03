@@ -79,12 +79,12 @@ func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *import
 	}
 	ix.declareNodeBindings(node, scope, declarationParent)
 	outsideName := methodName(node)
-	walkMethodParameterDecorators(node, func(decorator *sitter.Node) {
+	walkOuterMethodDecorators(node, func(decorator *sitter.Node) {
 		ix.collectDeclarations(decorator, declarationParent)
 	})
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
-		if isMethodParameterDecorator(child) {
+		if isOuterMethodDecorator(child) {
 			continue
 		}
 		childScope := scope
@@ -261,15 +261,21 @@ func methodName(node *sitter.Node) *sitter.Node {
 	return nil
 }
 
-func walkMethodParameterDecorators(node *sitter.Node, visit func(*sitter.Node)) {
+func walkOuterMethodDecorators(node *sitter.Node, visit func(*sitter.Node)) {
 	if node.Type() != "method_definition" {
 		return
+	}
+	// JavaScript attaches method decorators to the method itself.
+	for i := 0; i < int(node.NamedChildCount()); i++ {
+		if child := node.NamedChild(i); child.Type() == "decorator" {
+			visit(child)
+		}
 	}
 	parameters := node.ChildByFieldName("parameters")
 	if parameters == nil {
 		return
 	}
-	// Parameter decorators resolve in the method's enclosing scope.
+	// TypeScript parameter decorators resolve in the method's enclosing scope.
 	for i := 0; i < int(parameters.NamedChildCount()); i++ {
 		parameter := parameters.NamedChild(i)
 		for j := 0; j < int(parameter.NamedChildCount()); j++ {
@@ -280,20 +286,25 @@ func walkMethodParameterDecorators(node *sitter.Node, visit func(*sitter.Node)) 
 	}
 }
 
-func isMethodParameterDecorator(node *sitter.Node) bool {
+func isOuterMethodDecorator(node *sitter.Node) bool {
 	if node.Type() != "decorator" {
 		return false
 	}
-	parameter := node.Parent()
-	if parameter == nil || (parameter.Type() != "required_parameter" && parameter.Type() != "optional_parameter") {
+	parent := node.Parent()
+	if parent == nil {
 		return false
 	}
-	parameters := parameter.Parent()
-	if parameters == nil || parameters.Type() != "formal_parameters" {
-		return false
+	switch parent.Type() {
+	case "method_definition":
+		return true
+	case "required_parameter", "optional_parameter":
+		parameters := parent.Parent()
+		if parameters != nil && parameters.Type() == "formal_parameters" {
+			method := parameters.Parent()
+			return method != nil && method.Type() == "method_definition"
+		}
 	}
-	method := parameters.Parent()
-	return method != nil && method.Type() == "method_definition"
+	return false
 }
 
 func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer *importScope) {
@@ -490,7 +501,7 @@ func readPrecedesInitializer(node *sitter.Node, binding *ImportBinding) bool {
 		if deferredInstanceFieldValue(parent, child) {
 			return false
 		}
-		decorator = decorator || isMethodParameterDecorator(child)
+		decorator = decorator || isOuterMethodDecorator(child)
 		if isFunctionScope(parent.Type()) {
 			name := methodName(parent)
 			computedName := name != nil && name.ID() == child.ID()
@@ -567,7 +578,7 @@ func walkImportScopes(node *sitter.Node, scopes map[uintptr]scopeBindings, activ
 	if outsideName != nil {
 		walkImportScopes(outsideName, scopes, active, visit)
 	}
-	walkMethodParameterDecorators(node, func(decorator *sitter.Node) {
+	walkOuterMethodDecorators(node, func(decorator *sitter.Node) {
 		walkImportScopes(decorator, scopes, active, visit)
 	})
 	skipName := outsideName
@@ -583,7 +594,7 @@ func walkImportScopes(node *sitter.Node, scopes map[uintptr]scopeBindings, activ
 	visit(node)
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
-		if (skipName == nil || child.ID() != skipName.ID()) && !isMethodParameterDecorator(child) {
+		if (skipName == nil || child.ID() != skipName.ID()) && !isOuterMethodDecorator(child) {
 			walkImportScopes(child, scopes, active, visit)
 		}
 	}

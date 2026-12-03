@@ -122,6 +122,25 @@ const generator = function* value() { yield value.unrelated; };
 			counts: map[string]int{"value": 1},
 		},
 		{
+			name: "JavaScript method decorators use the outer scope",
+			file: "source.js",
+			source: `import * as api from "library";
+class Example {
+  @api.decorate
+  [api.method](api) { api.unrelated(); }
+  @api.setter
+  set value(api) { api.unrelated(); }
+}
+function local(api) {
+  class Example {
+    @api.unrelated
+    method(api) {}
+  }
+}
+`,
+			counts: map[string]int{"decorate": 1, "method": 1, "setter": 1},
+		},
+		{
 			name: "TypeScript parameter decorators use the outer scope",
 			file: "source.ts",
 			source: `import * as api from "library"; import { tag } from "library";
@@ -351,6 +370,13 @@ new Runner();`, true},
 		{"immediately constructed instance", "source.js", `function api() {}
 new class { value = api.call(null); }();
 var api = require("library");`, false},
+		{"method decorator is immediate", "source.js", `function api() { return () => {}; }
+class Runner {
+  @api.call(null)
+  run() { api.fetch(); }
+}
+var api = require("library");
+new Runner().run();`, true},
 		{"field decorator is immediate", "source.ts", `function api() { return () => {}; }
 class Runner { @api.call(null) value: unknown = api.fetch(); }
 var api = require("library");
