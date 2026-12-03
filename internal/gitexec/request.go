@@ -9,11 +9,12 @@ import (
 )
 
 const (
-	filterProbeCommand  = "git hash-object --stdin --__LOPPER_LOCKFILE_FILTER_PROBE__"
-	verifyFlag          = "--verify"
-	nameOnlyFlag        = "--name-only"
-	othersFlag          = "--others"
-	excludeStandardFlag = "--exclude-standard"
+	filterProbeCommand        = "git hash-object --stdin --__LOPPER_LOCKFILE_FILTER_PROBE__"
+	verifyFlag                = "--verify"
+	nameOnlyFlag              = "--name-only"
+	othersFlag                = "--others"
+	excludeStandardFlag       = "--exclude-standard"
+	workspaceChangeDiffFilter = "--diff-filter=ACMRD"
 )
 
 type gitRequest struct {
@@ -228,11 +229,11 @@ func validDiff(args []string) bool {
 	if !ok {
 		return false
 	}
-	if slices.Equal(tail, []string{nameOnlyFlag, "--diff-filter=ACMRD", "HEAD~1..HEAD"}) ||
-		slices.Equal(tail, []string{nameOnlyFlag, "--diff-filter=ACMRD", "--no-relative", "HEAD~1..HEAD"}) {
+	if slices.Equal(tail, []string{nameOnlyFlag, workspaceChangeDiffFilter, "HEAD~1..HEAD"}) ||
+		slices.Equal(tail, []string{nameOnlyFlag, workspaceChangeDiffFilter, "--no-relative", "HEAD~1..HEAD"}) {
 		return true
 	}
-	if operands, matched := takePrefix(tail, []string{"--name-status", "-z", "--find-renames", "--find-copies", "--diff-filter=ACMRD"}); matched {
+	if operands, matched := takePrefix(tail, []string{"--name-status", "-z", "--find-renames", "--find-copies", workspaceChangeDiffFilter}); matched {
 		return len(operands) == 1 && revisionRange(operands[0])
 	}
 	if len(tail) != 0 && (tail[0] == "HEAD" || tail[0] == "--cached") {

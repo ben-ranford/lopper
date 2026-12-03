@@ -181,7 +181,6 @@ func TestDashboardCLIRejectsEffectiveBreachTrigger(t *testing.T) {
 
 func TestDashboardCLIRoutesNotificationWarningsByFormat(t *testing.T) {
 	const target = "https://fixture.invalid/private-token"
-	const warning = "notification delivery failed for slack"
 	t.Setenv(notify.EnvOn, "")
 	t.Setenv(notify.EnvSlackWebhook, "")
 	t.Setenv(notify.EnvTeamsWebhook, "")
@@ -204,29 +203,35 @@ func TestDashboardCLIRoutesNotificationWarningsByFormat(t *testing.T) {
 				t.Fatal("delivery warning exposed the webhook token")
 			}
 
-			switch format {
-			case "csv":
-				reader := csv.NewReader(&stdout)
-				reader.FieldsPerRecord = -1
-				if _, err := reader.ReadAll(); err != nil {
-					t.Fatalf("could not parse the dashboard CSV: %v", err)
-				}
-			case "html":
-				if !strings.Contains(stdout.String(), "<html") {
-					t.Fatalf("missing HTML report: %q", stdout.String())
-				}
-			case "json":
-				var output struct {
-					Warnings []string `json:"warnings"`
-				}
-				if err := json.Unmarshal(stdout.Bytes(), &output); err != nil || len(output.Warnings) != 1 || !strings.Contains(output.Warnings[0], warning) || stderr.Len() != 0 {
-					t.Fatalf("expected one JSON warning, got %v, stderr=%q, error=%v", output.Warnings, stderr.String(), err)
-				}
-				return
-			}
-			if !strings.Contains(stderr.String(), "warning: "+warning) || strings.Contains(stdout.String(), warning) {
-				t.Fatalf("expected delivery warning on stderr, got stdout=%q, stderr=%q", stdout.String(), stderr.String())
-			}
+			assertDashboardNotificationOutput(t, format, stdout.String(), stderr.String())
 		})
+	}
+}
+
+func assertDashboardNotificationOutput(t *testing.T, format, stdout, stderr string) {
+	t.Helper()
+	const warning = "notification delivery failed for slack"
+	switch format {
+	case "csv":
+		reader := csv.NewReader(strings.NewReader(stdout))
+		reader.FieldsPerRecord = -1
+		if _, err := reader.ReadAll(); err != nil {
+			t.Fatalf("could not parse the dashboard CSV: %v", err)
+		}
+	case "html":
+		if !strings.Contains(stdout, "<html") {
+			t.Fatalf("missing HTML report: %q", stdout)
+		}
+	case "json":
+		var output struct {
+			Warnings []string `json:"warnings"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &output); err != nil || len(output.Warnings) != 1 || !strings.Contains(output.Warnings[0], warning) || stderr != "" {
+			t.Fatalf("expected one JSON warning, got %v, stderr=%q, error=%v", output.Warnings, stderr, err)
+		}
+		return
+	}
+	if !strings.Contains(stderr, "warning: "+warning) || strings.Contains(stdout, warning) {
+		t.Fatalf("expected delivery warning on stderr, got stdout=%q, stderr=%q", stdout, stderr)
 	}
 }

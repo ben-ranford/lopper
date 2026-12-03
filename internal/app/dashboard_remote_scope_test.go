@@ -49,21 +49,7 @@ func TestDashboardRemoteChangedPackagesUsesPinnedRevisionParent(t *testing.T) {
 			plan := application.prepareDashboardExecutionPlan(ctx, DashboardRequest{}, repos)
 			results := application.executeDashboardAnalysisPlan(ctx, plan)
 			for i, result := range results {
-				if result.Err != nil {
-					t.Fatalf("%s: %v", result.Input.Name, result.Err)
-				}
-				if result.Input.ResolvedCommit != want[i].commit {
-					t.Fatalf("%s: commit = %q, want %q", result.Input.Name, result.Input.ResolvedCommit, want[i].commit)
-				}
-				if result.Report.Scope == nil || !slices.Equal(result.Report.Scope.Packages, want[i].packages) {
-					t.Fatalf("%s: scope = %#v, want packages %v (warnings %v)", result.Input.Name, result.Report.Scope, want[i].packages, result.Report.Warnings)
-				}
-				fellBack := slices.ContainsFunc(result.Report.Warnings, func(warning string) bool {
-					return strings.Contains(warning, "unable to resolve changed packages")
-				})
-				if fellBack != (result.Input.Name == "root commit") {
-					t.Fatalf("%s: unexpected fallback state (warnings %v)", result.Input.Name, result.Report.Warnings)
-				}
+				assertDashboardRemoteScopeResult(t, result, want[i].commit, want[i].packages)
 			}
 
 			defaultResult := results[len(results)-1]
@@ -74,6 +60,25 @@ func TestDashboardRemoteChangedPackagesUsesPinnedRevisionParent(t *testing.T) {
 				t.Fatalf("expected default checkout to retain depth one, got %v", err)
 			}
 		})
+	}
+}
+
+func assertDashboardRemoteScopeResult(t *testing.T, result dashboard.RepoAnalysis, wantCommit string, wantPackages []string) {
+	t.Helper()
+	if result.Err != nil {
+		t.Fatalf("%s: %v", result.Input.Name, result.Err)
+	}
+	if result.Input.ResolvedCommit != wantCommit {
+		t.Fatalf("%s: commit = %q, want %q", result.Input.Name, result.Input.ResolvedCommit, wantCommit)
+	}
+	if result.Report.Scope == nil || !slices.Equal(result.Report.Scope.Packages, wantPackages) {
+		t.Fatalf("%s: scope = %#v, want packages %v (warnings %v)", result.Input.Name, result.Report.Scope, wantPackages, result.Report.Warnings)
+	}
+	fellBack := slices.ContainsFunc(result.Report.Warnings, func(warning string) bool {
+		return strings.Contains(warning, "unable to resolve changed packages")
+	})
+	if fellBack != (result.Input.Name == "root commit") {
+		t.Fatalf("%s: unexpected fallback state (warnings %v)", result.Input.Name, result.Report.Warnings)
 	}
 }
 

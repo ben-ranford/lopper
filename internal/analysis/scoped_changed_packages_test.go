@@ -68,11 +68,16 @@ func TestAnalyseChangedPackagesInScopedGitWorkspace(t *testing.T) {
 			if result.Scope == nil || result.Scope.Mode != ScopeModeChangedPackages || !slices.Equal(result.Scope.Packages, test.want) {
 				t.Fatalf("scope = %#v, want changed packages %v (warnings %v)", result.Scope, test.want, result.Warnings)
 			}
-			for _, warning := range result.Warnings {
-				if strings.Contains(warning, "unable to resolve changed packages") {
-					t.Fatalf("unexpected changed-package fallback: %s", warning)
-				}
-			}
+			requireNoChangedPackagesFallback(t, result.Warnings)
 		})
+	}
+}
+
+func requireNoChangedPackagesFallback(t *testing.T, warnings []string) {
+	t.Helper()
+	for _, warning := range warnings {
+		if strings.Contains(warning, "unable to resolve changed packages") {
+			t.Fatalf("unexpected changed-package fallback: %s", warning)
+		}
 	}
 }

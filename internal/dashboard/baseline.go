@@ -66,11 +66,11 @@ func ApplyBaselineWithKeys(current, baseline Report, baselineKey, currentKey str
 
 // ComparableWasteIncrease returns the percentage-point change in waste candidates
 // across repositories with successful results in both reports.
-func (comparison *BaselineComparison) ComparableWasteIncrease() *float64 {
-	if comparison == nil {
+func (bc *BaselineComparison) ComparableWasteIncrease() *float64 {
+	if bc == nil {
 		return nil
 	}
-	return comparison.comparableWasteIncrease
+	return bc.comparableWasteIncrease
 }
 
 func ComputeBaselineComparison(current, baseline Report) BaselineComparison {

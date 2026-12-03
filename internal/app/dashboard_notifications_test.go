@@ -121,16 +121,22 @@ func TestDashboardDirectionalNotificationsCompareMatchedSuccessfulRepositories(t
 			if _, err := application.Execute(t.Context(), request); err != nil {
 				t.Fatal(err)
 			}
-			if sender.called != test.wantDelivery {
-				t.Fatalf("delivery = %v, want %v", sender.called, test.wantDelivery)
-			}
-			if sender.called {
-				got := sender.lastDelivery.Outcome.WasteIncreasePercent
-				if got == nil || *got != test.wantDelta {
-					t.Fatalf("delivery outcome = %#v, want waste change of %g percentage points", sender.lastDelivery.Outcome, test.wantDelta)
-				}
-			}
+			assertDirectionalDashboardNotification(t, sender, test.wantDelivery, test.wantDelta)
 		})
+	}
+}
+
+func assertDirectionalDashboardNotification(t *testing.T, sender *fakeNotifier, wantDelivery bool, wantDelta float64) {
+	t.Helper()
+	if sender.called != wantDelivery {
+		t.Fatalf("delivery = %v, want %v", sender.called, wantDelivery)
+	}
+	if !sender.called {
+		return
+	}
+	got := sender.lastDelivery.Outcome.WasteIncreasePercent
+	if got == nil || *got != wantDelta {
+		t.Fatalf("delivery outcome = %#v, want waste change of %g percentage points", sender.lastDelivery.Outcome, wantDelta)
 	}
 }
 

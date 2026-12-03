@@ -234,16 +234,21 @@ func TestDashboardCLIReportsChangedPackagesFallback(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("dashboard failed with exit code %d: %s", code, stderr.String())
 			}
-			if format == "json" {
-				if !strings.Contains(stdout.String(), analysis.ChangedPackagesFallbackWarningPrefix) || stderr.Len() != 0 {
-					t.Fatalf("expected a report warning for changed-packages fallback, got stdout=%q, stderr=%q", stdout.String(), stderr.String())
-				}
-				return
-			}
-			warning := "warning: " + filepath.Base(repo) + ": " + analysis.ChangedPackagesFallbackWarningPrefix
-			if strings.Count(stderr.String(), warning) != 1 || strings.Contains(stdout.String(), analysis.ChangedPackagesFallbackWarningPrefix) {
-				t.Fatalf("expected one changed-packages fallback warning on stderr, got stdout=%q, stderr=%q", stdout.String(), stderr.String())
-			}
+			assertChangedPackagesFallbackOutput(t, format, repo, stdout.String(), stderr.String())
 		})
+	}
+}
+
+func assertChangedPackagesFallbackOutput(t *testing.T, format, repo, stdout, stderr string) {
+	t.Helper()
+	if format == "json" {
+		if !strings.Contains(stdout, analysis.ChangedPackagesFallbackWarningPrefix) || stderr != "" {
+			t.Fatalf("expected a report warning for changed-packages fallback, got stdout=%q, stderr=%q", stdout, stderr)
+		}
+		return
+	}
+	warning := "warning: " + filepath.Base(repo) + ": " + analysis.ChangedPackagesFallbackWarningPrefix
+	if strings.Count(stderr, warning) != 1 || strings.Contains(stdout, analysis.ChangedPackagesFallbackWarningPrefix) {
+		t.Fatalf("expected one changed-packages fallback warning on stderr, got stdout=%q, stderr=%q", stdout, stderr)
 	}
 }
