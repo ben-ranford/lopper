@@ -291,6 +291,18 @@ func assertBoundedHelperDiagnostic(t *testing.T, r commandResult) {
 	}
 }
 
+func assertHelperExitDiagnostic(t *testing.T, phase string, r commandResult) {
+	t.Helper()
+	var exit *exec.ExitError
+	if !r.CollectedExit || !errors.As(r.Err, &exit) || exit.ExitCode() != 7 {
+		t.Fatalf("missing collected helper exit: %+v", r)
+	}
+	if !strings.HasPrefix(r.Err.Error(), phase+": ") {
+		t.Fatalf("missing helper phase in %q", r.Err)
+	}
+	assertBoundedHelperDiagnostic(t, r)
+}
+
 func TestWindowsProofPostSubjectHelperDiagnostic(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -306,14 +318,7 @@ func TestWindowsProofPostSubjectHelperDiagnostic(t *testing.T) {
 			}
 			d.env = append(d.env, "NATIVE_OWNER_FINITE_CHILD=1", "NATIVE_OWNER_LONG_HELPER_DIAGNOSTIC=1")
 			r := d.ownedCommand(context.Background(), phase, exe, "-test.run=^TestFiniteRawChild$")
-			var exit *exec.ExitError
-			if !r.CollectedExit || !errors.As(r.Err, &exit) || exit.ExitCode() != 7 {
-				t.Fatalf("missing collected helper exit: %+v", r)
-			}
-			if !strings.HasPrefix(r.Err.Error(), phase+": ") {
-				t.Fatalf("missing helper phase in %q", r.Err)
-			}
-			assertBoundedHelperDiagnostic(t, r)
+			assertHelperExitDiagnostic(t, phase, r)
 			if phase == "finally" && (!d.retentionRequired || d.emitOriginalControl() == nil) {
 				t.Fatal("failed teardown released the fixture")
 			}
