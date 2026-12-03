@@ -121,37 +121,45 @@ def read_backup(api, repository, repository_id, item, checker):
 def validate_journal(document, run, repository, repository_id, run_id, attempt, kind, source_is_protected):
     expected = {"repository": repository, "repository_id": repository_id, "run_id": run_id,
                 "attempt": attempt, "kind": kind}
-    fields = set(expected) | {"version", "source"}
-    fields |= {"cursor", "consumed", "plans"} if kind == MANIFEST else {"manifest", "outcomes"}
     version = document.get("version") if isinstance(document, dict) else None
     scheduled = kind == MANIFEST and version in SCHEDULED_VERSIONS
-    if scheduled:
-        fields |= {"activation_run_id", "selection_cursor"}
-    if scheduled and version in CHECKPOINT_VERSIONS:
-        fields.add("checkpoint")
-    if (not isinstance(document, dict) or set(document) != fields
-            or type(version) is not int or not (scheduled or kind == RECEIPT and version == 1)
+    if (not isinstance(document, dict) or type(version) is not int
+            or not (scheduled or kind == RECEIPT and version == 1)
+            or set(document) != journal_fields(expected, kind, version)
             or any(type(document[key]) is not type(value) or document[key] != value for key, value in expected.items())
             or not source_is_protected(policy.immutable_sha(document["source"]))):
         raise controller.EventError("Status journal does not match the protected producer")
     if run["event"] != "schedule" or document["source"] != run["head_sha"]:
         raise controller.EventError("Status journal does not match the workflow source")
     if kind == MANIFEST:
-        if (type(document["cursor"]) is not int or document["cursor"] < 0
-                or not isinstance(document["plans"], list) or len(document["plans"]) > BATCH_SIZE):
-            raise controller.EventError("Status manifest exceeds the drain batch bound")
-        if scheduled:
-            controller.number(document["activation_run_id"])
-            desired_status.pr_cursor(document["selection_cursor"])
-            if type(document["cursor"]) is not int or document["cursor"] != 0 or document["consumed"] != []:
-                raise controller.EventError("Scheduled manifest cannot carry a legacy replay cursor or event inventory")
-            if version in CHECKPOINT_VERSIONS:
-                if attempt != 1:
-                    raise controller.EventError("A rerun cannot publish a status checkpoint")
-                tuple(checkpoint_entries(document, source_is_protected))
+        validate_scheduled_manifest(document, attempt, source_is_protected)
     elif not isinstance(document["outcomes"], dict) or len(document["outcomes"]) > BATCH_SIZE:
         raise controller.EventError("Status receipt exceeds the drain batch bound")
     return document
+
+
+def journal_fields(expected, kind, version):
+    fields = set(expected) | {"version", "source"}
+    if kind == RECEIPT:
+        return fields | {"manifest", "outcomes"}
+    fields |= {"cursor", "consumed", "plans", "activation_run_id", "selection_cursor"}
+    if version in CHECKPOINT_VERSIONS:
+        fields.add("checkpoint")
+    return fields
+
+
+def validate_scheduled_manifest(document, attempt, source_is_protected):
+    if (type(document["cursor"]) is not int or document["cursor"] < 0
+            or not isinstance(document["plans"], list) or len(document["plans"]) > BATCH_SIZE):
+        raise controller.EventError("Status manifest exceeds the drain batch bound")
+    controller.number(document["activation_run_id"])
+    desired_status.pr_cursor(document["selection_cursor"])
+    if document["cursor"] != 0 or document["consumed"] != []:
+        raise controller.EventError("Scheduled manifest cannot carry a legacy replay cursor or event inventory")
+    if document["version"] in CHECKPOINT_VERSIONS:
+        if attempt != 1:
+            raise controller.EventError("A rerun cannot publish a status checkpoint")
+        tuple(checkpoint_entries(document, source_is_protected))
 
 
 def inspect_attempt(api, repository, repository_id, run_id, attempt, checker):
@@ -230,27 +238,33 @@ def checkpoint_entries(manifest, source_is_protected):
         raise controller.EventError("Status checkpoint exceeded its operation bound")
     seen = set()
     for row in pending:
-        if not isinstance(row, list) or len(row) not in ((4, 6) if manifest["version"] == 4 else (4,)):
-            raise controller.EventError("Malformed uncertain status checkpoint operation")
-        origin, source, head, previous = row[:4]
-        item = locator(origin)
-        source = policy.immutable_sha(source)
-        if item[0] == manifest["run_id"] or not source_is_protected(source):
-            raise controller.EventError("Status checkpoint operation does not precede its protected producer")
-        binding = None
-        if len(row) == 6:
-            marker, binding = row[4:]
-            identifier = positive_operation_id(source, head, previous, marker, binding, item[0])
-            state = "success"
-        else:
-            controller.number(previous)
-            marker, state = REVALIDATION_PENDING, "pending"
-            identifier = desired_operation_id(source, head, previous)
-        plan = StatusPlan(manifest["repository"], head, previous, *item[:2], identifier, state, marker)
+        plan, item, source, binding = read_checkpoint_operation(manifest, row, source_is_protected)
         if plan.target_url in seen:
             raise controller.EventError("Duplicate uncertain status checkpoint operation")
         seen.add(plan.target_url)
         yield plan, item, source, binding
+
+
+def read_checkpoint_operation(manifest, row, source_is_protected):
+    allowed_lengths = (4, 6) if manifest["version"] == 4 else (4,)
+    if not isinstance(row, list) or len(row) not in allowed_lengths:
+        raise controller.EventError("Malformed uncertain status checkpoint operation")
+    origin, source, head, previous = row[:4]
+    item = locator(origin)
+    source = policy.immutable_sha(source)
+    if item[0] == manifest["run_id"] or not source_is_protected(source):
+        raise controller.EventError("Status checkpoint operation does not precede its protected producer")
+    binding = None
+    if len(row) == 6:
+        marker, binding = row[4:]
+        identifier = positive_operation_id(source, head, previous, marker, binding, item[0])
+        state = "success"
+    else:
+        controller.number(previous)
+        marker, state = REVALIDATION_PENDING, "pending"
+        identifier = desired_operation_id(source, head, previous)
+    plan = StatusPlan(manifest["repository"], head, previous, *item[:2], identifier, state, marker)
+    return plan, item, source, binding
 
 
 def replay_history(manifests, receipts, unstarted=frozenset(), *, origins=None, checker=lambda _source: True):
@@ -258,41 +272,50 @@ def replay_history(manifests, receipts, unstarted=frozenset(), *, origins=None, 
     first = next(iter(manifests), None)
     for item, manifest in manifests.items():
         if manifest["version"] in CHECKPOINT_VERSIONS:
-            if item != first:
-                raise controller.EventError("Status checkpoint must be the replay root")
-            for plan, original, source, binding in checkpoint_entries(manifest, checker):
-                unresolved.setdefault(plan.head, []).append(plan)
-                if origins is not None:
-                    origins[plan.target_url] = (original, source, binding)
+            restore_replay_checkpoint(manifest, item, first, unresolved, origins, checker)
         receipt = receipts.get(item)
         if receipt is not None and ((receipt["run_id"], receipt["attempt"]) != item[:2]
                                     or receipt["source"] != manifest["source"]):
             raise controller.EventError("Status receipt does not share its manifest producer")
         if receipt is None and item in unstarted:
             continue
-        records = {} if receipt is None else receipt["outcomes"]
-        expected = set()
-        for record in manifest["plans"]:
-            _, plan = read_plan(manifest, record)
-            key = plan.target_url
-            if key in expected:
-                raise controller.EventError("Duplicate operation in status manifest")
-            expected.add(key)
-            outcome = records.get(key)
-            if outcome is None or outcome == Disposition.QUARANTINED.value:
-                unresolved.setdefault(plan.head, []).append(plan)
-                if origins is not None:
-                    origins[plan.target_url] = (item, manifest["source"], record.get("positive"))
-            elif outcome in SETTLED_OUTCOMES:
-                completed.add(plan.intent_id)
-            elif outcome != Disposition.NOT_SENT.value:
-                raise controller.EventError("Unknown status receipt disposition")
-        if receipt is not None:
-            if set(records) != expected:
-                raise controller.EventError("Status receipt does not account for its whole manifest")
+        replay_manifest_plans(manifest, item, receipt, completed, unresolved, origins)
     if set(receipts) - set(manifests):
         raise controller.EventError("A status receipt lacks an authenticated manifest")
     return completed, unresolved
+
+
+def restore_replay_checkpoint(manifest, item, first, unresolved, origins, checker):
+    if item != first:
+        raise controller.EventError("Status checkpoint must be the replay root")
+    for plan, original, source, binding in checkpoint_entries(manifest, checker):
+        remember_unresolved(unresolved, origins, plan, original, source, binding)
+
+
+def remember_unresolved(unresolved, origins, plan, item, source, binding):
+    unresolved.setdefault(plan.head, []).append(plan)
+    if origins is not None:
+        origins[plan.target_url] = (item, source, binding)
+
+
+def replay_manifest_plans(manifest, item, receipt, completed, unresolved, origins):
+    records = {} if receipt is None else receipt["outcomes"]
+    expected = set()
+    for record in manifest["plans"]:
+        _, plan = read_plan(manifest, record)
+        key = plan.target_url
+        if key in expected:
+            raise controller.EventError("Duplicate operation in status manifest")
+        expected.add(key)
+        outcome = records.get(key)
+        if outcome is None or outcome == Disposition.QUARANTINED.value:
+            remember_unresolved(unresolved, origins, plan, item, manifest["source"], record.get("positive"))
+        elif outcome in SETTLED_OUTCOMES:
+            completed.add(plan.intent_id)
+        elif outcome != Disposition.NOT_SENT.value:
+            raise controller.EventError("Unknown status receipt disposition")
+    if receipt is not None and set(records) != expected:
+        raise controller.EventError("Status receipt does not account for its whole manifest")
 
 
 def stage_desired_manifest(api, repository, repository_id, run_id, attempt, source, activation, cursor, history,
@@ -303,29 +326,7 @@ def stage_desired_manifest(api, repository, repository_id, run_id, attempt, sour
     if (observation["repository"], observation["repository_id"], observation["policy_source"]) != (
             repository, repository_id, source):
         raise controller.EventError("Desired-state observation does not match the protected writer")
-    completed, unresolved = history
-    plans = []
-    stale = {row["head"]: row["description"] for row in observation["stale_successes"]}
-    heads = {}
-    for row in observation["selected"]:
-        if row["head"] in stale:
-            heads.setdefault(row["head"], row["number"])
-    for head, pull in heads.items():
-        if len(plans) == BATCH_SIZE or checkpoint is not None and len(checkpoint) + len(plans) == MAX_CHECKPOINT_OPERATIONS:
-            break
-        try:
-            statuses = status_history(api, repository, head)
-            current = current_context(statuses)
-            if current is None or current["state"] != "success" or current.get("description") != stale[head]:
-                continue
-            previous = controller.number(current["id"])
-            identifier = desired_operation_id(source, head, previous)
-            if identifier in completed or not prior_operations_settled(statuses, unresolved.get(head, ())):
-                continue
-        except positive_proof.EVIDENCE_ERRORS:
-            continue
-        plan = StatusPlan(repository, head, previous, run_id, attempt, identifier, "pending", REVALIDATION_PENDING)
-        plans.append({"desired": pull, "write": asdict(plan)})
+    plans = stage_revocations(api, observation, (run_id, attempt), history, checkpoint)
     if checkpoint is not None and checker is not None:
         limit = min(BATCH_SIZE, MAX_CHECKPOINT_OPERATIONS - len(checkpoint)) - len(plans)
         plans.extend(stage_positive_operations(api, observation, (run_id, attempt), checker, history, limit))
@@ -337,6 +338,41 @@ def stage_desired_manifest(api, repository, repository_id, run_id, attempt, sour
     if checkpoint is not None:
         manifest.update(version=4 if checker is not None else 3, checkpoint=checkpoint)
     return manifest, desired_status.cursor_record(observation, run_id, attempt)
+
+
+def stage_revocations(api, observation, current, history, checkpoint):
+    repository, source = observation["repository"], observation["policy_source"]
+    stale = {row["head"]: row["description"] for row in observation["stale_successes"]}
+    heads = {}
+    for row in observation["selected"]:
+        if row["head"] in stale:
+            heads.setdefault(row["head"], row["number"])
+    plans = []
+    for head, pull in heads.items():
+        if len(plans) == BATCH_SIZE or checkpoint is not None and len(checkpoint) + len(plans) == MAX_CHECKPOINT_OPERATIONS:
+            break
+        operation = revocation_identity(api, repository, source, head, stale[head], history)
+        if operation is not None:
+            previous, identifier = operation
+            plan = StatusPlan(repository, head, previous, *current, identifier, "pending", REVALIDATION_PENDING)
+            plans.append({"desired": pull, "write": asdict(plan)})
+    return plans
+
+
+def revocation_identity(api, repository, source, head, stale_description, history):
+    completed, unresolved = history
+    try:
+        statuses = status_history(api, repository, head)
+        current = current_context(statuses)
+        if current is None or current["state"] != "success" or current.get("description") != stale_description:
+            return None
+        previous = controller.number(current["id"])
+        identifier = desired_operation_id(source, head, previous)
+        if identifier in completed or not prior_operations_settled(statuses, unresolved.get(head, ())):
+            return None
+        return previous, identifier
+    except positive_proof.EVIDENCE_ERRORS:
+        return None
 
 
 def stage_positive_operations(api, observation, current, checker, history, limit):
@@ -353,31 +389,38 @@ def stage_positive_operations(api, observation, current, checker, history, limit
     except positive_proof.EVIDENCE_ERRORS:
         # A failed positive-evidence read must not strand unrelated revocations.
         return []
-    completed, unresolved = history
     result = []
     for proof in evidence:
-        snapshot, marker = proof["snapshot"], proof["evidence_marker"]
-        head, pull = snapshot["head"], snapshot["pull_number"]
-        try:
-            statuses = status_history(api, repository, head)
-            prior = current_context(statuses)
-            if prior is not None and prior["state"] == "success":
-                # Current successes are either unchanged or take the revocation path.
-                continue
-            if not prior_operations_settled(statuses, unresolved.get(head, ())):
-                continue
-            previous = previous_status(statuses)
-        except positive_proof.EVIDENCE_ERRORS:
+        record = stage_positive_record(api, repository, source, current, history, proof)
+        if record is None:
             continue
-        binding = {"pull": pull, "artifact": proof["locator"], "digest": positive_proof.proof_digest(proof)}
-        identifier = positive_operation_id(source, head, previous, marker, binding, current[0])
-        if identifier in completed:
-            continue
-        plan = StatusPlan(repository, head, previous, *current, identifier, "success", marker)
-        result.append({"desired": pull, "positive": binding, "write": asdict(plan)})
+        result.append(record)
         if len(result) == limit:
             break
     return result
+
+
+def stage_positive_record(api, repository, source, current, history, proof):
+    completed, unresolved = history
+    snapshot, marker = proof["snapshot"], proof["evidence_marker"]
+    head, pull = snapshot["head"], snapshot["pull_number"]
+    try:
+        statuses = status_history(api, repository, head)
+        prior = current_context(statuses)
+        if prior is not None and prior["state"] == "success":
+            # An existing success stays unchanged or takes the revocation path.
+            return None
+        if not prior_operations_settled(statuses, unresolved.get(head, ())):
+            return None
+        previous = previous_status(statuses)
+    except positive_proof.EVIDENCE_ERRORS:
+        return None
+    binding = {"pull": pull, "artifact": proof["locator"], "digest": positive_proof.proof_digest(proof)}
+    identifier = positive_operation_id(source, head, previous, marker, binding, current[0])
+    if identifier in completed:
+        return None
+    plan = StatusPlan(repository, head, previous, *current, identifier, "success", marker)
+    return {"desired": pull, "positive": binding, "write": asdict(plan)}
 
 
 def prior_operations_settled(statuses, pending):
@@ -413,7 +456,7 @@ def apply_desired_manifest(api, manifest, manifest_locator, unresolved, checker)
                 outcomes[plan.target_url] = Disposition.NOT_SENT.value
                 continue
 
-        def authorized(current):
+        def authorized(current, record=record, pull=pull):
             if current.state == "success":
                 return positive_status_still_authorized(api, current, repository_id, source, checker, record["positive"])
             return desired_status_still_stale(api, current, repository_id, source, pull)
@@ -492,11 +535,13 @@ def scheduled_writer(api, repository, repository_id, current, source, checker):
     if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
         raise controller.EventError("Desired-state writer requires the protected scheduled job")
     activation = ownership.activation_number(os.environ.get(ownership.ACTIVATION_ENV))
-    cursor, manifests, receipts, unstarted = custody.retained(
-        api, repository, repository_id, current, activation, source, checker,
+    readers = custody.JournalReaders(
         read_journal=read_journal, names=artifact_name, never_applied=apply_was_skipped,
         writer_committed=writer_committed, seed_committed=seed_committed,
         read_backup=read_backup, backup_committed=backup_committed,
+    )
+    cursor, manifests, receipts, unstarted = custody.retained(
+        api, repository, repository_id, current, activation, source, checker, readers,
     )
     origins = {}
     history = replay_history(manifests, receipts, unstarted, origins=origins, checker=checker)
@@ -516,20 +561,10 @@ def compact_operations(api, repository, unresolved, origins):
     # Retain the order in the durable checkpoint. Probed heads move to the tail
     # so a later attempt can handle another bounded group without losing custody.
     for head in ordered[BATCH_SIZE:] + ordered[:BATCH_SIZE]:
-        statuses = []
-        if head in probe:
-            try:
-                statuses = status_history(api, repository, head)
-            except positive_proof.EVIDENCE_ERRORS:
-                # A temporarily unavailable history gives no reason to release this head.
-                pass
+        statuses = retained_status_history(api, repository, head) if head in probe else []
         for plan in sorted(unresolved[head], key=lambda record: record.target_url):
-            try:
-                if reconcile(plan, statuses, write_may_have_started=True) is Disposition.APPLIED:
-                    continue
-            except positive_proof.EVIDENCE_ERRORS:
-                # Conflicting evidence holds this head while the rest of the journal advances.
-                pass
+            if operation_confirmed(plan, statuses):
+                continue
             item, source, binding = origins[plan.target_url]
             row = [list(item), source, head, plan.expected_status_id]
             if binding is not None:
@@ -538,6 +573,22 @@ def compact_operations(api, repository, unresolved, origins):
     if len(checkpoint) > MAX_CHECKPOINT_OPERATIONS:
         raise controller.EventError("Status checkpoint exceeded its operation bound")
     return checkpoint
+
+
+def retained_status_history(api, repository, head):
+    try:
+        return status_history(api, repository, head)
+    except positive_proof.EVIDENCE_ERRORS:
+        # An unavailable history cannot release a retained operation.
+        return []
+
+
+def operation_confirmed(plan, statuses):
+    try:
+        return reconcile(plan, statuses, write_may_have_started=True) is Disposition.APPLIED
+    except positive_proof.EVIDENCE_ERRORS:
+        # Preserve this operation while the rest of the journal advances.
+        return False
 
 
 def writer_job(api, repository, source, run_id, attempt):
@@ -655,8 +706,7 @@ def stage_or_apply_scheduled(args, api, repository, repository_id, run_id, attem
             raise controller.EventError("Scheduled status manifest does not match retained writer custody")
         if (root / filename(RECEIPT)).exists():
             raise controller.EventError("This runner has already produced the status receipt")
-        with (root / "reuse-status-drain-started").open("xb"):
-            pass
+        (root / "reuse-status-drain-started").touch(exist_ok=False)
         document = apply_desired_manifest(api, manifest, item, history[1], checker)
     write_document(root, document)
 
@@ -695,56 +745,68 @@ def main(argv=None):
     inspect.add_argument("--attempt", type=int, required=True)
     args = parser.parse_args(argv)
     try:
-        if args.command == "discover":
-            cursor = None if args.cursor is None else json.loads(args.cursor, object_pairs_hook=policy.unique_object)
-            if args.cursor is not None and not isinstance(cursor, dict):
-                raise controller.EventError("Malformed reuse run cursor")
-            document = producer_inventory.discover(
-                controller.GitHub(os.environ["GH_TOKEN"]), os.environ["GITHUB_REPOSITORY"],
-                int(os.environ["GITHUB_REPOSITORY_ID"]), args.start, args.through,
-                cursor=cursor, request_limit=args.request_limit,
-            )
-            print(encode(document))
-            return 0
-        api, repository, repository_id, source, checker = protected_environment(
-            read_only=args.command != "apply-desired")
-        if args.command == "inspect-attempt":
-            print(encode(inspect_attempt(api, repository, repository_id, args.run_id, args.attempt, checker)))
-            return 0
-        root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-        run_id = controller.number(int(os.environ["GITHUB_RUN_ID"]))
-        attempt = controller.number(int(os.environ["GITHUB_RUN_ATTEMPT"]))
-        if args.command == "copy-desired":
-            copy_manifest(api, repository, repository_id, run_id, attempt, source, checker, root, args.manifest_artifact_id)
-            return 0
-        if args.command == "seed-desired":
-            stage_seed(api, repository, repository_id, run_id, attempt, source, checker, root)
-            return 0
-        if args.command in ("prepare-positive-proof", "commit-positive-proof"):
-            if os.environ.get("GITHUB_EVENT_NAME") != "schedule" or attempt != 1:
-                raise controller.EventError("Positive proofs require a first protected scheduled attempt")
-            checkout = Path(__file__).resolve().parents[1]
-            ownership.require_proof_producer(source, checkout)
-            current = (run_id, attempt)
-            if args.command == "prepare-positive-proof":
-                _, cursor, _, checkpoint = scheduled_writer(api, repository, repository_id, current, source, checker)
-                proof_producer.prepare(api, repository, repository_id, source, current, cursor, checkout, root,
-                                       excluded_heads=held_heads(checkpoint))
-            else:
-                proof_producer.commit(api, repository, repository_id, source, current, root)
-            return 0
-        if args.command == "select-positive":
-            document = select_positive(api, repository, repository_id, (run_id, attempt), source, checker)
-            encoded = encode(document)
-            if len(encoded.encode("utf-8")) > positive_proof.MAX_PROOF_SIZE:
-                raise controller.EventError("Selected positive status proof exceeds its bound")
-            print(encoded)
-            return 0
-        stage_or_apply_scheduled(args, api, repository, repository_id, run_id, attempt, source, checker, root)
+        run_command(args)
     except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Protected reuse status drain failed: {error}", file=sys.stderr)
         return 2
     return 0
+
+
+def run_command(args):
+    if args.command == "discover":
+        print(encode(discover_runs(args)))
+        return
+    environment = protected_environment(read_only=args.command != "apply-desired")
+    api, repository, repository_id, source, checker = environment
+    if args.command == "inspect-attempt":
+        print(encode(inspect_attempt(api, repository, repository_id, args.run_id, args.attempt, checker)))
+        return
+    root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    run_id = controller.number(int(os.environ["GITHUB_RUN_ID"]))
+    attempt = controller.number(int(os.environ["GITHUB_RUN_ATTEMPT"]))
+    if args.command == "copy-desired":
+        copy_manifest(api, repository, repository_id, run_id, attempt, source, checker, root, args.manifest_artifact_id)
+    elif args.command == "seed-desired":
+        stage_seed(api, repository, repository_id, run_id, attempt, source, checker, root)
+    elif args.command in ("prepare-positive-proof", "commit-positive-proof"):
+        run_proof_producer(args.command, environment, (run_id, attempt), root)
+    elif args.command == "select-positive":
+        print_selected_positive(environment, (run_id, attempt))
+    else:
+        stage_or_apply_scheduled(args, api, repository, repository_id, run_id, attempt, source, checker, root)
+
+
+def discover_runs(args):
+    cursor = None if args.cursor is None else json.loads(args.cursor, object_pairs_hook=policy.unique_object)
+    if args.cursor is not None and not isinstance(cursor, dict):
+        raise controller.EventError("Malformed reuse run cursor")
+    return producer_inventory.discover(
+        controller.GitHub(os.environ["GH_TOKEN"]), os.environ["GITHUB_REPOSITORY"],
+        int(os.environ["GITHUB_REPOSITORY_ID"]), args.start, args.through,
+        cursor=cursor, request_limit=args.request_limit,
+    )
+
+
+def run_proof_producer(command, environment, current, root):
+    api, repository, repository_id, source, checker = environment
+    if os.environ.get("GITHUB_EVENT_NAME") != "schedule" or current[1] != 1:
+        raise controller.EventError("Positive proofs require a first protected scheduled attempt")
+    checkout = Path(__file__).resolve().parents[1]
+    ownership.require_proof_producer(source, checkout)
+    if command == "prepare-positive-proof":
+        _, cursor, _, checkpoint = scheduled_writer(api, repository, repository_id, current, source, checker)
+        proof_producer.prepare(api, repository, repository_id, source, current, cursor, checkout, root,
+                               excluded_heads=held_heads(checkpoint))
+    else:
+        proof_producer.commit(api, repository, repository_id, source, current, root)
+
+
+def print_selected_positive(environment, current):
+    api, repository, repository_id, source, checker = environment
+    encoded = encode(select_positive(api, repository, repository_id, current, source, checker))
+    if len(encoded.encode("utf-8")) > positive_proof.MAX_PROOF_SIZE:
+        raise controller.EventError("Selected positive status proof exceeds its bound")
+    print(encoded)
 
 
 if __name__ == "__main__":
