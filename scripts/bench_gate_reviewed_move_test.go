@@ -134,16 +134,21 @@ func BenchmarkValue(b *testing.B) {
 			fixture.commit(tc.name)
 			output := rejectedReviewedBenchmarkMove(t, fixture, tc.diagnostic)
 			if tc.checksInitializer {
-				if !strings.Contains(output, reviewedMoveProofError) {
-					t.Fatalf("did not reach the protected initializer verifier:\n%s", output)
-				}
-				assertReportOnlyMove(t, fixture, 0, "1", tc.diagnostic)
+				assertInitializerRejection(t, fixture, output, tc.diagnostic)
 			}
 			if got := reviewedMoveWorkload(t, output, tc.sameWorkload); got != workload {
 				t.Fatalf("base workload = %s, want %s", got, workload)
 			}
 		})
 	}
+}
+
+func assertInitializerRejection(t *testing.T, fixture benchGateFixture, output, diagnostic string) {
+	t.Helper()
+	if !strings.Contains(output, reviewedMoveProofError) {
+		t.Fatalf("did not reach the protected initializer verifier:\n%s", output)
+	}
+	assertReportOnlyMove(t, fixture, 0, "1", diagnostic)
 }
 
 func assertReportOnlyMove(t *testing.T, fixture benchGateFixture, wantExit int, wantStatus, diagnostic string) {
