@@ -111,7 +111,10 @@ start_preflight_watchdog() {
 		printf x >"$preflight_state_dir/watchdog-ready"
 		wait "$sleeper_pid" || :
 		sleeper_pid=
-		if rmdir "$preflight_state_dir/active" 2>/dev/null || [ -f "$preflight_state_dir/cancelled" ]; then
+		# Claiming result publication removes active before result exists. A
+		# blocked or failed publication must not disable the deadline.
+		if [ ! -f "$preflight_state_dir/result" ] || [ -f "$preflight_state_dir/cancelled" ]; then
+			rmdir "$preflight_state_dir/active" 2>/dev/null || :
 			printf x >"$preflight_state_dir/expired"
 			# The runner can still be starting when the deadline expires. Keep
 			# looking briefly so a reader published just after expiry is signalled.
