@@ -35,6 +35,7 @@ wait_preflight_child() {
 }
 
 preflight_child_is_active() {
+	preflight_owned_child=$1
 	# Use the current shell's job table. A PID probe cannot establish ownership,
 	# and jobs -p can include a reaped child on some shells.
 	LC_ALL=C jobs -l >"$preflight_state_dir/supervisor-jobs" || return 1
@@ -44,8 +45,11 @@ preflight_child_is_active() {
 			+|-) : ;;
 			*) preflight_job_state=$preflight_job_pid; preflight_job_pid=$preflight_marker ;;
 		esac
-		[ "$preflight_job_pid" = "$1" ] || continue
-		case "$preflight_job_state" in Running|Stopped) return 0 ;; esac
+		[ "$preflight_job_pid" = "$preflight_owned_child" ] || continue
+		case "$preflight_job_state" in
+			Running|Stopped) return 0 ;;
+			*) continue ;;
+		esac
 	done <"$preflight_state_dir/supervisor-jobs"
 	return 1
 }
