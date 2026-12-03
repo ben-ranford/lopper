@@ -27,14 +27,16 @@ test -x "$(git config --get core.hooksPath)/pre-commit"
 
 The Git configuration command must print a path ending in `lopper-hooks`. The final command checks that the hook at that path is executable.
 
-Run these checks before committing. Rerun them before pushing if the revision changed after validation:
+If `origin` points to your fork, set the [fork validation base](#fork-validation-base) first. Run these checks before committing and rerun them if the revision changes before you push.
 
 ```bash
 make ci
 make demos-check
 ```
 
-`make ci` requires at least 98% total Go coverage and at least 98% coverage for every Go package. It also includes automation integrity validation, goroutine leak detection, and the curated memory benchmark delta gate against `origin/main`. `make demos-check` verifies the demo assets. Run `make demos` and include regenerated assets when that check identifies an update.
+`make ci` requires at least 98% total Go coverage and at least 98% coverage for each package in the coverage profile. `make cov-check` writes the package results to `.artifacts/coverage-packages.txt`.
+
+`make ci` also checks automation integrity, detects goroutine leaks, and compares memory benchmarks. The comparison uses `origin/main` by default. `make demos-check` verifies the demo assets. Run `make demos` and include regenerated assets when that check identifies an update.
 
 Run `make demos-check` separately from the hook. Record the local results in the pull request.
 
@@ -105,16 +107,27 @@ make mem-profiles
 2. Add or update tests, docs, and demo assets when behavior, flags, or workflows change.
 3. Run the [local checks](#development-setup) before committing.
 4. Keep commits focused and descriptive.
-5. If you work from a fork, bring your branch up to date with the current upstream base branch before requesting review. Add the project remote once, then fetch and merge the current base branch:
-
-   ```bash
-   git remote add upstream https://github.com/ben-ranford/lopper.git
-   git fetch upstream main
-   git merge upstream/main
-   ```
-
-   Resolve conflicts, rerun the local checks, and push the updated branch.
+5. Before requesting review from a fork, refresh the [fork validation base](#fork-validation-base), rerun the local checks, and push the updated branch.
 6. Open a pull request and complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md). In the validation section, list each local command, its result, and the full commit SHA it covers from `git rev-parse HEAD`. Update that evidence when you push a new revision. Wait for the required hosted checks on the proposed merge and address review comments before merging. GitHub may ask a maintainer to approve a workflow run from a fork. [GitHub Actions approval guidance](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
+
+### Fork validation base
+
+Add the project remote once in your fork checkout.
+
+```bash
+git remote add upstream https://github.com/ben-ranford/lopper.git
+```
+
+On your topic branch, fetch the upstream base and use its commit for the memory, duplication, and suppression checks. Run the following commands in the shell you will use for validation and commits. The managed hook inherits these settings.
+
+```bash
+git fetch upstream main
+lopper_base=$(git rev-parse --verify 'refs/remotes/upstream/main^{commit}')
+export MEMORY_BENCH_BASE="$lopper_base" DUPLICATION_BASE="$lopper_base" SUPPRESSION_BASE="$lopper_base"
+git merge "$lopper_base"
+```
+
+Resolve any merge conflicts before running the local checks.
 
 ## Feature flagging
 
