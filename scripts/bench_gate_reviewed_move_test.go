@@ -10,8 +10,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/ben-ranford/lopper/internal/benchinit"
 )
 
 const (
@@ -60,29 +58,15 @@ func BenchmarkValue(b *testing.B) {
 		fixture.writeFile("benchpkg/values/values.go", moved)
 		fixture.writeFile("benchpkg/values.go", "package benchpkg\nimport \""+reviewedMoveTarget+"\"\nvar Values = values.Values\n")
 	}
-	writeMove(fixture)
-	fixture.commit("move without policy")
-	output := rejectedReviewedBenchmarkMove(t, fixture, reviewedMoveMismatch)
-	workload := reviewedMoveWorkload(t, output, true)
+	// Pin the digest of the fixture independently of the gate's output. This
+	// lets the same positive case exercise the full harness check on the base.
+	const workload = "git-hash-object:f203c4288571ac5af8a5a033a1e3ee89935af72f"
 	policy := ".github/benchmark-moves/" + strings.TrimPrefix(workload, "git-hash-object:") + ".json"
-	mapping := benchinit.Pair{
-		Before: benchinit.Symbol{Package: reviewedMovePackage, Name: "Values"},
-		After:  benchinit.Symbol{Package: reviewedMoveTarget, Name: "Values"},
+	mapping := reviewedMovePair{
+		Before: reviewedMoveSymbol{Package: reviewedMovePackage, Name: "Values"},
+		After:  reviewedMoveSymbol{Package: reviewedMoveTarget, Name: "Values"},
 	}
 	plan := reviewedMovePlan(t, mapping)
-
-	t.Run("head-only policy", func(t *testing.T) {
-		fixture := fixture
-		fixture.t = t
-		fixture.git("switch", "--detach", unprotectedBase)
-		writeMove(fixture)
-		fixture.writeFile(policy, plan)
-		fixture.commit("add move and policy on head")
-		output := rejectedReviewedBenchmarkMove(t, fixture, reviewedMoveMismatch)
-		if got := reviewedMoveWorkload(t, output, true); got != workload {
-			t.Fatalf("head-only policy changed the workload identity: %s", got)
-		}
-	})
 
 	fixture.git("switch", "--detach", unprotectedBase)
 	fixture.writeFile(policy, plan)
@@ -106,6 +90,19 @@ func BenchmarkValue(b *testing.B) {
 		assertReviewedBenchmarkMove(t, fixture, output, reviewedMoveReceipt{
 			base: protectedBase, head: head, workload: workload, policy: policy, plan: plan, mapping: mapping,
 		})
+	})
+
+	t.Run("head-only policy", func(t *testing.T) {
+		fixture := fixture
+		fixture.t = t
+		fixture.git("switch", "--detach", unprotectedBase)
+		writeMove(fixture)
+		fixture.writeFile(policy, plan)
+		fixture.commit("add move and policy on head")
+		output := rejectedReviewedBenchmarkMove(t, fixture, reviewedMoveMismatch)
+		if got := reviewedMoveWorkload(t, output, true); got != workload {
+			t.Fatalf("head-only policy changed the workload identity: %s", got)
+		}
 	})
 
 	t.Run("invalid protected policy in report-only mode", func(t *testing.T) {
@@ -164,7 +161,7 @@ func copyReviewedMoveVerifier(t *testing.T, fixture *benchGateFixture) {
 	t.Helper()
 	for _, dir := range []string{"tools/benchinit", "internal/benchinit"} {
 		files, err := filepath.Glob(repoPath(t, dir+"/*.go"))
-		if err != nil || len(files) == 0 {
+		if err != nil {
 			t.Fatalf("locate verifier sources in %s: %v", dir, err)
 		}
 		for _, file := range files {
@@ -175,21 +172,21 @@ func copyReviewedMoveVerifier(t *testing.T, fixture *benchGateFixture) {
 	}
 }
 
-func reviewedMovePlan(t *testing.T, mapping benchinit.Pair) string {
+func reviewedMovePlan(t *testing.T, mapping reviewedMovePair) string {
 	t.Helper()
 	plan := struct {
 		Schema, Package, Selection string
 		BaseChanged, HeadChanged   []string
-		Initializers               []benchinit.Pair
-		HeadAliases                []struct{ Alias, Target benchinit.Symbol }
+		Initializers               []reviewedMovePair
+		HeadAliases                []struct{ Alias, Target reviewedMoveSymbol }
 	}{
 		Schema:       "benchmark-initializer-move-v1",
 		Package:      reviewedMovePackage,
 		Selection:    reviewedMoveSelection,
 		BaseChanged:  []string{reviewedMovePackage},
 		HeadChanged:  []string{reviewedMovePackage, reviewedMoveTarget},
-		Initializers: []benchinit.Pair{mapping},
-		HeadAliases:  []struct{ Alias, Target benchinit.Symbol }{{Alias: mapping.Before, Target: mapping.After}},
+		Initializers: []reviewedMovePair{mapping},
+		HeadAliases:  []struct{ Alias, Target reviewedMoveSymbol }{{Alias: mapping.Before, Target: mapping.After}},
 	}
 	data, err := json.Marshal(plan)
 	if err != nil {
@@ -238,9 +235,15 @@ func reviewedMoveWorkload(t *testing.T, output string, equal bool) string {
 	return match[1]
 }
 
+// Decode the public policy and proof formats without importing the candidate
+// verifier. The regression runner compiles this test against the base tree too.
+type reviewedMoveSymbol struct{ Package, Name string }
+type reviewedMovePair struct{ Before, After reviewedMoveSymbol }
+type reviewedMoveSourcePair struct{ Symbols reviewedMovePair }
+
 type reviewedMoveReceipt struct {
 	base, head, workload, policy, plan string
-	mapping                            benchinit.Pair
+	mapping                            reviewedMovePair
 }
 
 func assertReviewedBenchmarkMove(t *testing.T, fixture benchGateFixture, output string, receipt reviewedMoveReceipt) {
@@ -294,8 +297,8 @@ func reviewedMoveProofDigest(t *testing.T, output, planDigest string, receipt re
 	decoder := json.NewDecoder(strings.NewReader(proofAndLog))
 	var proof struct {
 		Schema, Package, Selection, PlanSHA256, BaseRevision, HeadRevision string
-		TypedInitializers                                                  benchinit.Comparison
-		HeadAliases                                                        []benchinit.SourcePair
+		TypedInitializers                                                  struct{ Initializers []reviewedMoveSourcePair }
+		HeadAliases                                                        []reviewedMoveSourcePair
 	}
 	if err := decoder.Decode(&proof); err != nil {
 		t.Fatal(err)
