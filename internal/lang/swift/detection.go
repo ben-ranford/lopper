@@ -300,10 +300,8 @@ func findSwiftSourceWithinResumableSubtrees(ctx context.Context, root safeio.Roo
 	if err != nil || found {
 		return found, entriesSeen, err
 	}
-	for _, subtree := range subtrees {
-		if subtree.unresolved() {
-			return false, entriesSeen, errSwiftCarthageSourceIncomplete
-		}
+	if slices.ContainsFunc(subtrees, (*rootCarthageSourceSubtree).unresolved) {
+		return false, entriesSeen, errSwiftCarthageSourceIncomplete
 	}
 	return false, entriesSeen, nil
 }
