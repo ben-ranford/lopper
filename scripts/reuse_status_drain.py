@@ -504,6 +504,34 @@ def require_live_writer_step(api, repository, source, run_id, attempt, step_name
                 raise controller.EventError("Protected status manifest was not staged and retained by this writer")
 
 
+def stage_seed(api, repository, repository_id, run_id, attempt, source, checker, root):
+    checkout = Path(__file__).resolve().parents[1]
+    ownership.verify_seed_workflow(ownership.protected_workflow(source, checkout))
+    if os.environ.get("GITHUB_EVENT_NAME") != "schedule" or attempt != 1:
+        raise controller.EventError("Status seed requires a first protected scheduled attempt")
+    workflow_id = producer_inventory.workflow_identity(api, repository)
+    workflow = {"id": workflow_id, "name": artifacts.WORKFLOW_NAME, "path": artifacts.WORKFLOW}
+    active = custody.protected_attempt(api, repository, repository_id, workflow, (run_id, attempt), checker)
+    if active["status"] != "in_progress" or active["head_sha"] != source:
+        raise controller.EventError("Status seed is not the current running protected schedule")
+    require_live_writer_step(api, repository, source, run_id, attempt, ownership.SEED_STEP)
+    if controller.branch_sha(api, repository, "main") != source:
+        raise controller.EventError("Protected policy changed during status seed staging")
+    manifest = make_document(MANIFEST, repository, repository_id, run_id, attempt, source, cursor=0,
+                             consumed=[], plans=[], activation_run_id=run_id, selection_cursor=0, checkpoint=[])
+    manifest["version"] = 4
+    progress = desired_status.cursor_record({
+        "repository": repository, "repository_id": repository_id, "policy_source": source, "next_pr": 0,
+    }, run_id, attempt)
+    write_cursor(root, progress)
+    write_document(root, manifest)
+
+
+def write_cursor(root, progress):
+    with (root / desired_status.CURSOR_FILE).open("x", encoding="utf-8") as stream:
+        stream.write(encode(progress) + "\n")
+
+
 def stage_or_apply_scheduled(args, api, repository, repository_id, run_id, attempt, source, checker, root):
     if args.command == "apply-desired":
         ownership.require_ownership(source, Path(__file__).resolve().parents[1])
@@ -513,8 +541,7 @@ def stage_or_apply_scheduled(args, api, repository, repository_id, run_id, attem
     if args.command == "plan-desired":
         document, progress = stage_desired_manifest(api, repository, repository_id, run_id, attempt, source,
                                                     activation, cursor, history, checkpoint=checkpoint, checker=checker)
-        with (root / desired_status.CURSOR_FILE).open("x", encoding="utf-8") as stream:
-            stream.write(encode(progress) + "\n")
+        write_cursor(root, progress)
     else:
         item = (run_id, attempt, controller.number(args.manifest_artifact_id))
         manifest = read_journal(api, repository, repository_id, item, MANIFEST, checker)
@@ -543,6 +570,7 @@ def select_positive(api, repository, repository_id, current, source, checker):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("seed-desired", help="Stage an empty read-only journal seed for a protected rehearsal")
     commands.add_parser("plan-desired", help="Stage desired-state revocations and separate PR progress")
     commands.add_parser("select-positive", help="Verify already committed read-only positive status proof")
     commands.add_parser("prepare-positive-proof", help="Analyze the next scheduled proof batch read-only")
@@ -579,6 +607,9 @@ def main(argv=None):
         root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
         run_id = controller.number(int(os.environ["GITHUB_RUN_ID"]))
         attempt = controller.number(int(os.environ["GITHUB_RUN_ATTEMPT"]))
+        if args.command == "seed-desired":
+            stage_seed(api, repository, repository_id, run_id, attempt, source, checker, root)
+            return 0
         if args.command in ("prepare-positive-proof", "commit-positive-proof"):
             if os.environ.get("GITHUB_EVENT_NAME") != "schedule" or attempt != 1:
                 raise controller.EventError("Positive proofs require a first protected scheduled attempt")

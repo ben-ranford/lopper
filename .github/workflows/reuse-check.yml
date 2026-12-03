@@ -62,15 +62,18 @@ jobs:
               raise SystemExit("Protected source selection drifted")
           PY
       - name: Setup protected Go toolchain
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
           cache: false
       - name: Analyze the next scheduled proof batch
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -E -S -B scripts/reuse_status_drain.py prepare-positive-proof
       - name: Verify suppression evidence for the exact batch
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,10 +110,12 @@ jobs:
             }
             writeFileSync(join(root, 'reuse-status-proof-suppression.json'), JSON.stringify(receipts), { flag: 'wx', mode: 0o600 });
       - name: Bind analyzed and suppression evidence
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -E -S -B scripts/reuse_status_drain.py commit-positive-proof
       - name: Retain protected status proofs
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: reuse-status-positive-proof-${{ github.run_id }}-${{ github.run_attempt }}
@@ -160,7 +165,13 @@ jobs:
           if actual != revision:
               raise SystemExit("Protected source selection drifted")
           PY
+      - name: Stage read-only status seed
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -E -S -B scripts/reuse_status_drain.py seed-desired
       - name: Stage protected status manifest
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -E -S -B scripts/reuse_status_drain.py plan-desired
@@ -180,11 +191,13 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: Apply authenticated status manifest
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REUSE_MANIFEST_ARTIFACT_ID: ${{ steps.status-manifest.outputs.artifact-id }}
         run: python3 -E -S -B scripts/reuse_status_drain.py apply-desired --manifest-artifact-id "${REUSE_MANIFEST_ARTIFACT_ID}"
       - name: Retain protected status receipt
+        if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: reuse-status-drain-receipt-${{ github.run_id }}-${{ github.run_attempt }}
