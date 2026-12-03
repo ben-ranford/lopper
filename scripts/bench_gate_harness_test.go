@@ -989,6 +989,11 @@ func (f *benchGateFixture) writeBenchmarkPackage(packageName string, files map[s
 
 func (f *benchGateFixture) runBenchGate() (string, int) {
 	f.t.Helper()
+	return f.runBenchGateWithEnforcement("1")
+}
+
+func (f *benchGateFixture) runBenchGateWithEnforcement(enforcement string) (string, int) {
+	f.t.Helper()
 
 	cmd := exec.Command("sh", "./scripts/bench-gate.sh")
 	cmd.Dir = f.root
@@ -1013,7 +1018,7 @@ func (f *benchGateFixture) runBenchGate() (string, int) {
 		"BENCH_HEAD_OUTPUT=.artifacts/bench-head.out",
 		"MEMORY_BENCH_SUMMARY=.artifacts/memory-bench-summary.md",
 		"MEMORY_BENCH_STATUS=.artifacts/memory-bench-status.txt",
-		"MEMORY_BENCH_ENFORCE=1",
+		"MEMORY_BENCH_ENFORCE="+enforcement,
 	)
 	cmd.Env = commandEnv
 	output, err := cmd.CombinedOutput()

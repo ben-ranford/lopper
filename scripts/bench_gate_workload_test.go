@@ -53,21 +53,26 @@ func TestBenchGateReportsIndependentWorkloadFingerprint(t *testing.T) {
 			}
 
 			output, code := fixture.runBenchGate()
-			if test.byteOnlyChange {
-				if code != 0 {
-					t.Fatalf("expected unchanged full fingerprint to retain admission, code=%d\n%s", code, output)
-				}
-			} else if code != 2 || !strings.Contains(output, "does not match the resolved head harness fingerprint") {
-				t.Fatalf("expected existing full fingerprint to reject the comparison, code=%d\n%s", code, output)
-			}
-			match := regexp.MustCompile("(?m)^Benchmark workload evidence: package=[^ ]+ selection=\\^\\(BenchmarkValue\\)\\$ " +
-				"base=git-hash-object:([a-f0-9]+) head=git-hash-object:([a-f0-9]+)$").FindStringSubmatch(output)
-			if len(match) != 3 {
-				t.Fatalf("missing exact workload evidence\n%s", output)
-			}
-			if (match[1] == match[2]) != test.sameWorkload {
-				t.Fatalf("base/head workload equality = %v, want %v\n%s", match[1] == match[2], test.sameWorkload, output)
-			}
+			assertWorkloadFingerprint(t, output, code, test.byteOnlyChange, test.sameWorkload)
 		})
+	}
+}
+
+func assertWorkloadFingerprint(t *testing.T, output string, code int, byteOnlyChange, sameWorkload bool) {
+	t.Helper()
+	if byteOnlyChange {
+		if code != 0 {
+			t.Fatalf("expected unchanged full fingerprint to retain admission, code=%d\n%s", code, output)
+		}
+	} else if code != 2 || !strings.Contains(output, "does not match the resolved head harness fingerprint") {
+		t.Fatalf("expected existing full fingerprint to reject the comparison, code=%d\n%s", code, output)
+	}
+	match := regexp.MustCompile("(?m)^Benchmark workload evidence: package=[^ ]+ selection=\\^\\(BenchmarkValue\\)\\$ " +
+		"base=git-hash-object:([a-f0-9]+) head=git-hash-object:([a-f0-9]+)$").FindStringSubmatch(output)
+	if len(match) != 3 {
+		t.Fatalf("missing exact workload evidence\n%s", output)
+	}
+	if (match[1] == match[2]) != sameWorkload {
+		t.Fatalf("base/head workload equality = %v, want %v\n%s", match[1] == match[2], sameWorkload, output)
 	}
 }

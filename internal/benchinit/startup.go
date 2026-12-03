@@ -82,6 +82,10 @@ func startupNodes(graph StartupGraph) (map[string]StartupPackage, error) {
 		}
 		nodes[pkg.Path] = pkg
 	}
+	return nodes, validateLinkedClosure(nodes, graph.Root)
+}
+
+func validateLinkedClosure(nodes map[string]StartupPackage, root string) error {
 	active, seen := map[string]bool{}, map[string]bool{}
 	var visit func(string) error
 	visit = func(path string) error {
@@ -105,13 +109,13 @@ func startupNodes(graph StartupGraph) (map[string]StartupPackage, error) {
 		seen[path] = true
 		return nil
 	}
-	if err := visit(graph.Root); err != nil {
-		return nil, err
+	if err := visit(root); err != nil {
+		return err
 	}
 	if len(seen) != len(nodes) {
-		return nil, fmt.Errorf("startup graph includes packages outside the linked closure")
+		return fmt.Errorf("startup graph includes packages outside the linked closure")
 	}
-	return nodes, nil
+	return nil
 }
 
 func reverseStartupClosure(nodes map[string]StartupPackage, functions []StoredFunction) map[string]bool {

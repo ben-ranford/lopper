@@ -90,18 +90,7 @@ func TestExternal(t *testing.T) {}
 		!slices.Contains(delta.Changed, root+" ["+root+".test]") || len(delta.Added)+len(delta.Removed) != 0 {
 		t.Fatalf("unexpected initialization delta: %+v", delta)
 	}
-	for _, report := range []benchInitEvidenceFixture{base, head} {
-		assertBenchInitVariantSchedule(t, report, root)
-		var scheduled []string
-		for _, pkg := range report.Packages {
-			if strings.HasPrefix(pkg.Variant, root+"/") {
-				scheduled = append(scheduled, pkg.Variant)
-			}
-		}
-		if !slices.Equal(scheduled, native) {
-			t.Fatalf("inventory scheduled %v, linked test binary ran %v", scheduled, native)
-		}
-	}
+	assertRetainedNativeOrder(t, root, native, base, head)
 
 	// Switch one dependency to a package with assembly. The source-level
 	// schedule cannot establish equivalence for the added native package.
@@ -117,6 +106,22 @@ func TestExternal(t *testing.T) {}
 	if changed.OpaqueRecordsAndOrderEqual || !slices.Equal(changed.Added, []string{root + "/c"}) ||
 		!slices.Equal(changed.Removed, []string{root + "/b"}) {
 		t.Fatalf("opaque dependency change missing from initialization evidence: %+v", changed)
+	}
+}
+
+func assertRetainedNativeOrder(t *testing.T, root string, native []string, base, head benchInitEvidenceFixture) {
+	t.Helper()
+	for _, report := range []benchInitEvidenceFixture{base, head} {
+		assertBenchInitVariantSchedule(t, report, root)
+		var scheduled []string
+		for _, pkg := range report.Packages {
+			if strings.HasPrefix(pkg.Variant, root+"/") {
+				scheduled = append(scheduled, pkg.Variant)
+			}
+		}
+		if !slices.Equal(scheduled, native) {
+			t.Fatalf("inventory scheduled %v, linked test binary ran %v", scheduled, native)
+		}
 	}
 }
 

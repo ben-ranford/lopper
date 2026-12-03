@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -20,6 +21,22 @@ func fixture(t *testing.T, name, data string) boundFile {
 		t.Fatal(err)
 	}
 	return boundFile{file, sha256Digest([]byte(data))}
+}
+
+func TestComparisonStatusSeparatesMismatchFromInvalidEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code int
+	}{
+		{nil, 0},
+		{fmt.Errorf("mapped value: %w", benchinit.ErrHarnessChanged), 3},
+		{io.ErrUnexpectedEOF, 2},
+	} {
+		var output bytes.Buffer
+		if got := comparisonStatus(tc.err, &output); got != tc.code || (output.Len() == 0) != (tc.err == nil) {
+			t.Fatalf("comparisonStatus(%v) = %d, diagnostic %q", tc.err, got, output.String())
+		}
+	}
 }
 
 func TestReadPlanRejectsUnapprovedOrAmbiguousInput(t *testing.T) {

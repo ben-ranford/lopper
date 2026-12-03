@@ -96,19 +96,23 @@ func CheckPackage(packagePath string, sources []Source, config types.Config) (*P
 		}
 	}
 	for _, file := range files {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Body == nil {
-				continue
-			}
-			if fn.Name.Name == "init" {
-				pkg.initFunctions = append(pkg.initFunctions, fn)
-			} else {
-				pkg.functions[fn.Name.Name] = fn
-			}
-		}
+		pkg.recordFunctions(file)
 	}
 	return pkg, nil
+}
+
+func (pkg *Package) recordFunctions(file *ast.File) {
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil {
+			continue
+		}
+		if fn.Name.Name == "init" {
+			pkg.initFunctions = append(pkg.initFunctions, fn)
+		} else {
+			pkg.functions[fn.Name.Name] = fn
+		}
+	}
 }
 
 func (pkg *Package) parseSource(input Source) (*ast.File, error) {

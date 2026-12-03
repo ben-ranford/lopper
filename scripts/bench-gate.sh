@@ -265,6 +265,7 @@ benchmark_harness_append_file() {
 	fingerprint_kind="$1";
 	fingerprint_file="$2";
 	fingerprint_hash="$3";
+	fingerprint_output="$4";
 	if [ -z "$fingerprint_hash" ]; then
 		case "$fingerprint_kind" in
 			test-workload-embed|xtest-workload-embed)
@@ -273,7 +274,7 @@ benchmark_harness_append_file() {
 				fingerprint_hash=$(git hash-object -- "$fingerprint_dir/$fingerprint_file" 2>/dev/null) || return 1 ;;
 		esac;
 	fi;
-	printf "%s\t%s\t%s\n" "$fingerprint_kind" "$fingerprint_file" "$fingerprint_hash" >> "$4";
+	printf "%s\t%s\t%s\n" "$fingerprint_kind" "$fingerprint_file" "$fingerprint_hash" >> "$fingerprint_output";
 };
 cleanup_harness_fingerprint() {
 	rm -f "$fingerprint_go_files_tmp" "$fingerprint_files_tmp" "$fingerprint_kind_files_tmp" "$fingerprint_manifest_tmp" "$fingerprint_workload_tmp" "$fingerprint_metadata_tmp" "$fingerprint_envelope_tmp" "$fingerprint_validated_tmp";
@@ -392,10 +393,10 @@ verify_benchmark_move() {
 	set -- -plan "$bench_dir/move-plan.json" -plan-sha256 "$move_plan_digest" \
 		-base-tree "$base_tree" -base-revision "$base_commit" -head-tree "$PWD" -head-revision "$init_revision";
 	for move_side in base head; do
-		case "$move_side" in
-			base) move_revision="$base_commit" ;;
-			head) move_revision="$init_revision" ;;
-		esac;
+		move_revision="$base_commit";
+		if [ "$move_side" = head ]; then
+			move_revision="$init_revision";
+		fi;
 		move_inventory="$bench_dir/$move_side-$move_revision-$init_key.json";
 		move_graph="$bench_dir/$move_side-$init_key-graph.json";
 		move_inventory_digest=$("$benchmark_harness_selector_bin" sha256 "$move_inventory") || return 1;
@@ -404,7 +405,12 @@ verify_benchmark_move() {
 			"-$move_side-graph" "$move_graph" "-$move_side-graph-sha256" "$move_graph_digest";
 	done;
 	move_proof="$bench_dir/proof-$init_key.json";
-	"$move_verifier" "$@" > "$move_proof" || return 1;
+	move_result=0;
+	"$move_verifier" "$@" > "$move_proof" || move_result=$?;
+	if [ "$move_result" -eq 3 ] && [ "$MEMORY_BENCH_ENFORCE" = "0" ]; then
+		report_harness_change_requires_approval "base benchmark definition for package '$bench_pkg' does not match the reviewed initializer plan.";
+	fi;
+	[ "$move_result" -eq 0 ] || return 1;
 	move_proof_digest=$("$benchmark_harness_selector_bin" sha256 "$move_proof") || return 1;
 	cat "$move_proof" || return 1;
 	printf '\nReviewed benchmark move for %s (%s)\n\n- Base %s, harness %s\n- Head %s, harness %s\n- Workload %s\n- Base policy %s, blob %s, %s\n- Verified compiler proof %s (full JSON in the benchmark log)\n' \
@@ -2288,11 +2294,11 @@ if ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit
 fi;
 : > "$bench_dir/base-definitions.tsv";
 init_evidence_dir="";
-if [ -n "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ]; then
-	if ! mkdir -p "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ||
-		! init_evidence_dir=$(cd "$MEMORY_BENCH_INIT_EVIDENCE_DIR" && pwd -P); then
-		fail_invalid_memory_gate "benchmark initialization evidence directory could not be prepared.";
-	fi;
+if [ -n "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ] && {
+	! mkdir -p "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ||
+	! init_evidence_dir=$(cd "$MEMORY_BENCH_INIT_EVIDENCE_DIR" && pwd -P);
+}; then
+	fail_invalid_memory_gate "benchmark initialization evidence directory could not be prepared.";
 fi;
 while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
 	if ! base_fingerprints=$(cd "$base_tree" && benchmark_harness_fingerprint "$bench_pkg" "$bench_selection"); then
@@ -2306,11 +2312,11 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint w
 		[ "$base_workload_fingerprint" = "$workload_fingerprint" ] && load_benchmark_move_plan; then
 		move_plan_available=1;
 	fi;
-	if [ -n "$init_evidence_dir" ] || [ "$move_plan_available" = 1 ]; then
-		if ! write_benchmark_initialization_inventory head "$bench_pkg" "$bench_selection" ||
-			! (cd "$base_tree" && write_benchmark_initialization_inventory base "$bench_pkg" "$bench_selection"); then
-			fail_invalid_memory_gate "ordered benchmark initialization evidence could not be resolved for package '$bench_pkg'.";
-		fi;
+	if { [ -n "$init_evidence_dir" ] || [ "$move_plan_available" = 1 ]; } && {
+		! write_benchmark_initialization_inventory head "$bench_pkg" "$bench_selection" ||
+		! (cd "$base_tree" && write_benchmark_initialization_inventory base "$bench_pkg" "$bench_selection");
+	}; then
+		fail_invalid_memory_gate "ordered benchmark initialization evidence could not be resolved for package '$bench_pkg'.";
 	fi;
 	if [ -n "$init_evidence_dir" ]; then
 		base_inventory="$bench_dir/base-$base_commit-$init_key.json";

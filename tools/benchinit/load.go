@@ -11,7 +11,6 @@ import (
 	"go/types"
 	"io"
 	"io/fs"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -139,8 +138,7 @@ func (side *compilerSide) readGitSource(ctx context.Context, dir, file string) (
 		return nil, fmt.Errorf("selected compiler source is outside the requested Git checkout")
 	}
 	object := side.input.revision + ":" + path.Join(filepath.ToSlash(relative), file)
-	args := []string{"--no-replace-objects", "-C", tree, "cat-file"}
-	info, err := exec.CommandContext(ctx, "git", append(append([]string(nil), args...), "-s", object)...).Output()
+	info, err := gitObjectOutput(ctx, tree, "cat-file", "-s", object)
 	if err != nil {
 		return nil, fmt.Errorf("Git source object is missing: %w", err)
 	}
@@ -148,7 +146,7 @@ func (side *compilerSide) readGitSource(ctx context.Context, dir, file string) (
 	if err != nil || size <= 0 || size > maxCompilerSource {
 		return nil, fmt.Errorf("invalid Git source size")
 	}
-	data, err := exec.CommandContext(ctx, "git", append(args, "blob", object)...).Output()
+	data, err := gitObjectOutput(ctx, tree, "cat-file", "blob", object)
 	if err != nil || int64(len(data)) != size {
 		return nil, fmt.Errorf("could not read an exact Git source blob")
 	}

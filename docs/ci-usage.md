@@ -475,6 +475,7 @@ The gate uses the plan and verifier from the exact base revision. A plan added o
 
 The gate checks the workload on both revisions, the compiler inputs, retained initialization order, and the mapped initializers.
 A verified move runs the same allocation measurements and thresholds as other changes.
+In report-only mode, a verified initializer change still requires the existing harness-change approval. Missing or invalid compiler evidence stops the comparison.
 The PR summary records the revisions, both harness fingerprints, and the policy and proof digests.
 The benchmark job log includes the full compiler proof.
 

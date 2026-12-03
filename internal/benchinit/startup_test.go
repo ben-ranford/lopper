@@ -54,9 +54,9 @@ func runnerSource(t *testing.T, source, runner string) *Package {
 
 func TestProveFunctionStorageDoesNotRequireRuntimeBodyEquality(t *testing.T) {
 	newSource := strings.Replace(ownerSource, "value + 2", "value - 3", 1)
-	old := checked(t, "fixture/owner", ownerSource, importer.Default())
-	new := checked(t, "fixture/owner", newSource, importer.Default())
-	comparison := ownerComparison(t, old, new)
+	beforePackage := checked(t, "fixture/owner", ownerSource, importer.Default())
+	afterPackage := checked(t, "fixture/owner", newSource, importer.Default())
+	comparison := ownerComparison(t, beforePackage, afterPackage)
 	const runner = `package runner
 import "fixture/owner"
 var registry = []func() int{owner.Later}
@@ -64,8 +64,8 @@ var label string
 func init() {label = "benchmarks"}
 `
 	result, err := ProveFunctionStorage(comparison,
-		startupGraph(old, runnerSource(t, ownerSource, runner)),
-		startupGraph(new, runnerSource(t, newSource, runner)))
+		startupGraph(beforePackage, runnerSource(t, ownerSource, runner)),
+		startupGraph(afterPackage, runnerSource(t, newSource, runner)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,14 +121,14 @@ func TestProveFunctionStorageRejectsPossibleStartupInvocation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			withStartup := ownerSource + "\n" + tc.local
-			old := checked(t, "fixture/owner", ownerSource, importer.Default())
-			new := checked(t, "fixture/owner", withStartup, importer.Default())
-			comparison := ownerComparison(t, old, new)
+			beforePackage := checked(t, "fixture/owner", ownerSource, importer.Default())
+			afterPackage := checked(t, "fixture/owner", withStartup, importer.Default())
+			comparison := ownerComparison(t, beforePackage, afterPackage)
 			var runner *Package
 			if tc.runner != "" {
 				runner = runnerSource(t, withStartup, tc.runner)
 			}
-			_, err := ProveFunctionStorage(comparison, startupGraph(old, nil), startupGraph(new, runner))
+			_, err := ProveFunctionStorage(comparison, startupGraph(beforePackage, nil), startupGraph(afterPackage, runner))
 			if err == nil || !strings.Contains(err.Error(), tc.err) {
 				t.Fatalf("expected %q rejection, got %v", tc.err, err)
 			}

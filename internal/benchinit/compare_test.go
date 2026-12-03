@@ -53,8 +53,8 @@ func echo(s string) string { return s }
 	).Replace(before)
 	// The generic struct's own name is unchanged and is kept in the same package
 	// in this test. An ordinary named type move is intentionally unsupported.
-	old := checked(t, "fixture", before, importer.Default())
-	new := checked(t, "fixture", after, importer.Default())
+	beforePackage := checked(t, "fixture", before, importer.Default())
+	afterPackage := checked(t, "fixture", after, importer.Default())
 	pairs := []Pair{
 		pair("fixture", "missing", "fixture", "absent"),
 		pair("fixture", "pairs", "fixture", "replacementPairs"),
@@ -62,7 +62,7 @@ func echo(s string) string { return s }
 	for _, name := range []string{"replacer", "pattern", "display", "labels", "annotations", "compound", "store"} {
 		pairs = append(pairs, pair("fixture", name, "fixture", name))
 	}
-	result, err := CompareForms([]*Package{old}, []*Package{new}, pairs,
+	result, err := CompareForms([]*Package{beforePackage}, []*Package{afterPackage}, pairs,
 		[]Pair{pair("fixture", "echo", "fixture", "copyText")})
 	if err != nil {
 		t.Fatal(err)
@@ -108,13 +108,13 @@ func TestCompareFormsRejectsUnsupportedOrChangedInputs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			old := checked(t, "fixture", "package fixture\n"+tc.before, importer.Default())
-			new := checked(t, "fixture", "package fixture\n"+tc.after, importer.Default())
+			beforePackage := checked(t, "fixture", "package fixture\n"+tc.before, importer.Default())
+			afterPackage := checked(t, "fixture", "package fixture\n"+tc.after, importer.Default())
 			pairs := make([]Pair, 0, len(tc.names))
 			for _, name := range tc.names {
 				pairs = append(pairs, pair("fixture", name, "fixture", name))
 			}
-			_, err := CompareForms([]*Package{old}, []*Package{new}, pairs, nil)
+			_, err := CompareForms([]*Package{beforePackage}, []*Package{afterPackage}, pairs, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected %q rejection, got %v", tc.want, err)
 			}

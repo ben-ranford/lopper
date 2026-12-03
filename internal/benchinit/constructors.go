@@ -9,13 +9,15 @@ import (
 	"text/template"
 )
 
+const templatePath = "text/template"
+
 var (
 	errorNew      = Symbol{"errors", "New"}
 	regexpCompile = Symbol{"regexp", "MustCompile"}
 	replacerNew   = Symbol{"strings", "NewReplacer"}
-	templateMust  = Symbol{"text/template", "Must"}
-	templateNew   = Symbol{"text/template", "New"}
-	templateParse = Symbol{"text/template", "Parse"}
+	templateMust  = Symbol{templatePath, "Must"}
+	templateNew   = Symbol{templatePath, "New"}
+	templateParse = Symbol{templatePath, "Parse"}
 )
 
 func (eval *evaluation) calledPackageFunction(call *ast.CallExpr, symbol Symbol) bool {

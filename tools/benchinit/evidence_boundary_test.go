@@ -55,14 +55,14 @@ func TestLoadSideRejectsUnboundEvidence(t *testing.T) {
 		{"wrong inventory identity", "initialization inventory:", func(_ *testing.T, i *sideInput) { i.inventory.digest = digest }},
 		{"invalid inventory JSON", "unexpected EOF", func(t *testing.T, i *sideInput) { i.inventory = fixture(t, "broken.json", "{") }},
 		{"wrong selection", "does not match the actual revision and benchmark", func(t *testing.T, i *sideInput) {
-			copy := valid
-			copy.Selection = "^BenchmarkOther$"
-			i.inventory = encode(t, copy)
+			inventory := valid
+			inventory.Selection = "^BenchmarkOther$"
+			i.inventory = encode(t, inventory)
 		}},
 		{"wrong environment", "missing exact compiler and build environment", func(t *testing.T, i *sideInput) {
-			copy := valid
-			copy.Environment = map[string]string{"GOOS": "darwin", "GOARCH": "unknown", "GOVERSION": "go1.27", "CGO_ENABLED": "0"}
-			i.inventory = encode(t, copy)
+			inventory := valid
+			inventory.Environment = map[string]string{"GOOS": "darwin", "GOARCH": "unknown", "GOVERSION": "go1.27", "CGO_ENABLED": "0"}
+			i.inventory = encode(t, inventory)
 		}},
 		{"wrong graph identity", "compiler graph:", func(_ *testing.T, i *sideInput) { i.graph.digest = digest }},
 		{"invalid graph JSON", "unexpected EOF", func(t *testing.T, i *sideInput) { i.graph = fixture(t, "broken.json", "{") }},

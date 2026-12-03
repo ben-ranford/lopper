@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,10 +54,18 @@ type movePlan struct {
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+	os.Exit(comparisonStatus(run(os.Args[1:], os.Stdout, os.Stderr), os.Stderr))
+}
+
+func comparisonStatus(err error, diagnostics io.Writer) int {
+	if err == nil {
+		return 0
 	}
+	fmt.Fprintln(diagnostics, err)
+	if errors.Is(err, benchinit.ErrHarnessChanged) {
+		return 3
+	}
+	return 2
 }
 
 func run(args []string, output, diagnostics io.Writer) error {
@@ -210,11 +219,26 @@ func verifyCheckout(ctx context.Context, tree, revision string) error {
 	if tree == "" || !objectID.MatchString(revision) {
 		return fmt.Errorf("checkout and full Git object identity are required")
 	}
-	cmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "-C", tree, "rev-parse", "--show-prefix", "--verify", "HEAD^{commit}")
-	result, err := cmd.Output()
+	result, err := gitObjectOutput(ctx, tree, "rev-parse", "--show-prefix", "--verify", "HEAD^{commit}")
 	lines := strings.Split(strings.TrimSuffix(string(result), "\n"), "\n")
 	if err != nil || len(lines) != 2 || strings.TrimSpace(lines[0]) != "" || strings.TrimSpace(lines[1]) != revision {
 		return fmt.Errorf("checkout does not match the requested revision")
 	}
 	return nil
+}
+
+// Select the system Git directly so checkout and blob verification use the
+// same installation regardless of the benchmark environment's search path.
+func gitObjectOutput(ctx context.Context, tree string, args ...string) ([]byte, error) {
+	var command *exec.Cmd
+	if runtime.GOOS == "windows" {
+		command = exec.CommandContext(ctx, `C:\Program Files\Git\cmd\git.exe`)
+	} else {
+		command = exec.CommandContext(ctx, "/usr/bin/git")
+	}
+	command.Dir = tree
+	command.Args = append(command.Args, "--no-replace-objects")
+	command.Args = append(command.Args, args...)
+	command.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "LC_ALL=C"}
+	return command.Output()
 }

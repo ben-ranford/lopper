@@ -1,12 +1,16 @@
 package benchinit
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/types"
 	"reflect"
 	"sort"
 )
+
+// ErrHarnessChanged identifies a verified change to initialization behavior.
+var ErrHarnessChanged = errors.New("benchmark initialization changed")
 
 // Pair identifies one supported initializer or approved symbol move.
 type Pair struct {
@@ -105,7 +109,7 @@ func moveIdentities(initializers, moves []Pair) (map[Symbol]Symbol, error) {
 		if old, found := logical[pair.After]; found && old != pair.Before {
 			return nil, fmt.Errorf("ambiguous previous symbol for %s", pair.After)
 		}
-		if new, found := targets[pair.Before]; found && new != pair.After {
+		if destination, found := targets[pair.Before]; found && destination != pair.After {
 			return nil, fmt.Errorf("ambiguous destination symbol for %s", pair.Before)
 		}
 		logical[pair.After], targets[pair.Before] = pair.Before, pair.After
@@ -125,16 +129,16 @@ func newComparisonSide(packages []*Package, logical map[Symbol]Symbol) (*compari
 }
 
 func comparePair(left, right *comparisonSide, pair Pair) (SourcePair, error) {
-	old, oldLocation, err := left.initializerForm(pair.Before)
+	beforeForm, oldLocation, err := left.initializerForm(pair.Before)
 	if err != nil {
 		return SourcePair{}, err
 	}
-	new, newLocation, err := right.initializerForm(pair.After)
+	afterForm, newLocation, err := right.initializerForm(pair.After)
 	if err != nil {
 		return SourcePair{}, err
 	}
-	if !reflect.DeepEqual(old, new) {
-		return SourcePair{}, fmt.Errorf("typed initializer forms differ")
+	if !reflect.DeepEqual(beforeForm, afterForm) {
+		return SourcePair{}, fmt.Errorf("%w: typed initializer forms differ", ErrHarnessChanged)
 	}
 	return SourcePair{Symbols: pair, Before: oldLocation, After: newLocation}, nil
 }
@@ -177,7 +181,7 @@ func (side *comparisonSide) logicalSymbol(symbol Symbol) Symbol {
 
 func compareFunctionBindings(before, after *comparisonSide) ([]SourcePair, error) {
 	if len(before.funcs) != len(after.funcs) {
-		return nil, fmt.Errorf("referenced function inventory differs")
+		return nil, fmt.Errorf("%w: referenced function inventory differs", ErrHarnessChanged)
 	}
 	result := make([]SourcePair, 0, len(before.funcs))
 	for logical, left := range before.funcs {

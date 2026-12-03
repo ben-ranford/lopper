@@ -35,19 +35,19 @@ func VerifyCoverage(packages []*Package, covered []Symbol) error {
 		missing = append(missing, symbol.String())
 	}
 	sort.Strings(missing)
-	return fmt.Errorf("changed initializer inventory has uncovered symbols: %v", missing)
+	return fmt.Errorf("%w: changed initializer inventory has uncovered symbols: %v", ErrHarnessChanged, missing)
 }
 
 func inventoryInitializers(pkg *Package, expected map[Symbol]bool) error {
 	if len(pkg.initFunctions) != 0 {
-		return fmt.Errorf("changed package %s has explicit init functions", pkg.path)
+		return fmt.Errorf("%w: changed package %s has explicit init functions", ErrHarnessChanged, pkg.path)
 	}
 	if len(pkg.info.InitOrder) != len(pkg.initializers) {
-		return fmt.Errorf("changed package %s has blank or multi-target initialization", pkg.path)
+		return fmt.Errorf("%w: changed package %s has blank or multi-target initialization", ErrHarnessChanged, pkg.path)
 	}
 	for _, name := range pkg.variables {
 		if _, ok := pkg.initializers[name]; !ok {
-			return fmt.Errorf("changed package %s has unsupported implicit zero initialization for %s", pkg.path, name)
+			return fmt.Errorf("%w: changed package %s has unsupported implicit zero initialization for %s", ErrHarnessChanged, pkg.path, name)
 		}
 		expected[Symbol{Package: pkg.path, Name: name}] = true
 	}

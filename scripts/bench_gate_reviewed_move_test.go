@@ -108,6 +108,17 @@ func BenchmarkValue(b *testing.B) {
 		})
 	})
 
+	t.Run("invalid protected policy in report-only mode", func(t *testing.T) {
+		fixture := fixture
+		fixture.t = t
+		fixture.git("switch", "--detach", protectedBase)
+		fixture.writeFile(policy, "{")
+		fixture.commit("record incomplete protected policy")
+		writeMove(fixture)
+		fixture.commit("apply move against incomplete policy")
+		assertReportOnlyMove(t, fixture, 2, "2", reviewedMoveProofError)
+	})
+
 	for _, tc := range []struct {
 		name, file, content, diagnostic string
 		sameWorkload, checksInitializer bool
@@ -125,13 +136,27 @@ func BenchmarkValue(b *testing.B) {
 			fixture.writeFile(tc.file, tc.content)
 			fixture.commit(tc.name)
 			output := rejectedReviewedBenchmarkMove(t, fixture, tc.diagnostic)
-			if tc.checksInitializer && !strings.Contains(output, reviewedMoveProofError) {
-				t.Fatalf("did not reach the protected initializer verifier:\n%s", output)
+			if tc.checksInitializer {
+				if !strings.Contains(output, reviewedMoveProofError) {
+					t.Fatalf("did not reach the protected initializer verifier:\n%s", output)
+				}
+				assertReportOnlyMove(t, fixture, 0, "1", tc.diagnostic)
 			}
 			if got := reviewedMoveWorkload(t, output, tc.sameWorkload); got != workload {
 				t.Fatalf("base workload = %s, want %s", got, workload)
 			}
 		})
+	}
+}
+
+func assertReportOnlyMove(t *testing.T, fixture benchGateFixture, wantExit int, wantStatus, diagnostic string) {
+	t.Helper()
+	output, code := fixture.runBenchGateWithEnforcement("0")
+	summary := readReviewedMoveArtifact(t, fixture, "memory-bench-summary.md")
+	status := strings.TrimSpace(readReviewedMoveArtifact(t, fixture, "memory-bench-status.txt"))
+	if code != wantExit || status != wantStatus || !strings.Contains(output, diagnostic) ||
+		!strings.Contains(summary, "Comparison status: invalid") || strings.Contains(output, "Applied base benchmark definition") {
+		t.Fatalf("report-only move returned exit %d, status %s:\n%s\n%s", code, status, summary, output)
 	}
 }
 
