@@ -48,12 +48,9 @@ func translateJavaImportSource(raw []byte, decodeNonASCII bool) ([]byte, []javaI
 }
 
 func appendJavaImportEscape(code, raw []byte, value rune, end int, decodeNonASCII bool) ([]byte, int) {
-	if !decodeNonASCII {
-		// The position-preserving mask only needs ASCII delimiters.
-		if value > 127 {
-			value = 0
-		}
-		return append(code, byte(value)), end
+	// The position-preserving mask needs only ASCII delimiters.
+	if !decodeNonASCII && value >= utf8.RuneSelf {
+		return append(code, 0), end
 	}
 	if utf16.IsSurrogate(value) && end < len(raw) {
 		low, next := javaImportCodeUnit(raw, end, true)
