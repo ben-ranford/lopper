@@ -446,7 +446,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -467,6 +469,9 @@ func main() {
 }
 
 func runHarness() error {
+	if len(os.Args) == 6 && os.Args[1] == "init-delta" {
+		return writeInitDelta(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Stdout)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "init-inventory" {
 		return runInitializationInventory(os.Args[2:], os.Stdin, os.Stdout)
 	}
@@ -612,6 +617,114 @@ func runInitializationInventory(args []string, graph io.Reader, output io.Writer
 	encoder := json.NewEncoder(output)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(inventory)
+}
+
+// Source-stable packages may have different compiled archive hashes when their
+// checkout path changes. For opaque packages the complete archive remains part
+// of the comparison because source-level initializer evidence is incomplete.
+type initScheduleDelta struct {
+	BaseRevision, HeadRevision string
+	SourceStablePackages       int
+	SourceStableOrderEqual     bool
+	OpaqueRecordsAndOrderEqual bool
+	Changed, Added, Removed    []string
+}
+
+func readOrderedInitInventory(file, revision string) (initInventory, error) {
+	var inventory initInventory
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return inventory, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&inventory); err != nil {
+		return inventory, err
+	}
+	if decoder.Decode(new(json.RawMessage)) != io.EOF {
+		return inventory, fmt.Errorf("trailing initialization evidence in %s", file)
+	}
+	if revision == "" || inventory.Schema != "go-test-initialization-v1" || inventory.Revision != revision || len(inventory.Packages) == 0 {
+		return inventory, fmt.Errorf("invalid initialization inventory for %s", revision)
+	}
+	return inventory, nil
+}
+
+func initInventoryIndex(packages []initPackageEvidence) (map[string]initPackageEvidence, []initPackageEvidence, error) {
+	index := make(map[string]initPackageEvidence, len(packages))
+	var opaque []initPackageEvidence
+	for _, pkg := range packages {
+		if _, exists := index[pkg.Variant]; exists || pkg.Variant == "" {
+			return nil, nil, fmt.Errorf("duplicate or empty package variant %q", pkg.Variant)
+		}
+		if len(pkg.Opaque) > 0 {
+			opaque = append(opaque, pkg)
+		} else {
+			pkg.ExportSHA256 = ""
+		}
+		index[pkg.Variant] = pkg
+	}
+	return index, opaque, nil
+}
+
+func compareInitSchedules(base, head []initPackageEvidence) (initScheduleDelta, error) {
+	var delta initScheduleDelta
+	left, leftOpaque, err := initInventoryIndex(base)
+	if err != nil {
+		return delta, err
+	}
+	right, rightOpaque, err := initInventoryIndex(head)
+	if err != nil {
+		return delta, err
+	}
+	delta.OpaqueRecordsAndOrderEqual = reflect.DeepEqual(leftOpaque, rightOpaque)
+	var before, after []string
+	stable := make(map[string]bool)
+	for _, pkg := range base {
+		other, exists := right[pkg.Variant]
+		switch {
+		case !exists:
+			delta.Removed = append(delta.Removed, pkg.Variant)
+		case !reflect.DeepEqual(left[pkg.Variant], other):
+			delta.Changed = append(delta.Changed, pkg.Variant)
+		default:
+			stable[pkg.Variant] = true
+			before = append(before, pkg.Variant)
+		}
+	}
+	for _, pkg := range head {
+		if stable[pkg.Variant] {
+			after = append(after, pkg.Variant)
+		} else if _, exists := left[pkg.Variant]; !exists {
+			delta.Added = append(delta.Added, pkg.Variant)
+		}
+	}
+	delta.SourceStablePackages = len(before)
+	delta.SourceStableOrderEqual = slices.Equal(before, after)
+	return delta, nil
+}
+
+func writeInitDelta(baseFile, headFile, baseRevision, headRevision string, output io.Writer) error {
+	base, err := readOrderedInitInventory(baseFile, baseRevision)
+	if err != nil {
+		return err
+	}
+	head, err := readOrderedInitInventory(headFile, headRevision)
+	if err != nil {
+		return err
+	}
+	basePackages, headPackages := base.Packages, head.Packages
+	base.Packages, head.Packages = nil, nil
+	base.Revision, head.Revision = "", ""
+	if !reflect.DeepEqual(base, head) {
+		return fmt.Errorf("initialization toolchain, package or benchmark selection differs")
+	}
+	delta, err := compareInitSchedules(basePackages, headPackages)
+	if err != nil {
+		return err
+	}
+	delta.BaseRevision, delta.HeadRevision = baseRevision, headRevision
+	return json.NewEncoder(output).Encode(delta)
 }
 
 func initToolchainHashes(environment initEnvironment) (string, string, error) {
@@ -2141,7 +2254,9 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint w
 	printf 'Benchmark workload evidence: package=%s selection=%s base=%s head=%s\n' "$bench_pkg" "$bench_selection" "$base_workload_fingerprint" "$workload_fingerprint";
 	if [ -n "$init_evidence_dir" ]; then
 		if ! write_benchmark_initialization_inventory head "$bench_pkg" "$bench_selection" ||
-			! (cd "$base_tree" && write_benchmark_initialization_inventory base "$bench_pkg" "$bench_selection"); then
+			! (cd "$base_tree" && write_benchmark_initialization_inventory base "$bench_pkg" "$bench_selection") ||
+			! "$benchmark_harness_selector_bin" init-delta "$init_evidence_dir/base-$base_commit-$init_key.json" "$init_destination" "$base_commit" "$init_revision" > "$bench_dir/initialization-delta.json" ||
+			! mv "$bench_dir/initialization-delta.json" "$init_evidence_dir/delta-$base_commit-$init_revision-$init_key.json"; then
 			fail_invalid_memory_gate "ordered benchmark initialization evidence could not be resolved for package '$bench_pkg'.";
 		fi;
 	fi;

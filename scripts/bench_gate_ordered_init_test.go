@@ -85,6 +85,11 @@ func TestExternal(t *testing.T) {}
 	if base.Revision == head.Revision {
 		t.Fatalf("expected distinct revision identities, got %q", base.Revision)
 	}
+	delta := readBenchFixtureDelta(t, evidenceDir, base.Revision, head.Revision)
+	if !delta.OpaqueRecordsAndOrderEqual || !delta.SourceStableOrderEqual || delta.SourceStablePackages < 3 ||
+		!slices.Contains(delta.Changed, root+" ["+root+".test]") || len(delta.Added)+len(delta.Removed) != 0 {
+		t.Fatalf("unexpected initialization delta: %+v", delta)
+	}
 	for _, report := range []benchInitEvidenceFixture{base, head} {
 		assertBenchInitVariantSchedule(t, report, root)
 		var scheduled []string
@@ -97,6 +102,49 @@ func TestExternal(t *testing.T) {}
 			t.Fatalf("inventory scheduled %v, linked test binary ran %v", scheduled, native)
 		}
 	}
+
+	// Switch one dependency to a package with assembly. The source-level
+	// schedule cannot establish equivalence for the added native package.
+	fixture.writeFile("benchpkg/c/leaf.go", "package c\n")
+	fixture.writeFile("benchpkg/c/leaf.s", "// No assembly functions.\n")
+	fixture.writeFile("benchpkg/bench_test.go", strings.Replace(bench, root+"/b", root+"/c", 1))
+	fixture.commit("change opaque dependency")
+	output, code = fixture.runBenchGate()
+	if code != 2 || !strings.Contains(output, "does not match the resolved head harness fingerprint") {
+		t.Fatalf("changed opaque dependency must require comparison, exit=%d\n%s", code, output)
+	}
+	changed := readBenchFixtureDelta(t, evidenceDir, head.Revision, strings.TrimSpace(fixture.git("rev-parse", "HEAD")))
+	if changed.OpaqueRecordsAndOrderEqual || !slices.Equal(changed.Added, []string{root + "/c"}) ||
+		!slices.Equal(changed.Removed, []string{root + "/b"}) {
+		t.Fatalf("opaque dependency change missing from initialization evidence: %+v", changed)
+	}
+}
+
+type benchFixtureDelta struct {
+	BaseRevision, HeadRevision                         string
+	SourceStablePackages                               int
+	SourceStableOrderEqual, OpaqueRecordsAndOrderEqual bool
+	Changed, Added, Removed                            []string
+}
+
+func readBenchFixtureDelta(t *testing.T, dir, base, head string) benchFixtureDelta {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(dir, "delta-"+base+"-"+head+"-*.json"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("read schedule comparison: %v (%v)", matches, err)
+	}
+	data, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delta benchFixtureDelta
+	if err := json.Unmarshal(data, &delta); err != nil {
+		t.Fatal(err)
+	}
+	if delta.BaseRevision != base || delta.HeadRevision != head {
+		t.Fatalf("delta bound to %s/%s, want %s/%s", delta.BaseRevision, delta.HeadRevision, base, head)
+	}
+	return delta
 }
 
 func benchFixtureRuntimeOrder(t *testing.T, fixture benchGateFixture, root string) []string {
