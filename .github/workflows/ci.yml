@@ -2127,16 +2127,16 @@ jobs:
               file_sha="$(echo "${file_json}" | jq -r '.sha')"
               gh api "repos/${GITHUB_REPOSITORY}/git/blobs/${file_sha}" --jq '.content' | base64 -d >"${content_tmp}"
             fi
-            if ! {
-              if [ "${missing_patch}" = true ]; then
-                # Reuse the full lexical detector from the first line. Any
-                # marker rejects this file because its added lines are unknown.
-                printf '@@ -0,0 +1 @@\n'
-                sed 's/^/+/' "${content_tmp}"
-              else
-                printf '%s\n' "${patch}"
-              fi
-            } | awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}" -v patchless="${missing_patch}" '
+            scan_inputs=("${content_tmp}")
+            if [ "${missing_patch}" != true ]; then
+              scan_inputs+=(-)
+            fi
+            if ! awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}" -v patchless="${missing_patch}" '
+              patchless == "true" {
+                # Scan raw file records before applying any diff syntax.
+                scan_source_line($0)
+                next
+              }
               FNR == NR {
                 full_line_count = FNR
                 full_lines[FNR] = $0
@@ -2427,26 +2427,7 @@ jobs:
                 seeded_go_block_state = seed_go_block
                 seeded_shell_state = seed_shell_state
               }
-              /^\+\+\+ / { next }
-              /^@@ / {
-                hunk = $0
-                sub(/^@@ -[0-9]+(,[0-9]+)? \+/, "", hunk)
-                sub(/ .*/, "", hunk)
-                split(hunk, parts, ",")
-                line = parts[1] + 0
-                # Unlike a zero-context diff, this patch carries real
-                # unchanged context lines around each hunk, but not far
-                # enough back to reveal a construct opened many lines
-                # above; derive the starting state from the complete blob
-                # instead of guessing "no open quote".
-                seed_scan_states()
-                quote_state = seeded_quote_state
-                go_block_state = seeded_go_block_state
-                shell_state = seeded_shell_state
-                next
-              }
-              /^\+/ {
-                content = substr($0, 2)
+              function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {
                 # A CRLF-encoded file preserves a trailing "\r" as part of
                 # a diff line content; stripping it keeps this content --
                 # and the suspect record built from it -- identical to
@@ -2480,6 +2461,27 @@ jobs:
                   # whose true occurrence has since drifted.
                   printf "%s\001%d\001%s\n", fname, line, content
                 }
+              }
+              /^\+\+\+ / { next }
+              /^@@ / {
+                hunk = $0
+                sub(/^@@ -[0-9]+(,[0-9]+)? \+/, "", hunk)
+                sub(/ .*/, "", hunk)
+                split(hunk, parts, ",")
+                line = parts[1] + 0
+                # Unlike a zero-context diff, this patch carries real
+                # unchanged context lines around each hunk, but not far
+                # enough back to reveal a construct opened many lines
+                # above; derive the starting state from the complete blob
+                # instead of guessing "no open quote".
+                seed_scan_states()
+                quote_state = seeded_quote_state
+                go_block_state = seeded_go_block_state
+                shell_state = seeded_shell_state
+                next
+              }
+              /^\+/ {
+                scan_source_line(substr($0, 2))
                 line++
                 next
               }
@@ -2500,7 +2502,7 @@ jobs:
                 if (go_colon_line) quote_state = ""
                 line++
               }
-            ' "${content_tmp}" -; then
+            ' "${scan_inputs[@]}" <<< "${patch}"; then
               echo "::error::Independent suppression scanning could not establish complete marker evidence." >&2
               rm -f "${content_tmp}";
               exit 1

@@ -238,7 +238,9 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		"full_lines[FNR] = $0",
 		"function seed_scan_states(",
 		`quote_state = seeded_quote_state`,
-		`' "${content_tmp}" -`,
+		`scan_inputs=("${content_tmp}")`,
+		`scan_inputs+=(-)`,
+		`' "${scan_inputs[@]}" <<< "${patch}"`,
 		`rm -f "${content_tmp}"`,
 		// An apostrophe inside a genuine line comment (e.g. "don't") is
 		// comment prose, not code; a real, unquoted line-comment
@@ -1073,11 +1075,13 @@ func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 
 	const clean = "package main\nconst answer = 42\n"
 	const marker = "package main\nconst answer = 42 //nolint\n"
-	for _, tc := range []struct {
-		name, status, source, diagnostic string
-		alterContent, driftingHead       bool
-	}{
+	// The prefix update is ordinary JavaScript. Its following template
+	// literal contains text that resembles diff metadata and a comment.
+	const rawLines = "let count = 0;\n++ count; const message = `example\r\n\n@@ details\n// @ts-ignore is plain text\n`;\nvoid message;"
+	for _, tc := range []patchlessGateCase{
 		{name: "complete marker-free source", status: "modified", source: clean},
+		{name: "source scan preserves template state", status: "modified", filename: "main.js", source: rawLines},
+		{name: "source records arrive once in order", status: "modified", filename: "main.js", source: rawLines, traceSource: true},
 		{name: "removed file exempt", status: "removed"},
 		{name: "pure rename exempt", status: "renamed"},
 		{name: "complete file contains a marker", status: "modified", source: marker, diagnostic: "could not establish complete marker evidence"},
@@ -1085,17 +1089,35 @@ func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 		{name: "changed head", status: "modified", source: clean, driftingHead: true, diagnostic: "exact pull request snapshot could not be verified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runPatchlessGateFixture(t, gate.Run, tc.status, tc.source, tc.diagnostic, tc.alterContent, tc.driftingHead)
+			runPatchlessGateFixture(t, gate.Run, tc)
 		})
 	}
 }
 
-func runPatchlessGateFixture(t *testing.T, gate, status, source, diagnostic string, alterContent, driftingHead bool) {
+type patchlessGateCase struct {
+	name, status, filename, source, diagnostic string
+	alterContent, driftingHead, traceSource    bool
+}
+
+func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
 	t.Helper()
 	dir := t.TempDir()
+	filename := tc.filename
+	if filename == "" {
+		filename = "main.go"
+	}
+	source := tc.source
+	tracePath := filepath.Join(dir, "scanned-lines")
+	if tc.traceSource {
+		const scanStart = `function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {`
+		if strings.Count(gate, scanStart) != 1 {
+			t.Fatal("cannot locate the production source-line scanner")
+		}
+		gate = strings.Replace(gate, scanStart, scanStart+"\n  "+`print content > ENVIRON["SCANNED_LINES"]`, 1)
+	}
 	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	reportedHead := head
-	if driftingHead {
+	if tc.driftingHead {
 		reportedHead = strings.Repeat("c", 40)
 	}
 	hash := exec.Command("git", "hash-object", "--stdin", "--no-filters")
@@ -1107,23 +1129,23 @@ func runPatchlessGateFixture(t *testing.T, gate, status, source, diagnostic stri
 	}
 	sha := strings.TrimSpace(string(identity))
 	additions, deletions := 0, 0
-	switch status {
+	switch tc.status {
 	case "modified":
 		additions = 1
 	case "removed":
 		deletions = 5000
 	}
 	files, err := json.Marshal([]map[string]any{{
-		"filename": "main.go", "sha": sha, "status": status, "additions": additions, "deletions": deletions,
+		"filename": filename, "sha": sha, "status": tc.status, "additions": additions, "deletions": deletions,
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if alterContent {
+	if tc.alterContent {
 		source = strings.Replace(source, "42", "41", 1)
 	}
 	contents, err := json.Marshal(map[string]any{
-		"type": "file", "path": "main.go", "sha": sha, "size": len(source),
+		"type": "file", "path": filename, "sha": sha, "size": len(source),
 		"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(source)) + "\n",
 	})
 	if err != nil {
@@ -1140,7 +1162,7 @@ case "$*" in
   "api repos/octo/lopper/pulls/1 --jq [.base.sha, .head.sha, .changed_files] | @tsv")
     printf '%s\t%s\t1\n' "$PR_BASE_SHA" "$REPORTED_HEAD";;
   "api repos/octo/lopper/pulls/1/files --paginate") printf '%s\n' "$FILES";;
-  "api --method GET repos/octo/lopper/contents/main.go -f ref=$PR_HEAD_SHA")
+  "api --method GET repos/octo/lopper/contents/$FILENAME -f ref=$PR_HEAD_SHA")
     printf '%s\n' "$CONTENTS";;
   *) exit 1;;
 esac
@@ -1149,14 +1171,24 @@ esac
 		"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR": dir,
 		"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "1", "PR_BASE_SHA": base, "PR_HEAD_SHA": head,
 		"REPORTED_HEAD": reportedHead, "FILES": string(files), "CONTENTS": string(contents),
+		"FILENAME": filename, "SCANNED_LINES": tracePath,
 		"SUPPRESSIONS_FILE": filepath.Join(dir, "absent.json"),
 	})
-	if diagnostic != "" {
-		if err == nil || !strings.Contains(output, diagnostic) {
-			t.Fatalf("expected rejection with %q, got %v:\n%s", diagnostic, err, output)
+	if tc.diagnostic != "" {
+		if err == nil || !strings.Contains(output, tc.diagnostic) {
+			t.Fatalf("expected rejection with %q, got %v:\n%s", tc.diagnostic, err, output)
 		}
 	} else if err != nil || !strings.Contains(output, "No inline suppressions were recorded") {
 		t.Fatalf("expected complete marker-free evidence to pass, got %v:\n%s", err, output)
+	}
+	if tc.traceSource {
+		scanned, err := os.ReadFile(tracePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(scanned), tc.source+"\n"; got != want {
+			t.Fatalf("scanner records = %q, want each original record in order: %q", got, want)
+		}
 	}
 }
 
