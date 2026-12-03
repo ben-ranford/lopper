@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/ben-ranford/lopper/internal/benchinit"
 )
@@ -82,7 +83,23 @@ func changedPackages(before, after *compilerSide, root string, plan movePlan) ([
 	if !sameSet(left, plan.BaseChanged) || !sameSet(right, plan.HeadChanged) {
 		return nil, nil, fmt.Errorf("reviewed changed package inventory differs from linked inputs: base=%v head=%v", left, right)
 	}
+	if !slices.Equal(retainedInitializationOrder(before, after, root), retainedInitializationOrder(after, before, root)) {
+		return nil, nil, fmt.Errorf("retained package initialization order differs")
+	}
 	return left, right, nil
+}
+
+func retainedInitializationOrder(side, other *compilerSide, generated string) []string {
+	var order []string
+	for _, pkg := range side.inventory.Packages {
+		if pkg.Variant == generated {
+			continue
+		}
+		if previous, ok := other.variants[pkg.Variant]; ok && recordsEqual(pkg, previous) {
+			order = append(order, pkg.Variant)
+		}
+	}
+	return order
 }
 
 func prepareSide(ctx context.Context, side *compilerSide, changed []string, pairs, moves []benchinit.Pair, aliases []alias, base bool) ([]*benchinit.Package, error) {

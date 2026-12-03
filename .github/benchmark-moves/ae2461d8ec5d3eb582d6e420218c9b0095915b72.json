@@ -1,0 +1,353 @@
+{
+  "Schema": "benchmark-initializer-move-v1",
+  "Package": "github.com/ben-ranford/lopper/internal/report",
+  "Selection": "^(BenchmarkFormatLargeTable)$",
+  "BaseChanged": [
+    "github.com/ben-ranford/lopper/internal/report [github.com/ben-ranford/lopper/internal/report.test]"
+  ],
+  "HeadChanged": [
+    "github.com/ben-ranford/lopper/internal/collections",
+    "github.com/ben-ranford/lopper/internal/report/scoring",
+    "github.com/ben-ranford/lopper/internal/report/internal/domain",
+    "github.com/ben-ranford/lopper/internal/report/baseline",
+    "github.com/ben-ranford/lopper/internal/report/render",
+    "github.com/ben-ranford/lopper/internal/report [github.com/ben-ranford/lopper/internal/report.test]",
+    "github.com/ben-ranford/lopper/internal/report_test [github.com/ben-ranford/lopper/internal/report.test]"
+  ],
+  "Initializers": [
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "defaultRemovalCandidateWeights"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/scoring",
+        "Name": "defaultRemovalCandidateWeights"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "orderedConfidenceReasonCodeValues"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/scoring",
+        "Name": "orderedConfidenceReasonCodeValues"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "pypiPackageSeparatorRe"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/internal/domain",
+        "Name": "pypiPackageSeparatorRe"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "purlTypeRe"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/internal/domain",
+        "Name": "purlTypeRe"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "analyseCSVHeader"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "analyseCSVHeader"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "analyseCSVIdentityHeader"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "analyseCSVIdentityHeader"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "prCommentTablePairs"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "prCommentTablePairs"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "prCommentCodePairs"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "prCommentCodePairs"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "prCommentTableReplacer"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "prCommentTableReplacer"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "prCommentCodeReplacer"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "prCommentCodeReplacer"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "tableWarningReplacer"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "tableWarningReplacer"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "summarySectionTemplate"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "summarySectionTemplate"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "effectiveThresholdsSectionTemplate"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "effectiveThresholdsSectionTemplate"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "languageBreakdownSectionTemplate"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "languageBreakdownSectionTemplate"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "cycloneDXVEXJustificationValues"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "cycloneDXVEXJustificationValues"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrBaselineMissing"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrMissing"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrBaselineAmbiguousIdentityBridge"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrAmbiguousIdentityBridge"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrBaselineAlreadyExists"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrAlreadyExists"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrBaselineKeyMismatch"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrKeyMismatch"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrIncompleteUsageCoverage"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrIncompleteUsageCoverage"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "baselineSnapshots"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "baselineSnapshots"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrUnknownFormat"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "ErrUnknownFormat"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "sharedIdentityNormalizationCases"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "sharedIdentityNormalizationCases"
+      }
+    }
+  ],
+  "Moves": [
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ValidateBaselineSnapshotKey"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ValidateSnapshotKey"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "normalizeSnapshotReport"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "normalizeSnapshotReport"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "repairSnapshotReport"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "repairSnapshotReport"
+      }
+    },
+    {
+      "Before": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "unsupportedBaselineSnapshotSchemaError"
+      },
+      "After": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "unsupportedBaselineSnapshotSchemaError"
+      }
+    }
+  ],
+  "HeadAliases": [
+    {
+      "Alias": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrBaselineMissing"
+      },
+      "Target": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrMissing"
+      }
+    },
+    {
+      "Alias": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrBaselineAmbiguousIdentityBridge"
+      },
+      "Target": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrAmbiguousIdentityBridge"
+      }
+    },
+    {
+      "Alias": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrBaselineAlreadyExists"
+      },
+      "Target": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrAlreadyExists"
+      }
+    },
+    {
+      "Alias": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrBaselineKeyMismatch"
+      },
+      "Target": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrKeyMismatch"
+      }
+    },
+    {
+      "Alias": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrIncompleteUsageCoverage"
+      },
+      "Target": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/baseline",
+        "Name": "ErrIncompleteUsageCoverage"
+      }
+    },
+    {
+      "Alias": {
+        "Package": "github.com/ben-ranford/lopper/internal/report",
+        "Name": "ErrUnknownFormat"
+      },
+      "Target": {
+        "Package": "github.com/ben-ranford/lopper/internal/report/render",
+        "Name": "ErrUnknownFormat"
+      }
+    }
+  ]
+}

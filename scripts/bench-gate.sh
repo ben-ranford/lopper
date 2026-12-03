@@ -359,16 +359,56 @@ write_benchmark_initialization_inventory() {
 	init_revision=$(git rev-parse --verify HEAD) || return 1;
 	init_key=$(printf '%s\n' "$init_pkg" | git hash-object --stdin) || return 1;
 	init_environment="$bench_dir/initialization-environment.json";
-	init_graph="$bench_dir/initialization-graph.json";
+	init_graph="$bench_dir/$init_role-$init_key-graph.json";
 	init_inventory="$bench_dir/initialization-inventory.json";
 	if ! GOFLAGS=-buildvcs=false run_validated_go "benchmark $init_role initialization environment for '$init_pkg'" env -json GOVERSION GOHOSTOS GOOS GOARCH GOAMD64 GOARM64 GOEXPERIMENT GOTOOLDIR CGO_ENABLED CGO_CFLAGS CGO_CPPFLAGS CGO_CXXFLAGS CGO_LDFLAGS > "$init_environment" ||
 		! GOFLAGS=-buildvcs=false run_validated_go "benchmark $init_role initialization inputs for '$init_pkg'" list -deps -test -compiled -export -json "$init_pkg" > "$init_graph" ||
 		! "$benchmark_harness_selector_bin" init-inventory "$init_environment" "$init_pkg" "$init_revision" "$init_selection" "$GO_TEST_LDFLAGS" "$expected_go_bin_fingerprint" < "$init_graph" > "$init_inventory"; then
 		return 1;
 	fi;
-	init_destination="$init_evidence_dir/$init_role-$init_revision-$init_key.json";
+	init_destination="$bench_dir/$init_role-$init_revision-$init_key.json";
 	mv -f "$init_inventory" "$init_destination" || return 1;
 	printf 'Benchmark initialization evidence: %s\n' "$init_destination";
+};
+# A plan can authorize only the workload whose digest names the protected blob.
+# Read the policy and build the verifier from the exact comparison base.
+load_benchmark_move_plan() {
+	move_policy=".github/benchmark-moves/${workload_fingerprint#git-hash-object:}.json";
+	move_entry=$(git --no-replace-objects ls-tree "$base_commit" -- "$move_policy") || return 1;
+	case "$move_entry" in
+		"100644 blob "*) ;;
+		*) return 1 ;;
+	esac;
+	move_blob=$(git --no-replace-objects rev-parse --verify "$base_commit:$move_policy") || return 1;
+	git --no-replace-objects cat-file blob "$move_blob" > "$bench_dir/move-plan.json" || return 1;
+};
+
+verify_benchmark_move() {
+	move_verifier="$bench_dir/benchinit";
+	if [ ! -x "$move_verifier" ]; then
+		(cd "$base_tree" && GOWORK=off GOFLAGS='-buildvcs=false -mod=readonly' run_validated_go "protected benchmark move verifier build" build -trimpath -o "$move_verifier" ./tools/benchinit) || return 1;
+	fi;
+	move_plan_digest=$("$benchmark_harness_selector_bin" sha256 "$bench_dir/move-plan.json") || return 1;
+	set -- -plan "$bench_dir/move-plan.json" -plan-sha256 "$move_plan_digest" \
+		-base-tree "$base_tree" -base-revision "$base_commit" -head-tree "$PWD" -head-revision "$init_revision";
+	for move_side in base head; do
+		case "$move_side" in
+			base) move_revision="$base_commit" ;;
+			head) move_revision="$init_revision" ;;
+		esac;
+		move_inventory="$bench_dir/$move_side-$move_revision-$init_key.json";
+		move_graph="$bench_dir/$move_side-$init_key-graph.json";
+		move_inventory_digest=$("$benchmark_harness_selector_bin" sha256 "$move_inventory") || return 1;
+		move_graph_digest=$("$benchmark_harness_selector_bin" sha256 "$move_graph") || return 1;
+		set -- "$@" "-$move_side-inventory" "$move_inventory" "-$move_side-inventory-sha256" "$move_inventory_digest" \
+			"-$move_side-graph" "$move_graph" "-$move_side-graph-sha256" "$move_graph_digest";
+	done;
+	move_proof="$bench_dir/proof-$init_key.json";
+	"$move_verifier" "$@" > "$move_proof" || return 1;
+	move_proof_digest=$("$benchmark_harness_selector_bin" sha256 "$move_proof") || return 1;
+	cat "$move_proof" || return 1;
+	printf '\nReviewed benchmark move for %s (%s)\n\n- Base %s, harness %s\n- Head %s, harness %s\n- Workload %s\n- Base policy %s, blob %s, %s\n- Verified compiler proof %s (full JSON in the benchmark log)\n' \
+		"$bench_pkg" "$bench_selection" "$base_commit" "$base_harness_fingerprint" "$init_revision" "$harness_fingerprint" "$workload_fingerprint" "$move_policy" "$move_blob" "$move_plan_digest" "$move_proof_digest" >> "$bench_dir/move-summary.md";
 };
 format_benchmark_definition() {
 	invocation_pkg="$1";
@@ -469,6 +509,14 @@ func main() {
 }
 
 func runHarness() error {
+	if len(os.Args) == 3 && os.Args[1] == "sha256" {
+		value, err := initFileSHA256(os.Args[2])
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, value)
+		return err
+	}
 	if len(os.Args) == 6 && os.Args[1] == "init-delta" {
 		return writeInitDelta(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Stdout)
 	}
@@ -509,8 +557,8 @@ func runHarness() error {
 	return writeHarnessEnvelope(os.Stdout, os.Args[2], rows)
 }
 
-// The initialization inventory is diagnostic, never an admission input. It
-// records the selected compiler inputs and a source-level schedule, including
+// The inventory supplies compiler inputs for diagnostics and typed move verification.
+// It records the selected compiler inputs and a source-level schedule, including
 // packages whose compiler- or native-generated behavior is opaque.
 type initGraphPackage struct {
 	ImportPath, Name, Dir, ForTest, Export string
@@ -2238,6 +2286,7 @@ done < "$bench_definitions_tmp";
 if ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit" >/dev/null); then
 	fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
 fi;
+: > "$bench_dir/base-definitions.tsv";
 init_evidence_dir="";
 if [ -n "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ]; then
 	if ! mkdir -p "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ||
@@ -2252,13 +2301,29 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint w
 	base_harness_fingerprint=$(printf '%s\n' "$base_fingerprints" | cut -f 1);
 	base_workload_fingerprint=$(printf '%s\n' "$base_fingerprints" | cut -f 2);
 	printf 'Benchmark workload evidence: package=%s selection=%s base=%s head=%s\n' "$bench_pkg" "$bench_selection" "$base_workload_fingerprint" "$workload_fingerprint";
-	if [ -n "$init_evidence_dir" ]; then
+	move_plan_available=0;
+	if [ "$base_harness_fingerprint" != "$harness_fingerprint" ] &&
+		[ "$base_workload_fingerprint" = "$workload_fingerprint" ] && load_benchmark_move_plan; then
+		move_plan_available=1;
+	fi;
+	if [ -n "$init_evidence_dir" ] || [ "$move_plan_available" = 1 ]; then
 		if ! write_benchmark_initialization_inventory head "$bench_pkg" "$bench_selection" ||
-			! (cd "$base_tree" && write_benchmark_initialization_inventory base "$bench_pkg" "$bench_selection") ||
-			! "$benchmark_harness_selector_bin" init-delta "$init_evidence_dir/base-$base_commit-$init_key.json" "$init_destination" "$base_commit" "$init_revision" > "$bench_dir/initialization-delta.json" ||
-			! mv "$bench_dir/initialization-delta.json" "$init_evidence_dir/delta-$base_commit-$init_revision-$init_key.json"; then
+			! (cd "$base_tree" && write_benchmark_initialization_inventory base "$bench_pkg" "$bench_selection"); then
 			fail_invalid_memory_gate "ordered benchmark initialization evidence could not be resolved for package '$bench_pkg'.";
 		fi;
+	fi;
+	if [ -n "$init_evidence_dir" ]; then
+		base_inventory="$bench_dir/base-$base_commit-$init_key.json";
+		if ! "$benchmark_harness_selector_bin" init-delta "$base_inventory" "$init_destination" "$base_commit" "$init_revision" > "$bench_dir/initialization-delta.json" ||
+			! cp "$base_inventory" "$init_destination" "$init_evidence_dir/" ||
+			! cp "$bench_dir/initialization-delta.json" "$init_evidence_dir/delta-$base_commit-$init_revision-$init_key.json"; then
+			fail_invalid_memory_gate "ordered benchmark initialization evidence could not be saved for package '$bench_pkg'.";
+		fi;
+	fi;
+	printf '%s\t%s\t%s\n' "$bench_pkg" "$bench_selection" "$base_harness_fingerprint" >> "$bench_dir/base-definitions.tsv";
+	if [ "$move_plan_available" = 1 ]; then
+		verify_benchmark_move || fail_invalid_memory_gate "protected benchmark move for package '$bench_pkg' could not be verified.";
+		continue;
 	fi;
 	if [ "$base_harness_fingerprint" != "$harness_fingerprint" ]; then
 		if [ "$MEMORY_BENCH_ENFORCE" = "0" ]; then
@@ -2267,7 +2332,7 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint w
 		fail_invalid_memory_gate "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
 	fi;
 done < "$bench_definitions_tmp";
-while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
+while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; do
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
 	printf "Applied base benchmark definition: %s\n" "$definition_metadata";
 	printf "Applied base benchmark definition: %s\n" "$definition_metadata" >> "$base_output_tmp";
@@ -2280,7 +2345,7 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint w
 	cat "$bench_run_output_tmp";
 	cat "$bench_run_output_tmp" >> "$base_output_tmp";
 	rm -f "$bench_run_output_tmp";
-done < "$bench_definitions_tmp";
+done < "$bench_dir/base-definitions.tsv";
 cp "$base_output_tmp" "$BENCH_BASE_OUTPUT";
 while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
@@ -2305,6 +2370,9 @@ set +e;
 "$benchdelta_bin" -base "$BENCH_BASE_OUTPUT" -head "$BENCH_HEAD_OUTPUT" -max-bytes-pct "$MEMORY_BENCH_MAX_BYTES_PCT" -max-allocs-pct "$MEMORY_BENCH_MAX_ALLOCS_PCT" -summary-out "$MEMORY_BENCH_SUMMARY";
 status=$?;
 set -e;
+if [ -f "$bench_dir/move-summary.md" ]; then
+	cat "$bench_dir/move-summary.md" >> "$MEMORY_BENCH_SUMMARY" || fail_invalid_memory_gate "benchmark move evidence could not be attached to the summary.";
+fi;
 write_memory_bench_status "$status";
 if [ "$MEMORY_BENCH_ENFORCE" = "0" ] && [ "$status" -eq 1 ]; then
 	exit 0;

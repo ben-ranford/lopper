@@ -467,6 +467,17 @@ Memory benchmark approval:
 - Regressions are still blocked unless a maintainer applies the `memory-approved` label.
 - Newly added benchmarks are reported but not gated until the same benchmark name exists on both the base and head refs, which keeps first-rollout noise manageable.
 
+A package move can change initialization dependencies while the benchmark and its fixtures stay the same.
+For this case, land a reviewed movement plan on the comparison base before the package move.
+Store the plan in `.github/benchmark-moves/<workload-hash>.json` using the workload hash printed by `make bench-gate`.
+List the changed package variants, initializer pairs, moved symbols, and facade aliases.
+The gate uses the plan and verifier from the exact base revision. A plan added only on the feature branch cannot qualify that change.
+
+The gate checks the workload on both revisions, the compiler inputs, retained initialization order, and the mapped initializers.
+A verified move runs the same allocation measurements and thresholds as other changes.
+The PR summary records the revisions, both harness fingerprints, and the policy and proof digests.
+The benchmark job log includes the full compiler proof.
+
 On pull requests, if the coverage gate fails, CI posts/updates a PR comment with total coverage and any packages that fell below the per-package minimum.
 The 98% minimum is intentionally enforced in both `Makefile` and CI workflow config for the combined gate and the per-package gate to keep local and CI behavior aligned.
 

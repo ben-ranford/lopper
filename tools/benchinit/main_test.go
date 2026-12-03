@@ -163,6 +163,57 @@ func TestChangedPackageCoverageCannotOmitInitialization(t *testing.T) {
 	}
 }
 
+func TestChangedPackagesPreservesRetainedInitializationOrder(t *testing.T) {
+	const root = "example.test"
+	stable := packageRecord{Variant: "example/stable", ExportSHA256: "base-archive",
+		Inputs: []inputRecord{{Kind: "compiled-go", Path: "stable.go", SHA256: "stable-source"}}}
+	stableHead := stable
+	stableHead.ExportSHA256 = "head-archive"
+	opaque := packageRecord{Variant: "opaque", ExportSHA256: "opaque-archive", Opaque: []string{"toolchain"}}
+	opaqueHead := opaque
+	opaqueHead.ExportSHA256 = "different-opaque-archive"
+	otherStable := packageRecord{Variant: "example/other"}
+	otherOpaque := packageRecord{Variant: "opaque/other", Opaque: []string{"assembly"}}
+	old := packageRecord{Variant: "example/old"}
+	moved := packageRecord{Variant: "example/new"}
+	generated := packageRecord{Variant: root, Imports: []string{old.Variant}, Inputs: []inputRecord{{Path: "base-generated.go"}}}
+	generatedHead := packageRecord{Variant: root, Imports: []string{moved.Variant}, Inputs: []inputRecord{{Path: "head-generated.go"}}}
+
+	side := func(packages ...packageRecord) *compilerSide {
+		result := &compilerSide{inventory: initInventory{Packages: packages}, variants: make(map[string]packageRecord)}
+		for _, pkg := range packages {
+			result.variants[pkg.Variant] = pkg
+		}
+		return result
+	}
+	before := side(stable, otherStable, old, opaque, otherOpaque, generated)
+	plan := movePlan{BaseChanged: []string{old.Variant}, HeadChanged: []string{moved.Variant}}
+	for _, tc := range []struct {
+		name string
+		head *compilerSide
+		want string
+	}{
+		{"mapped move with unchanged retained order", side(stableHead, otherStable, opaque, moved, otherOpaque, generatedHead), ""},
+		{"source-stable order changed", side(otherStable, stableHead, opaque, moved, otherOpaque, generatedHead), "retained package initialization order differs"},
+		{"opaque order changed", side(stableHead, otherStable, otherOpaque, moved, opaque, generatedHead), "retained package initialization order differs"},
+		{"opaque crosses source-stable", side(stableHead, opaque, otherStable, moved, otherOpaque, generatedHead), "retained package initialization order differs"},
+		{"opaque archive changed", side(stableHead, otherStable, opaqueHead, moved, otherOpaque, generatedHead), "changed opaque"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left, right, err := changedPackages(before, tc.head, root, plan)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("wanted %q, got %v", tc.want, err)
+				}
+				return
+			}
+			if err != nil || !sameSet(left, plan.BaseChanged) || !sameSet(right, plan.HeadChanged) {
+				t.Fatalf("covered move rejected or changed: %v %v %v", left, right, err)
+			}
+		})
+	}
+}
+
 func TestAliasTargetsMustBeCompared(t *testing.T) {
 	before, after := benchinit.Symbol{Package: "fixture", Name: "left"}, benchinit.Symbol{Package: "fixture", Name: "right"}
 	pairs := []benchinit.Pair{{Before: before, After: after}}
