@@ -70,6 +70,12 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 	if err != nil {
 		return moveProof{}, err
 	}
+	if err := verifyLinknameSources(before, after); err != nil {
+		return moveProof{}, fmt.Errorf("base linked sources: %w", err)
+	}
+	if err := verifyLinknameSources(after, before); err != nil {
+		return moveProof{}, fmt.Errorf("head linked sources: %w", err)
+	}
 	callbacks, err := verifyFunctionStorage(ctx, forms, root, before, after)
 	if err != nil {
 		return moveProof{}, err

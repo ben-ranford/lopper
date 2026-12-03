@@ -86,17 +86,7 @@ func (cs *compilerSide) readSources(ctx context.Context, pkg compilerPackage, en
 }
 
 func (cs *compilerSide) readSource(ctx context.Context, pkg compilerPackage, name string, record inputRecord, kind string, index int) (benchinit.Source, error) {
-	generated := false
-	relative := filepath.ToSlash(name)
-	if filepath.IsAbs(name) {
-		relativeName, err := filepath.Rel(pkg.Dir, name)
-		if err == nil && filepath.IsLocal(relativeName) && relativeName != "." {
-			relative = filepath.ToSlash(relativeName)
-		} else {
-			generated = true
-			relative = fmt.Sprintf("@generated/%s/%04d", kind, index)
-		}
-	}
+	relative, generated := compilerSourceName(pkg.Dir, name, kind, index)
 	if relative != record.Path || !fs.ValidPath(relative) || relative == "." {
 		return benchinit.Source{}, fmt.Errorf("compiler source path or order differs")
 	}
@@ -123,6 +113,21 @@ func (cs *compilerSide) readSource(ctx context.Context, pkg compilerPackage, nam
 		return benchinit.Source{}, fmt.Errorf("source bytes do not match the compiler inventory")
 	}
 	return benchinit.Source{Name: relative, Bytes: data, SHA256: digest}, nil
+}
+
+func compilerSourceName(dir, name, kind string, index int) (string, bool) {
+	generated := false
+	relative := filepath.ToSlash(name)
+	if filepath.IsAbs(name) {
+		relativeName, err := filepath.Rel(dir, name)
+		if err == nil && filepath.IsLocal(relativeName) && relativeName != "." {
+			relative = filepath.ToSlash(relativeName)
+		} else {
+			generated = true
+			relative = fmt.Sprintf("@generated/%s/%04d", kind, index)
+		}
+	}
+	return relative, generated
 }
 
 func (cs *compilerSide) readGitInput(ctx context.Context, dir, file string, minBytes int64) ([]byte, error) {
