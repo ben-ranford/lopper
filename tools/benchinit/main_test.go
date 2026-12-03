@@ -29,6 +29,11 @@ func TestReadPlanRejectsUnapprovedOrAmbiguousInput(t *testing.T) {
 		name, contents, digest, want string
 	}{
 		{"valid", valid, "", ""},
+		{"non-UTF-8 text", string([]byte{0xff}), "", "not valid UTF-8"},
+		{"empty file", "", "", "EOF"},
+		{"excess nesting", strings.Repeat("[", 34) + "0" + strings.Repeat("]", 34), "", "nesting limit"},
+		{"invalid object key", "{false:1}", "", "movement plan:"},
+		{"truncated object", "{", "", "movement plan:"},
 		{"wrong digest", valid, sha256Digest([]byte("different")), "does not match"},
 		{"unknown input", strings.Replace(valid, `"Package":"fixture",`, `"Revision":"mutable","Package":"fixture",`, 1), "", "unknown field"},
 		{"duplicate top-level key", strings.Replace(valid, `"Package":"fixture",`, `"Package":"fixture","package":"other",`, 1), "", "duplicate movement plan key"},
@@ -190,6 +195,29 @@ func TestCallbackMappingsMustBeUsedOnce(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if err := verifySymbolMoves(c.moves, c.callbacks); err == nil {
 				t.Fatal("accepted unverifiable callback movement")
+			}
+		})
+	}
+}
+
+func TestRunRejectsIncompleteInvocation(t *testing.T) {
+	valid := fixture(t, "plan.json", `{"Schema":"benchmark-initializer-move-v1","Package":"fixture","Selection":"^BenchmarkExample$","Initializers":[{"Before":{"Package":"fixture","Name":"old"},"After":{"Package":"fixture","Name":"new"}}]}`)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown flag", []string{"-unknown"}, "flag provided"},
+		{"positional argument", []string{"unexpected"}, "unexpected positional"},
+		{"missing plan", nil, "digest are required"},
+		{"missing file", []string{"-plan", filepath.Join(t.TempDir(), "absent"), "-plan-sha256", valid.digest}, "movement plan:"},
+		{"missing checkout", []string{"-plan", valid.path, "-plan-sha256", valid.digest}, "base compiler evidence:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			err := run(tc.args, &output, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || output.Len() != 0 {
+				t.Fatalf("error=%v, output=%s", err, output.String())
 			}
 		})
 	}

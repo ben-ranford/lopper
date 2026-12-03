@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"go/importer"
@@ -111,14 +112,11 @@ func (side *compilerSide) readSource(ctx context.Context, pkg compilerPackage, n
 	if err != nil {
 		return benchinit.Source{}, err
 	}
-	if sha256Digest(data) != record.SHA256 {
+	digest := sha256.Sum256(data)
+	if "sha256:"+hex.EncodeToString(digest[:]) != record.SHA256 {
 		return benchinit.Source{}, fmt.Errorf("source bytes do not match the compiler inventory")
 	}
-	digest, err := hex.DecodeString(strings.TrimPrefix(record.SHA256, "sha256:"))
-	if err != nil || len(digest) != 32 {
-		return benchinit.Source{}, fmt.Errorf("source inventory has invalid SHA-256")
-	}
-	return benchinit.Source{Name: relative, Bytes: data, SHA256: [32]byte(digest)}, nil
+	return benchinit.Source{Name: relative, Bytes: data, SHA256: digest}, nil
 }
 
 func (side *compilerSide) readGitSource(ctx context.Context, dir, file string) ([]byte, error) {
@@ -126,7 +124,17 @@ func (side *compilerSide) readGitSource(ctx context.Context, dir, file string) (
 	if err != nil {
 		return nil, err
 	}
-	relative, err := filepath.Rel(tree, dir)
+	// The Go compiler can report a physical path for a checkout reached
+	// through a directory alias (for example /var on macOS).
+	tree, err = filepath.EvalSymlinks(tree)
+	if err != nil {
+		return nil, err
+	}
+	compilerDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	relative, err := filepath.Rel(tree, compilerDir)
 	if err != nil || !filepath.IsLocal(relative) {
 		return nil, fmt.Errorf("selected compiler source is outside the requested Git checkout")
 	}
