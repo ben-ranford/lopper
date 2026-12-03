@@ -8,6 +8,11 @@ import (
 )
 
 func CountUsage(content []byte, imports []ImportRecord) map[string]int {
+	scannable := MaskCommentsAndStringsWithProfile(content, inferMaskProfile(imports))
+	return countImportUsage(scannable, imports, true)
+}
+
+func countImportUsage(scannable []byte, imports []ImportRecord, subtractDeclarations bool) map[string]int {
 	importCount := make(map[string]int)
 	hasUnicodeLocal := false
 	for _, imported := range imports {
@@ -19,13 +24,14 @@ func CountUsage(content []byte, imports []ImportRecord) map[string]int {
 	}
 
 	usage := make(map[string]int, len(importCount))
-	scannable := MaskCommentsAndStringsWithProfile(content, inferMaskProfile(imports))
 	if hasUnicodeLocal || containsNonASCIIBytes(scannable) {
 		scanUnicodeTokenUsage(scannable, importCount, usage)
 	} else {
 		scanTokenUsage(scannable, importCount, usage)
 	}
-	subtractDeclarationTokenHits(scannable, imports, usage)
+	if subtractDeclarations {
+		subtractDeclarationTokenHits(scannable, imports, usage)
+	}
 	clampUsageCounts(importCount, usage)
 	return usage
 }

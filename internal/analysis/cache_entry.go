@@ -68,6 +68,7 @@ func (c *analysisCache) prepareEntryWithSchemaVersionAndIsolationRoots(req Reque
 	switch adapterID {
 	case "jvm", kotlinAndroidLanguageName:
 		baseKey["gradleDiscoveryPolicy"] = "strict-v1-file32MiB-total256MiB"
+		baseKey["javaImportLocations"] = "logical-lines-v1"
 	case "swift":
 		baseKey["swiftUsagePolicy"] = "v2"
 	}

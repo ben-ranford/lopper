@@ -2,75 +2,137 @@ package shared
 
 import (
 	"bytes"
-	"path/filepath"
 	"strings"
 )
 
 // JVMSourceLines exposes logical source lines and keeps the original byte positions for reports.
 type JVMSourceLines struct {
-	Content  []byte
-	filePath string
-	physical []byte
+	raw         []byte
+	filePath    string
+	javaSource  bool
+	javaCode    []byte
+	javaOffsets []javaImportOffset
 }
 
 func NewJVMSourceLines(raw []byte, filePath string) JVMSourceLines {
-	source := JVMSourceLines{Content: raw, filePath: filePath}
-	if !strings.EqualFold(filepath.Ext(filePath), ".java") || !bytes.ContainsAny(raw, "\r\\") {
+	source := JVMSourceLines{raw: raw, filePath: filePath, javaSource: isJavaImportSource(filePath)}
+	if !source.javaSource {
 		return source
 	}
-	code, offsets := javaImportLexicalSource(raw)
-	positions := importSourceMask{offsets: offsets}
-	for i := 0; i < len(code); {
-		next := bytes.IndexAny(code[i:], "\r\n")
-		if next < 0 {
-			break
-		}
-		i += next
-		start := positions.rawIndex(i)
-		if hasBytePrefix(code, i, '\r', '\n') {
-			i++
-		}
-		i++
-		end := positions.rawIndex(i)
-		if raw[end-1] == '\n' && (end-start == 1 || end-start == 2 && raw[start] == '\r') {
-			continue
-		}
-		if len(source.physical) == 0 {
-			source.physical = raw
-			source.Content = bytes.Clone(raw)
-		}
-		// Preserve byte offsets by placing one LF at the end of the entire terminator.
-		for j := start; j < end-1; j++ {
-			source.Content[j] = ' '
-		}
-		source.Content[end-1] = '\n'
+
+	code, offsets := translateJavaImportSource(raw, true)
+	if len(offsets) == 0 {
+		code = bytes.Clone(code)
 	}
+	mask := importSourceMask{raw: code, code: code}
+	scanImportCode(&mask, true, true, true)
+	normalizeJavaImportLineEndings(code)
+	source.javaCode, source.javaOffsets = code, offsets
 	return source
 }
 
+func normalizeJavaImportLineEndings(code []byte) {
+	for i, value := range code {
+		if value != '\r' {
+			continue
+		}
+		if hasBytePrefix(code, i, '\r', '\n') {
+			code[i] = ' '
+		} else {
+			code[i] = '\n'
+		}
+	}
+}
+
+func (s *JVMSourceLines) Package(parse func([]byte) string) string {
+	if s.javaSource {
+		return parse(s.javaCode)
+	}
+	return parse(s.raw)
+}
+
 func (s *JVMSourceLines) ParseImports(parse func(string) (ImportRecord, bool)) []ImportRecord {
-	masked := MaskJVMImportSource(s.Content, s.filePath)
+	if s.javaSource {
+		return s.parseJavaImports(parse)
+	}
+
+	masked := MaskJVMImportSource(s.raw, s.filePath)
 	records := make([]ImportRecord, 0)
-	row, column, start := 1, 1, 0
+	row := 1
 	for line := range strings.SplitSeq(string(masked), "\n") {
 		if record, ok := parse(line); ok {
-			record.Location = Location(s.filePath, row, column+FirstContentColumn(line)-1)
+			record.Location = LocationFromLine(s.filePath, row-1, line)
 			records = append(records, record)
 		}
-		end := start + len(line) + 1
-		if len(s.physical) == 0 {
-			row++
-		} else if end <= len(s.physical) {
-			// One logical terminator can contain at most one physical CR, LF or CRLF.
-			last := bytes.LastIndexAny(s.physical[start:end], "\r\n")
-			if last < 0 {
-				column += end - start
-			} else {
-				row++
-				column = end - start - last
-			}
-		}
-		start = end
+		row++
 	}
 	return records
+}
+
+func (s *JVMSourceLines) parseJavaImports(parse func(string) (ImportRecord, bool)) []ImportRecord {
+	records := make([]ImportRecord, 0)
+	positions := importSourceMask{offsets: s.javaOffsets}
+	physical := javaImportPosition{line: 1, column: 1}
+	start := 0
+	for line := range strings.SplitSeq(string(s.javaCode), "\n") {
+		if record, ok := parse(line); ok {
+			indent := len(line) - len(strings.TrimLeft(line, " \t\f"))
+			offset := positions.rawIndex(start + indent)
+			physical.advance(s.raw, offset)
+			record.Location = Location(s.filePath, physical.line, physical.column)
+			records = append(records, record)
+		}
+		start += len(line) + 1
+	}
+	return records
+}
+
+type javaImportPosition struct {
+	offset, line, column int
+}
+
+func (p *javaImportPosition) advance(raw []byte, next int) {
+	for p.offset < next {
+		switch raw[p.offset] {
+		case '\r':
+			if hasBytePrefix(raw, p.offset, '\r', '\n') {
+				p.offset++
+			}
+			fallthrough
+		case '\n':
+			p.line++
+			p.column = 1
+		default:
+			p.column++
+		}
+		p.offset++
+	}
+}
+
+func (s *JVMSourceLines) CountUsage(imports []ImportRecord, countKotlin func([]byte, []ImportRecord) map[string]int) map[string]int {
+	if !s.javaSource {
+		return countKotlin(s.raw, imports)
+	}
+
+	scannable := bytes.Clone(s.javaCode)
+	for line := range bytes.SplitSeq(scannable, []byte{'\n'}) {
+		for isJavaDirectiveLine(line) {
+			end := bytes.IndexByte(line, ';') + 1
+			if end == 0 {
+				end = len(line)
+			}
+			for i := range line[:end] {
+				line[i] = ' '
+			}
+			line = line[end:]
+		}
+	}
+	return countImportUsage(scannable, imports, false)
+}
+
+func isJavaDirectiveLine(line []byte) bool {
+	for first := range bytes.FieldsSeq(line) {
+		return string(first) == "package" || string(first) == "import"
+	}
+	return false
 }
