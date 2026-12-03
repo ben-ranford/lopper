@@ -6,6 +6,9 @@ import (
 )
 
 var inlineHTMLDeclaration = regexp.MustCompile(`^<![A-Z]+(?:[ \t]|$)`)
+
+// Inline special HTML ends at a complete delimiter outside its content.
+var markdownInlineSpecialHTML = regexp.MustCompile(`^<(?:\?(?:[^?\x00]|\?[^>\x00])*\?>|!\[CDATA\[(?:[^\]\x00]|\][^\]\x00]|\]\][^>\x00])*\]\]>|![A-Z]+[[:space:]][^>\x00]*>)`)
 var preformattedTag = regexp.MustCompile(`(?i)^<(/?)pre(?:[ \t\r\f\v>/]|$)`)
 
 func markdownBlankLine(line string) bool {
