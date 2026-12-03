@@ -25,10 +25,12 @@ wait_preflight_child() {
 		fi
 		preflight_wait_status=0
 		wait "$preflight_wait_pid" || preflight_wait_status=$?
-		[ "${1-}" != defer ] || break
+		if [ "${1-}" = defer ] && [ -n "$preflight_pending_signal" ]; then
+			break
+		fi
 		[ "$preflight_wait_status" -gt 128 ] || break
-		# A trapped signal can interrupt wait without reaping a live child.
-		# Keep ownership until it exits so cleanup cannot strand its temp state.
+		# Rollback catches follow-up signals without setting a pending signal.
+		# Retry a wait interrupted by one of them while the child is still owned.
 		preflight_child_is_active "$preflight_wait_pid" || break
 	done
 	return "$preflight_wait_status"
