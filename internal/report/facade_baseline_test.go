@@ -2,8 +2,12 @@ package report
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
+
+	baselineutil "github.com/ben-ranford/lopper/internal/baseline"
+	"github.com/ben-ranford/lopper/internal/testutil"
 )
 
 func TestReportBaselineSnapshotFacade(t *testing.T) {
@@ -38,6 +42,20 @@ func TestReportBaselineSnapshotFacade(t *testing.T) {
 	}
 	if _, err := SaveSnapshot(dir, key, fixture, now); !errors.Is(err, ErrBaselineAlreadyExists) {
 		t.Fatalf("expected the established duplicate snapshot error, got %v", err)
+	}
+}
+
+func TestLoadWithKeyPreservesOversizedExplicitBaselineCompatibility(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oversized-explicit.json")
+	content := `{"schemaVersion":"0.1.0","generatedAt":"2026-01-01T00:00:00Z","repoPath":".","dependencies":[]}`
+	testutil.MustWritePaddedFile(t, path, content, baselineutil.MaxSnapshotBytes+1)
+
+	rep, key, err := LoadWithKey(path)
+	if err != nil {
+		t.Fatalf("load oversized explicit baseline: %v", err)
+	}
+	if key != "" || rep.RepoPath != "." {
+		t.Fatalf("unexpected oversized explicit baseline: key=%q report=%#v", key, rep)
 	}
 }
 
