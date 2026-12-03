@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ben-ranford/lopper/internal/benchinit"
 )
 
 const (
@@ -47,10 +49,11 @@ func BenchmarkValue(b *testing.B) {
 }
 `
 	const moved = "package values\nvar Values = []int{3, 5}\n"
+	const fixtureText = "fixed benchmark input\n"
 	fixture.writeBenchmarkPackage("benchpkg", map[string]string{
 		"values.go":     "package benchpkg\nvar Values = []int{3, 5}\n",
 		"bench_test.go": benchmark,
-		"fixture.txt":   "fixed benchmark input\n",
+		"fixture.txt":   fixtureText,
 	})
 	fixture.commit("base without reviewed move policy")
 	unprotectedBase := strings.TrimSpace(fixture.git("rev-parse", "HEAD"))
@@ -67,7 +70,7 @@ func BenchmarkValue(b *testing.B) {
 		Before: reviewedMoveSymbol{Package: reviewedMovePackage, Name: "Values"},
 		After:  reviewedMoveSymbol{Package: reviewedMoveTarget, Name: "Values"},
 	}
-	plan := reviewedMovePlan(t, mapping)
+	plan := reviewedMovePlan(t, mapping, benchmark, fixtureText)
 
 	fixture.git("switch", "--detach", unprotectedBase)
 	fixture.writeFile(policy, plan)
@@ -185,22 +188,28 @@ func copyReviewedMoveVerifier(t *testing.T, fixture *benchGateFixture) {
 	}
 }
 
-func reviewedMovePlan(t *testing.T, mapping reviewedMovePair) string {
+func reviewedMovePlan(t *testing.T, mapping reviewedMovePair, benchmark, fixtureText string) string {
 	t.Helper()
 	const externalBenchmarkVariant = reviewedMovePackage + "_test [" + reviewedMovePackage + ".test]"
+	harness := benchinit.HarnessSourcesDigest([]benchinit.HarnessSource{
+		{Variant: externalBenchmarkVariant, Kind: "test", Path: "bench_test.go", SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(benchmark)))},
+		{Variant: externalBenchmarkVariant, Kind: "embed", Path: "fixture.txt", SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fixtureText)))},
+	})
 	plan := struct {
 		Schema, Package, Selection string
 		BaseChanged, HeadChanged   []string
 		Initializers               []reviewedMovePair
 		HeadAliases                []struct{ Alias, Target reviewedMoveSymbol }
+		HarnessSources             struct{ Base, Head string }
 	}{
-		Schema:       "benchmark-initializer-move-v1",
-		Package:      reviewedMovePackage,
-		Selection:    reviewedMoveSelection,
-		BaseChanged:  []string{reviewedMovePackage, externalBenchmarkVariant},
-		HeadChanged:  []string{reviewedMovePackage, reviewedMoveTarget, externalBenchmarkVariant},
-		Initializers: []reviewedMovePair{mapping},
-		HeadAliases:  []struct{ Alias, Target reviewedMoveSymbol }{{Alias: mapping.Before, Target: mapping.After}},
+		Schema:         "benchmark-initializer-move-v1",
+		Package:        reviewedMovePackage,
+		Selection:      reviewedMoveSelection,
+		BaseChanged:    []string{reviewedMovePackage, externalBenchmarkVariant},
+		HeadChanged:    []string{reviewedMovePackage, reviewedMoveTarget, externalBenchmarkVariant},
+		Initializers:   []reviewedMovePair{mapping},
+		HeadAliases:    []struct{ Alias, Target reviewedMoveSymbol }{{Alias: mapping.Before, Target: mapping.After}},
+		HarnessSources: struct{ Base, Head string }{Base: harness, Head: harness},
 	}
 	data, err := json.Marshal(plan)
 	if err != nil {

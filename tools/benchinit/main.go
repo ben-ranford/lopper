@@ -52,6 +52,7 @@ type movePlan struct {
 	BaseChanged, HeadChanged   []string
 	Initializers, Moves        []benchinit.Pair
 	BaseAliases, HeadAliases   []alias
+	HarnessSources             harnessSourceDigests
 }
 
 func main() {
@@ -142,6 +143,9 @@ func readPlan(file boundFile) (movePlan, error) {
 	}
 	if _, err := regexp.Compile(plan.Selection); err != nil {
 		return plan, fmt.Errorf("invalid benchmark selection: %w", err)
+	}
+	if !digestID.MatchString(plan.HarnessSources.Base) || !digestID.MatchString(plan.HarnessSources.Head) {
+		return plan, fmt.Errorf("reviewed base and head harness source digests are required")
 	}
 	return plan, nil
 }

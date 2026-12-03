@@ -471,6 +471,7 @@ A package move can change initialization dependencies while the benchmark and it
 For this case, land a reviewed movement plan on the comparison base before the package move.
 Store the plan in `.github/benchmark-moves/<workload-hash>.json` using the workload hash printed by `make bench-gate`.
 List the changed package variants for each revision, including packages that directly or indirectly import a changed dependency. List each initializer pair, referenced callback mapping, and facade alias.
+Record the reviewed test-input digests in `HarnessSources.Base` and `HarnessSources.Head`. The verifier checks the compiler-selected internal and external test files and their embedded inputs against Git before checking these digests. The two digests can differ for reviewed test moves. A later change to an unselected test or benchmark in those files invalidates the plan.
 The gate uses the plan and verifier from the exact base revision. A plan added only on the feature branch cannot qualify that change.
 
 The gate checks the workload, compiler inputs, initialization order, and mapped initializer types and values on both revisions. It reconstructs the generated test main for each revision from committed Git files with the recorded Go executable and a fresh cache.

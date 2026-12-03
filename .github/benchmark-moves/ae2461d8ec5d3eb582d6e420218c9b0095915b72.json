@@ -2,6 +2,10 @@
   "Schema": "benchmark-initializer-move-v1",
   "Package": "github.com/ben-ranford/lopper/internal/report",
   "Selection": "^(BenchmarkFormatLargeTable)$",
+  "HarnessSources": {
+    "Base": "sha256:469cc5ccbf89b8efadce9f11cfd09781d97a3afcc3791c3c7392252460ee0396",
+    "Head": "sha256:331962bc32fe5fb6082365db973bdf8621e4dbd9809778e5514adcda3976df8d"
+  },
   "BaseChanged": [
     "github.com/ben-ranford/lopper/internal/report [github.com/ben-ranford/lopper/internal/report.test]"
   ],

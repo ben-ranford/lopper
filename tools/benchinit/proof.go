@@ -17,6 +17,7 @@ type moveProof struct {
 	RetainedBasicStorage                     []benchinit.StorageIdentity
 	TypedInitializers                        benchinit.Comparison
 	BaseAliases, HeadAliases                 []benchinit.SourcePair
+	HarnessSources                           harnessSourceDigests
 	GeneratedStartup                         benchinit.GeneratedStartup
 	FunctionStorage                          *benchinit.FunctionStorageProof
 }
@@ -60,6 +61,10 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 	if err != nil {
 		return moveProof{}, err
 	}
+	harness, err := verifyHarnessSources(ctx, plan.HarnessSources, before, after)
+	if err != nil {
+		return moveProof{}, err
+	}
 	generated, err := verifyGenerated(ctx, root, before, after)
 	if err != nil {
 		return moveProof{}, err
@@ -75,7 +80,7 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 		BaseGraphSHA256: before.input.graph.digest, HeadGraphSHA256: after.input.graph.digest,
 		BaseInventorySHA256: before.input.inventory.digest, HeadInventorySHA256: after.input.inventory.digest,
 		BaseChanged: left, HeadChanged: right, RetainedBasicStorage: identities, TypedInitializers: forms, BaseAliases: baseAliases, HeadAliases: headAliases,
-		GeneratedStartup: generated, FunctionStorage: callbacks,
+		HarnessSources: harness, GeneratedStartup: generated, FunctionStorage: callbacks,
 	}, nil
 }
 

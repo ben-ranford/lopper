@@ -46,9 +46,14 @@ func TestComparisonStatusSeparatesMismatchFromInvalidEvidence(t *testing.T) {
 	}
 }
 
-func TestReadPlanRejectsUnapprovedOrAmbiguousInput(t *testing.T) {
-	const valid = `{"Schema":"benchmark-initializer-move-v1","Package":"fixture","Selection":"^BenchmarkExample$",
+const harnessFixtureDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+const validTestMovementPlanJSON = `{"Schema":"benchmark-initializer-move-v1","Package":"fixture","Selection":"^BenchmarkExample$",
+	"HarnessSources":{"Base":"` + harnessFixtureDigest + `","Head":"` + harnessFixtureDigest + `"},
 	"Initializers":[{"Before":{"Package":"fixture","Name":"old"},"After":{"Package":"fixture","Name":"new"}}]}`
+
+func TestReadPlanRejectsUnapprovedOrAmbiguousInput(t *testing.T) {
+	const valid = validTestMovementPlanJSON
 	for _, c := range []struct {
 		name, contents, digest, want string
 	}{
@@ -64,6 +69,7 @@ func TestReadPlanRejectsUnapprovedOrAmbiguousInput(t *testing.T) {
 		{"duplicate nested key", strings.Replace(valid, `"Name":"old"`, `"Name":"old","Name":"new"`, 1), "", "duplicate movement plan key"},
 		{"non-ASCII folded key", strings.Replace(valid, `"Schema":`, `"ſchema":`, 1), "", "invalid or duplicate movement plan key"},
 		{"invalid selector", strings.Replace(valid, `"^BenchmarkExample$"`, `"["`, 1), "", "invalid benchmark selection"},
+		{"missing reviewed head sources", strings.Replace(valid, `,"Head":"`+harnessFixtureDigest+`"`, "", 1), "", "harness source digests are required"},
 		{"trailing document", valid + "{} ", "", "trailing JSON data"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -308,7 +314,7 @@ func TestCallbackMappingsMustBeUsedOnce(t *testing.T) {
 }
 
 func TestRunRejectsIncompleteInvocation(t *testing.T) {
-	valid := fixture(t, "plan.json", `{"Schema":"benchmark-initializer-move-v1","Package":"fixture","Selection":"^BenchmarkExample$","Initializers":[{"Before":{"Package":"fixture","Name":"old"},"After":{"Package":"fixture","Name":"new"}}]}`)
+	valid := fixture(t, "plan.json", validTestMovementPlanJSON)
 	for _, tc := range []struct {
 		name string
 		args []string

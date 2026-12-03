@@ -32,14 +32,17 @@ func TestRunComparesReviewedPackageMove(t *testing.T) {
 	testutil.MustWriteFile(t, filepath.Join(base, "go.mod"), "module example.org/reviewed\n\ngo 1.23\n")
 	testutil.MustWriteFile(t, filepath.Join(base, "callbacks/math.go"), "package callbacks\nfunc Triple(n int) int { return n * 3 }\n")
 	testutil.MustWriteFile(t, filepath.Join(base, "measure/values.go"), "package measure\nimport \"example.org/reviewed/callbacks\"\nvar Values = []int{3, 5}\nvar Transforms = []func(int) int{twice, callbacks.Triple}\nfunc twice(n int) int { return n + n }\n")
-	testutil.MustWriteFile(t, filepath.Join(base, "measure/read_test.go"), `package measure
+	const benchmark = `package measure
 import "testing"
 func BenchmarkRead(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if Transforms[0](Values[0]) != 6 { b.Fatal("wrong value") }
 	}
 }
-`)
+`
+	const retainedTest = "func TestRetained(t *testing.T) { if Values[0] != 3 { t.Fatal(\"first value changed\") } }\n"
+	const relocatedTest = "func TestRelocated(t *testing.T) { if Values[1] != 5 { t.Fatal(\"second value changed\") } }\n"
+	testutil.MustWriteFile(t, filepath.Join(base, "measure/read_test.go"), benchmark+retainedTest+relocatedTest)
 	commit := func(tree string) {
 		testutil.RunGit(t, tree, "add", ".")
 		testutil.RunGit(t, tree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture")
@@ -49,6 +52,8 @@ func BenchmarkRead(b *testing.B) {
 	testutil.RunGit(t, base, "worktree", "add", "--detach", head)
 	testutil.MustWriteFile(t, filepath.Join(head, "values/values.go"), "package values\nimport \"example.org/reviewed/callbacks\"\nvar Values = []int{3, 5}\nvar Transforms = []func(int) int{twice, callbacks.Triple}\nfunc twice(n int) int { return 2 * n }\n")
 	testutil.MustWriteFile(t, filepath.Join(head, "measure/values.go"), "package measure\nimport \"example.org/reviewed/values\"\nvar Values = values.Values\nvar Transforms = values.Transforms\n")
+	testutil.MustWriteFile(t, filepath.Join(head, "measure/read_test.go"), benchmark+retainedTest)
+	testutil.MustWriteFile(t, filepath.Join(head, "values/values_test.go"), "package values\nimport \"testing\"\n"+relocatedTest)
 	commit(head)
 
 	outputDir := t.TempDir()
@@ -81,6 +86,11 @@ func BenchmarkRead(b *testing.B) {
 	newInput.goCommand = oldInput.goCommand
 	flags := slices.Concat([]string{"-go-bin", goBin, "-go-bin-sha256", fingerprint, "-go-toolchain", "local"}, baseFlags, headFlags)
 	variant := fixturePackage + " [" + fixturePackage + ".test]"
+	harness := func(source string) string {
+		return benchinit.HarnessSourcesDigest([]benchinit.HarnessSource{{
+			Variant: variant, Kind: "test", Path: "read_test.go", SHA256: sha256Digest([]byte(source)),
+		}})
+	}
 	old := benchinit.Symbol{Package: fixturePackage, Name: "Values"}
 	moved := benchinit.Symbol{Package: "example.org/reviewed/values", Name: "Values"}
 	pair := func(name string) benchinit.Pair {
@@ -91,7 +101,8 @@ func BenchmarkRead(b *testing.B) {
 	plan := movePlan{Schema: planSchema, Package: fixturePackage, Selection: fixtureSelection,
 		BaseChanged: []string{variant}, HeadChanged: []string{variant, moved.Package},
 		Initializers: []benchinit.Pair{{Before: old, After: moved}, transforms}, Moves: []benchinit.Pair{pair("twice"), {Before: triple, After: triple}},
-		HeadAliases: []alias{{Alias: old, Target: moved}, {Alias: transforms.Before, Target: transforms.After}},
+		HeadAliases:    []alias{{Alias: old, Target: moved}, {Alias: transforms.Before, Target: transforms.After}},
+		HarnessSources: harnessSourceDigests{Base: harness(benchmark + retainedTest + relocatedTest), Head: harness(benchmark + retainedTest)},
 	}
 	compare := func(t *testing.T, plan movePlan) (bytes.Buffer, error) {
 		t.Helper()
@@ -115,7 +126,8 @@ func BenchmarkRead(b *testing.B) {
 	if proof.BaseRevision == proof.HeadRevision ||
 		proof.BaseRevision != strings.TrimSpace(testutil.GitOutput(t, base, "rev-parse", "HEAD")) ||
 		proof.HeadRevision != strings.TrimSpace(testutil.GitOutput(t, head, "rev-parse", "HEAD")) ||
-		len(proof.TypedInitializers.Initializers) != 2 || len(proof.HeadAliases) != 2 || proof.FunctionStorage == nil {
+		len(proof.TypedInitializers.Initializers) != 2 || len(proof.HeadAliases) != 2 || proof.FunctionStorage == nil ||
+		proof.HarnessSources != plan.HarnessSources || proof.HarnessSources.Base == proof.HarnessSources.Head {
 		t.Fatalf("unexpected proof for the moved initializer: %+v", proof)
 	}
 	assertIncompleteMoveEvidence(t, plan, proof, oldInput, newInput)
@@ -131,6 +143,7 @@ func BenchmarkRead(b *testing.B) {
 		{"unused callback move", func(p *movePlan) { p.Moves = append(p.Moves, pair("unused")) }, "unused reviewed callback"},
 		{"missing callback owner", func(p *movePlan) { p.Moves[0].Before.Package = "example.org/unlinked" }, "no linked package"},
 		{"wrong facade target", func(p *movePlan) { p.HeadAliases[0].Target = transforms.After }, "alias"},
+		{"unreviewed base harness", func(p *movePlan) { p.HarnessSources.Base = p.HarnessSources.Head }, "base reviewed harness source digest differs"},
 		{"swapped initializer types", func(p *movePlan) {
 			p.Initializers[0].After, p.Initializers[1].After = p.Initializers[1].After, p.Initializers[0].After
 		}, "Values"},
@@ -147,6 +160,18 @@ func BenchmarkRead(b *testing.B) {
 			}
 		})
 	}
+
+	t.Run("unrelated test body change", func(t *testing.T) {
+		changed := strings.Replace(retainedTest, "first value changed", "incorrect first value", 1)
+		testutil.MustWriteFile(t, filepath.Join(head, "measure/read_test.go"), benchmark+changed)
+		commit(head)
+		_, changedFlags := fixtureSideFlags(t, selector, fingerprint, t.TempDir(), "head", head)
+		flags = slices.Concat([]string{"-go-bin", goBin, "-go-bin-sha256", fingerprint, "-go-toolchain", "local"}, baseFlags, changedFlags)
+		output, err := compare(t, plan)
+		if err == nil || !strings.Contains(err.Error(), "head reviewed harness source digest differs") || output.Len() != 0 {
+			t.Fatalf("unreviewed test edit returned %v, output %s", err, output.String())
+		}
+	})
 }
 
 func assertIncompleteMoveEvidence(t *testing.T, plan movePlan, proof moveProof, oldInput, newInput sideInput) {
