@@ -218,22 +218,23 @@ type nestedCarthageSourceProbe struct {
 	incomplete bool
 }
 
-// finishNestedProbe records a result for this root so the shared scheduler
-// can spend the remaining budget on other roots.
-func (s *rootCarthageSourceSubtree) finishNestedProbe(found bool, err error) bool {
-	resourceExhausted := isIgnorableCarthageProbeResourceError(err)
-	if !found && !isIgnorableNestedCarthageProbeError(err) && !resourceExhausted {
+// finishNestedCandidate records a completed cursor without discarding the
+// remaining directories shared with its owning root's ancestors.
+func (s *rootCarthageSourceSubtree) finishNestedCandidate(found bool, err error) bool {
+	if s.nested == nil {
 		return false
 	}
-	if found && err != nil {
-		return false
-	}
-	if found {
+	switch {
+	case found && err == nil:
 		s.nested.confirmAncestors(s.current.candidate.path)
+	case !found && isIgnorableCarthageProbeResourceError(err):
+		s.nested.markIncompleteAncestors(s.current.candidate.path)
+	case !found && isIgnorableNestedCarthageProbeError(err):
+		// An optional candidate disappeared before it could be opened.
+	default:
+		return false
 	}
-	s.nested.incomplete = s.nested.incomplete || resourceExhausted
 	s.current = nil
-	s.pending = nil
 	return true
 }
 
@@ -285,9 +286,6 @@ func findSwiftSourceWithinResumableSubtrees(ctx context.Context, root safeio.Roo
 		entriesSeen += entries
 		remaining -= entries
 		queue = append(queue, subtree.branches...)
-		if subtree.nested != nil && subtree.finishNestedProbe(found, err) {
-			continue
-		}
 		if err != nil || found {
 			return found, entriesSeen, err
 		}
@@ -307,15 +305,15 @@ func findSwiftSourceWithinResumableSubtrees(ctx context.Context, root safeio.Roo
 	return false, entriesSeen, nil
 }
 
-func (s *rootCarthageSourceSubtree) confirmed() bool {
-	return s.nested != nil && s.nested.confirmed
+func (s *rootCarthageSourceSubtree) needsCandidate(candidate rootCarthageSourceDirectory) bool {
+	return s.nested == nil || !s.nested.confirmed || s.nested.visitAncestors(candidate.path, func(ancestor *nestedCarthageSourceProbe) bool {
+		return !ancestor.confirmed
+	})
 }
 
 func (s *rootCarthageSourceSubtree) unresolved() bool {
-	if s.confirmed() {
-		return false
-	}
-	return s.current != nil || len(s.pending) > 0 || slices.ContainsFunc(s.branches, (*rootCarthageSourceSubtree).unresolved)
+	return (s.current != nil && s.needsCandidate(s.current.candidate)) || slices.ContainsFunc(s.pending, s.needsCandidate) ||
+		slices.ContainsFunc(s.branches, (*rootCarthageSourceSubtree).unresolved)
 }
 
 func resumeRootCarthageSourceSubtrees(ctx context.Context, root safeio.Root, subtrees, blockedSubtrees []*rootCarthageSourceSubtree, handles *rootCarthageSourceHandleBudget, remaining, entriesSeen int) (found bool, totalEntries int, returnErr error) {
@@ -338,9 +336,6 @@ func resumeRootCarthageSourceSubtrees(ctx context.Context, root safeio.Root, sub
 		remaining -= entries
 		entriesSeen = totalEntries
 		state.queue = append(state.queue, subtree.branches...)
-		if subtree.nested != nil && subtree.finishNestedProbe(found, err) {
-			continue
-		}
 		if err != nil || found {
 			return found, totalEntries, err
 		}
@@ -418,7 +413,11 @@ type rootCarthageSourceResumeOptions struct {
 
 func advanceResumedRootCarthageSourceSubtree(ctx context.Context, root safeio.Root, subtree *rootCarthageSourceSubtree, handles *rootCarthageSourceHandleBudget, options rootCarthageSourceResumeOptions) (found bool, entriesSeen int, complete bool, blocked bool, drained bool, returnErr error) {
 	drain := options.drainForLease && subtree.current != nil && subtree.current.directory != nil
-	if drain && !subtree.confirmed() {
+	if drain {
+		if !subtree.needsCandidate(subtree.current.candidate) {
+			err := subtree.discardCurrent(contextError(ctx))
+			return false, 0, len(subtree.pending) == 0, false, true, err
+		}
 		found, entriesSeen, complete, returnErr = drainRootCarthageSourceCursor(ctx, root, subtree, handles, options.remaining)
 		return found, entriesSeen, complete, false, true, returnErr
 	}
@@ -433,6 +432,9 @@ func drainRootCarthageSourceCursor(ctx context.Context, root safeio.Root, subtre
 	for subtree.current != nil && entriesSeen < maxEntries {
 		found, cursorComplete, blocked, entries, err := advanceRootCarthageSourceCursor(ctx, root, subtree.current, handles, maxEntries-entriesSeen)
 		entriesSeen += entries
+		if subtree.finishNestedCandidate(found, err) {
+			break
+		}
 		if err != nil || found {
 			return found, entriesSeen, true, err
 		}
@@ -458,14 +460,14 @@ type rootCarthageSourceCursor struct {
 
 func advanceRootCarthageSourceSubtree(ctx context.Context, root safeio.Root, subtree *rootCarthageSourceSubtree, handles *rootCarthageSourceHandleBudget, maxEntries int) (found bool, entriesSeen int, complete bool, blocked bool, returnErr error) {
 	for entriesSeen < maxEntries {
-		if err := contextError(ctx); err != nil || subtree.confirmed() {
-			return false, entriesSeen, true, false, closeRootCarthageSourceSubtree(subtree, err)
-		}
-		if prepareRootCarthageSourceCursor(subtree) {
-			return false, entriesSeen, true, false, nil
+		if complete, err := subtree.prepareCursor(ctx); complete || err != nil {
+			return false, entriesSeen, true, false, err
 		}
 		found, cursorComplete, cursorBlocked, entries, err := advanceRootCarthageSourceCursor(ctx, root, subtree.current, handles, maxEntries-entriesSeen)
 		entriesSeen += entries
+		if subtree.finishNestedCandidate(found, err) {
+			continue
+		}
 		if err != nil || found {
 			return found, entriesSeen, true, false, err
 		}
@@ -479,16 +481,27 @@ func advanceRootCarthageSourceSubtree(ctx context.Context, root safeio.Root, sub
 	return false, entriesSeen, subtree.current == nil && len(subtree.pending) == 0, false, nil
 }
 
-func prepareRootCarthageSourceCursor(subtree *rootCarthageSourceSubtree) bool {
-	if subtree.current != nil {
-		return false
+func (s *rootCarthageSourceSubtree) prepareCursor(ctx context.Context) (complete bool, err error) {
+	if err := contextError(ctx); err != nil {
+		return true, s.discardCurrent(err)
 	}
-	if len(subtree.pending) == 0 {
-		return true
+	if s.current != nil {
+		if s.needsCandidate(s.current.candidate) {
+			return false, nil
+		}
+		if err := s.discardCurrent(nil); err != nil {
+			return true, err
+		}
 	}
-	subtree.current = &rootCarthageSourceCursor{candidate: subtree.pending[0]}
-	subtree.pending = subtree.pending[1:]
-	return false
+	for len(s.pending) > 0 {
+		candidate := s.pending[0]
+		s.pending = s.pending[1:]
+		if s.needsCandidate(candidate) {
+			s.current = &rootCarthageSourceCursor{candidate: candidate}
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func advanceRootCarthageSourceCursor(ctx context.Context, root safeio.Root, cursor *rootCarthageSourceCursor, handles *rootCarthageSourceHandleBudget, remaining int) (found, complete, blocked bool, entriesSeen int, returnErr error) {
@@ -589,6 +602,12 @@ func appendRootCarthageSourceDirectories(queue, children []rootCarthageSourceDir
 		return strings.Compare(left.path, right.path)
 	})
 	return append(queue, children...)
+}
+
+func (s *rootCarthageSourceSubtree) discardCurrent(err error) error {
+	err = closeRootCarthageSourceSubtree(s, err)
+	s.current = nil
+	return err
 }
 
 func closeRootCarthageSourceSubtree(subtree *rootCarthageSourceSubtree, err error) error {
@@ -761,12 +780,28 @@ func nestedCarthageSourceSubtrees(repoPath string, candidates []string) (map[str
 }
 
 func (p *nestedCarthageSourceProbe) confirmAncestors(relativePath string) {
+	p.visitAncestors(relativePath, func(ancestor *nestedCarthageSourceProbe) bool {
+		ancestor.confirmed = true
+		return false
+	})
+}
+
+func (p *nestedCarthageSourceProbe) markIncompleteAncestors(relativePath string) {
+	p.incomplete = true
+	p.visitAncestors(relativePath, func(ancestor *nestedCarthageSourceProbe) bool {
+		ancestor.incomplete = true
+		return false
+	})
+}
+
+func (p *nestedCarthageSourceProbe) visitAncestors(relativePath string, visit func(*nestedCarthageSourceProbe) bool) bool {
 	for depth := 0; depth <= maxRootCarthageSourceDepth && relativePath != "."; depth++ {
-		if ancestor := p.roots[relativePath]; ancestor != nil {
-			ancestor.confirmed = true
+		if ancestor := p.roots[relativePath]; ancestor != nil && visit(ancestor) {
+			return true
 		}
 		relativePath = filepath.Dir(relativePath)
 	}
+	return false
 }
 
 func isIgnorableNestedCarthageProbeError(err error) bool {

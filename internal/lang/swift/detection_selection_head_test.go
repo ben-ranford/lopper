@@ -97,6 +97,56 @@ func TestSwiftCarthageNestedRootsResumeAndShareCompletedEvidence(t *testing.T) {
 	}
 }
 
+func TestSwiftCarthageConfirmedChildKeepsShallowAncestorSearch(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse=%v", reverse), func(t *testing.T) {
+			repo := t.TempDir()
+			parent := filepath.Join(repo, "a-application")
+			child := filepath.Join(parent, "b-library")
+			deep := child
+			for range maxRootCarthageSourceDepth {
+				deep = filepath.Join(deep, "a")
+			}
+			shallow := filepath.Join(child, "z-client", "main.swift")
+			paths := []string{
+				filepath.Join(parent, carthageManifestName), filepath.Join(parent, carthageResolvedName),
+				filepath.Join(child, carthageManifestName), filepath.Join(child, carthageResolvedName),
+				filepath.Join(deep, carthageManifestName), filepath.Join(deep, carthageResolvedName),
+				filepath.Join(deep, "main.swift"), shallow,
+			}
+			if reverse {
+				slices.Reverse(paths)
+			}
+			for _, path := range paths {
+				content := "github \"project/library\" \"1.0.0\"\n"
+				if filepath.Ext(path) == swiftSourceExtension {
+					content = "let value = 42\n"
+				}
+				testutil.MustWriteFile(t, path, content)
+			}
+			// The general walk reaches all three Cartfiles, then uses its
+			// file budget before either source. The nested walk can use the
+			// deep source for the child only. The parent needs the shallow one.
+			writeSwiftProbeFiles(t, filepath.Join(deep, "a-assets"), maxDetectFiles, false)
+			assertCarthageProjectRoots(t, repo, parent, child, deep)
+
+			if err := os.Remove(shallow); err != nil {
+				t.Fatal(err)
+			}
+			assertCarthageProjectRoots(t, repo, child, deep)
+		})
+	}
+}
+
+func assertCarthageProjectRoots(t *testing.T, repo string, want ...string) {
+	t.Helper()
+	detection, err := NewAdapter().DetectWithConfidence(t.Context(), repo)
+	if err != nil || !detection.Matched || detection.Incomplete ||
+		detection.Confidence != 20*len(want) || !slices.Equal(detection.Roots, want) {
+		t.Fatalf("detection = %#v, %v, want complete roots %v", detection, err, want)
+	}
+}
+
 func TestSwiftNestedCarthageSpendsBudgetAcrossSiblingDirectories(t *testing.T) {
 	repo := t.TempDir()
 	packagePath := filepath.Join(repo, "app")
