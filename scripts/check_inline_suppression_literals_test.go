@@ -57,6 +57,37 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 			"\nemit %/don't/; " + hash + "\ntext = % don't ; " + hash +
 			"\nq = 4\nvalue = q %!true; " + hash + "\nvalue = unknown % divisor; " + hash +
 			"\ntext = %#don't#; " + hash + "\n", []int{1, 2, 3, 4, 5, 6, 8, 9, 10}},
+		{"ruby-keyword-parameters.rb", "def keyword(n: 4)" + "\n" +
+			"  q = 2" + "\n" +
+			"  n %q; " + hash + "\n" +
+			"end" + "\n" +
+			"def bare n: 4" + "\n" +
+			"  q = 3" + "\n" +
+			"  n %q; " + hash + "\n" +
+			"end" + "\n" +
+			"def decoy(value = nil); value; end" + "\n" +
+			"def mixed(*rest, n: 4, text: 'some, decoy, text', opts: {name: String('a,b')}, **kw, &fn)" + "\n" +
+			"  q = 3" + "\n" +
+			"  value = n %q; " + hash + "\n" +
+			"  rest.define_singleton_method(:%) { |divisor| length % divisor }" + "\n" +
+			"  kw.define_singleton_method(:%) { |divisor| length % divisor }" + "\n" +
+			"  count = rest %q; " + hash + "\n" +
+			"  labels = kw %q; " + hash + "\n" +
+			"  raise unless count == 1 && labels == 1" + "\n" +
+			"  payload = decoy %q!" + "\n" +
+			hash + "\n" +
+			"!; " + hash + "\n" +
+			"  [value, rest, kw, fn.call, opts, payload]" + "\n" +
+			"end" + "\n" +
+			"def isolated(value = nil); value; end" + "\n" +
+			"[[]].each do |*rows, isolated: 7, **kv|" + "\n" +
+			"  q = 3" + "\n" +
+			"  result = isolated %q; " + hash + "\n" +
+			"  raise unless result == 1 && rows == [[]] && kv.empty?" + "\n" +
+			"end" + "\n" +
+			"payload = isolated %q!" + "\n" +
+			hash + "\n" +
+			"!; " + hash + "\n", []int{3, 7, 12, 15, 16, 20, 26, 31}},
 		{"ruby-rescue-bindings.rb", "class ValueError < StandardError" + "\n" +
 			"  def %(operand)" + "\n" +
 			"    10 % operand" + "\n" +
@@ -148,6 +179,24 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 			"\nfunction nested() { if (true) var local\n/['\"]/.test(\"text\"); " + js +
 			"\n}\nlet initialized = 8\n/ 2; " + js + "\nlet delayed\n= 8\n/ 2; " + js +
 			"\nconst object = {let: 4}; const ratio = object.let\n/ 2; " + js + "\n", []int{2, 4, 6, 9, 12, 14}},
+		{"visible-arrow-bindings.cjs", "const await = 4;" + "\n" +
+			"const yield = 8;" + "\n" +
+			"const ordinary = () => await / 2; " + js + "\n" +
+			"const one = n => await / n; " + js + "\n" +
+			"const block = () => {" + "\n" +
+			"  return await / 2; " + js + "\n" +
+			"};" + "\n" +
+			"const asyncParens = async /* same line */ () => await /[// " + "NO" + "SONAR" + "]/.test('N');" + "\n" +
+			"const asyncBare = async n => await /[// " + "NO" + "SONAR" + "]/.test(n);" + "\n" +
+			"const asyncBlock = async () => {" + "\n" +
+			"  const passed = await /[// " + "NO" + "SONAR" + "]/.test('N');" + "\n" +
+			"  return yield / 2; " + js + "\n" +
+			"};" + "\n" +
+			"const mixed = async () => {" + "\n" +
+			"  const ordinaryInside = () => await / 2; " + js + "\n" +
+			"  return 'N' + (await /[// " + "NO" + "SONAR" + "]/.test('N')) + ordinaryInside();" + "\n" +
+			"};" + "\n" +
+			"const after = await / 2; " + js + "\n", []int{3, 4, 6, 12, 15, 18}},
 		{"arrow-boundaries.cjs", "const await = 4; const yield = 8;\nconst block = () => {}\nconst first = await / 2; " + js +
 			"\nconst lazy = async () => await /['\"]/.test(\"text\")\nconst later = yield / 2; " + js +
 			"\nconst parenthesized = (async () => await /['\"]/.test(\"text\"))\nconst next = await / 2; " + js +

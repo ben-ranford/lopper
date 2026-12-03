@@ -788,7 +788,7 @@ const RUBY_PARALLEL_BINDING = /[ \t\r\n]*\*?([\p{ID_Start}_]\p{ID_Continue}*)/uy
 const RUBY_COMMAND_NAME = /^[\p{ID_Start}_]\p{ID_Continue}*[!?]?$/u;
 const RUBY_METHOD_NAME = /[ \t]+(?:self\.)?[\p{ID_Start}_]\p{ID_Continue}*[!?=]?/uy;
 const RUBY_HEADER_SPACE = /[ \t]*/y;
-const RUBY_PAREN_PARAMETERS = /\(([^()\r\n]*)\)/y;
+const RUBY_PARAMETER_LINE = /[^\r\n]*/y;
 const RUBY_BARE_PARAMETERS = /([^()#;\r\n]+)(?=[#;\r\n]|$)/y;
 const RUBY_BLOCK_SCOPE = /[ \t]*\|([^|\r\n]*)\|/y;
 const RUBY_PARAMETER_NAME = /^[\p{ID_Start}_]\p{ID_Continue}*$/u;
@@ -889,11 +889,55 @@ function rubyWordBefore(content, index) {
   return { start, word: content.slice(start, end) };
 }
 
-function rubyParameterNames(pattern, content, index) {
-  const argumentsText = matchAt(pattern, content, index)?.[1];
+const RUBY_PARAMETER_BINDING = /^(?:\*\*?|&)?([\p{ID_Start}_]\p{ID_Continue}*)(?=[ \t]*(?::(?!:)|=(?![=>~])|$))/u;
+const RUBY_PARAMETER_ANONYMOUS = new Set(['', '*', '**', '&', '...']);
+const RUBY_PARAMETER_DEFAULT_CLOSE = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
+
+function advanceRubyParameterDefault(text, index, closers) {
+  const char = text[index];
+  if ("'\"\x60".includes(char)) {
+    const end = escapedLiteralEnd(text, index, false);
+    return end > index + 1 && text[end - 1] === char ? end - 1 : undefined;
+  }
+  // Defaults with separate literal grammar need the enclosing Ruby parser.
+  if ('/%#\\'.includes(char)) return undefined;
+  if (RUBY_PARAMETER_DEFAULT_CLOSE.has(char)) closers.push(RUBY_PARAMETER_DEFAULT_CLOSE.get(char));
+  else if (')]}'.includes(char) && closers.pop() !== char) return undefined;
+  return index;
+}
+
+function rubyParameterEntries(text, closing) {
+  const entries = [];
+  const closers = [];
+  let start = 0;
+  for (let cursor = 0; cursor < text.length; cursor += 1) {
+    const char = text[cursor];
+    if (closers.length === 0) {
+      if (char === closing) return [...entries, text.slice(start, cursor)];
+      if (',;'.includes(char)) {
+        entries.push(text.slice(start, cursor));
+        start = cursor + 1;
+        continue;
+      }
+    }
+    const next = advanceRubyParameterDefault(text, cursor, closers);
+    if (next === undefined) return [];
+    cursor = next;
+  }
+  return closing === undefined && closers.length === 0 ? [...entries, text.slice(start)] : [];
+}
+
+function rubyParameterNames(argumentsText, closing) {
   if (!argumentsText?.trim()) return [];
-  const names = argumentsText.split(',').map(name => name.trim());
-  return names.every(name => RUBY_PARAMETER_NAME.test(name)) ? names : [];
+  const names = [];
+  for (const entry of rubyParameterEntries(argumentsText, closing)) {
+    const parameter = entry.trim();
+    if (RUBY_PARAMETER_ANONYMOUS.has(parameter)) continue;
+    const name = RUBY_PARAMETER_BINDING.exec(parameter)?.[1];
+    if (name === undefined || !RUBY_LOCAL_NAME.test(name)) return [];
+    names.push(name);
+  }
+  return names;
 }
 
 function rubyMethodParameters(content, index) {
@@ -901,9 +945,9 @@ function rubyMethodParameters(content, index) {
   if (!method) return [];
   const end = index + method[0].length;
   const start = end + matchAt(RUBY_HEADER_SPACE, content, end)[0].length;
-  if (content[start] === '(') return rubyParameterNames(RUBY_PAREN_PARAMETERS, content, start);
+  if (content[start] === '(') return rubyParameterNames(matchAt(RUBY_PARAMETER_LINE, content, start + 1)?.[0], ')');
   if (start === end) return [];
-  return rubyParameterNames(RUBY_BARE_PARAMETERS, content, start);
+  return rubyParameterNames(matchAt(RUBY_BARE_PARAMETERS, content, start)?.[1]);
 }
 
 function enterRubyScope(state, closing, names, isolated = false, loopAt = undefined) {
@@ -944,7 +988,7 @@ function enterRubyDoScope(content, index, end, state) {
     // A same-line do can belong to for, while, or until rather than a block.
     if (!/[\r\n;]/u.test(content.slice(loopAt, index))) return;
   }
-  enterRubyBlockScope(state, 'end', rubyParameterNames(RUBY_BLOCK_SCOPE, content, end));
+  enterRubyBlockScope(state, 'end', rubyParameterNames(matchAt(RUBY_BLOCK_SCOPE, content, end)?.[1]));
 }
 
 function advanceRubyForTarget(match, targets) {
@@ -1326,11 +1370,11 @@ function opensJavaScriptCallable(frame, parent) {
   return !frame.statementAllowed && (parent?.classBody || parent?.code === false);
 }
 
-function javaScriptBlockBindings(index, frame) {
+function javaScriptBlockBindings(index, frame, arrow) {
   const parent = frame.braces.at(-1);
   const enclosing = parent ?? frame;
   const callable = opensJavaScriptCallable(frame, parent);
-  const functionBody = callable ? frame.functionBody : undefined;
+  const functionBody = callable ? frame.functionBody ?? arrow : undefined;
   const outer = !callable || functionBody ? enclosing : undefined;
   const words = new Set(outer?.words);
   if (functionBody) {
@@ -1349,15 +1393,14 @@ function javaScriptBlockBindings(index, frame) {
 
 function advanceJavaScriptBrace(char, index, frame, frames) {
   if (char === '{') {
-    if (frame.arrowAt !== undefined && frame.arrowAt === frame.tokenEnd) {
-      (frame.braces.at(-1) ?? frame).expressionArrows?.pop();
-    }
+    const enclosing = frame.braces.at(-1) ?? frame;
+    const arrow = frame.arrowAt !== undefined && frame.arrowAt === frame.tokenEnd ? enclosing.expressionArrows?.pop() : undefined;
     const declaration = takeJavaScriptBodyHeader(frame);
     const exportList = frame.exportListStart === index;
     const statement = declaration?.statement ?? frame.functionBody?.statement ??
       (frame.statementAllowed || frame.control === 'catch' || frame.moduleAttributes === index || exportList);
     const code = statement || frame.functionBody !== undefined || frame.previousParen === frame.tokenEnd || frame.arrowAt === frame.tokenEnd;
-    const bindings = javaScriptBlockBindings(index, frame);
+    const bindings = javaScriptBlockBindings(index, frame, arrow);
     const classBody = declaration !== undefined && declaration.typeDepth === undefined;
     frame.braces.push({ statement, code, classBody, exportList, switchBody: frame.switchBody, ...bindings });
     frame.control = undefined;
@@ -1599,15 +1642,21 @@ function endsJavaScriptModuleSpecifier(content, index, literalEnd, frame) {
   return true;
 }
 
+function followsJavaScriptAsync(content, index, frame) {
+  return frame.asyncPrefixEnd !== undefined && frame.asyncPrefixEnd === frame.tokenEnd &&
+    !JAVASCRIPT_LINE_BREAK.test(content.slice(frame.asyncPrefixEnd, index));
+}
+
 function recordJavaScriptFunction(content, index, identifier, frame) {
+  const async = followsJavaScriptAsync(content, index, frame);
   if (identifier === 'function' && !frame.propertyName) {
     const contextualKeywords = {
-      await: frame.asyncPrefixEnd !== undefined && frame.asyncPrefixEnd === frame.tokenEnd &&
-        !JAVASCRIPT_LINE_BREAK.test(content.slice(frame.asyncPrefixEnd, index)),
+      await: async,
       yield: content[afterJavaScriptTrivia(content, index + identifier.length)] === '*',
     };
     frame.functionDeclaration = { statement: declarationFollowsValue(frame), contextualKeywords };
   }
+  frame.asyncArrowParametersEnd = async ? index + identifier.length : undefined;
   frame.asyncPrefixEnd = identifier === 'async' && !frame.propertyName ? index + identifier.length : undefined;
 }
 
@@ -1833,7 +1882,9 @@ function endJavaScriptArrowsBeforeStatement(content, index, identifier, frame) {
 function ordinaryJavaScriptContextualName(identifier, frame) {
   if (identifier !== 'await' && identifier !== 'yield') return false;
   const body = frame.braces.at(-1) ?? frame;
-  if (body.expressionArrows?.length || body.contextualKeywords?.[identifier]) return false;
+  const arrow = body.expressionArrows?.at(-1);
+  const keywords = arrow?.contextualKeywords ?? body.contextualKeywords;
+  if (keywords?.[identifier]) return false;
   const inScriptBody = body === frame && frame.expressionDepth === 0;
   const declaration = frame.declaringName;
   // Declaring either name in the outer body rules out the module grammar.
@@ -1857,7 +1908,7 @@ function advanceJavaScriptIdentifier(identifier, frame) {
   frame.control = keyword && JAVASCRIPT_CONTROL_WORDS.has(identifier) ? identifier : undefined;
 }
 
-function advanceJavaScriptPunctuation(char, frame) {
+function advanceJavaScriptPunctuation(content, index, char, frame) {
   const binding = activeForBinding(frame);
   if (binding && (char === ';' || char === '=')) binding.binding = false;
   if (char === '[') frame.squareDepth += 1;
@@ -1866,19 +1917,26 @@ function advanceJavaScriptPunctuation(char, frame) {
     frame.parentheses.push({
       functionDeclaration: frame.functionDeclaration, control: frame.control, binding: frame.control === 'for',
       braces: frame.braces.length, square: frame.squareDepth,
+      asyncArrow: followsJavaScriptAsync(content, index, frame),
     });
     frame.functionDeclaration = undefined;
   }
 }
 
+function openJavaScriptArrow(index, frame, body) {
+  body.expressionArrows ??= [];
+  body.expressionArrows.push({
+    parentheses: frame.parentheses.length,
+    squareDepth: frame.squareDepth,
+    contextualKeywords: { await: frame.asyncArrowParametersEnd !== undefined && frame.asyncArrowParametersEnd === frame.tokenEnd },
+  });
+  frame.arrowAt = index + 2;
+}
+
 function advanceJavaScriptOperator(content, index, frame, frames) {
   const char = content[index];
   const body = frame.braces.at(-1) ?? frame;
-  if (char === '=' && content[index + 1] === '>') {
-    body.expressionArrows ??= [];
-    body.expressionArrows.push({ parentheses: frame.parentheses.length, squareDepth: frame.squareDepth });
-    frame.arrowAt = index + 2;
-  }
+  if (char === '=' && content[index + 1] === '>') openJavaScriptArrow(index, frame, body);
   if (';,)]'.includes(char)) endJavaScriptArrowExpressions(frame, body);
   if (content.startsWith('...', index)) {
     frame.regexAllowed = true;
@@ -1893,6 +1951,7 @@ function advanceJavaScriptOperator(content, index, frame, frames) {
   if (char === ')') {
     const header = frame.parentheses.pop();
     frame.previousParen = index + 1;
+    frame.asyncArrowParametersEnd = header?.asyncArrow ? index + 1 : undefined;
     frame.switchBody = header?.control === 'switch';
     frame.functionBody = header?.functionDeclaration;
     frame.statementAllowed = header?.control !== undefined;
@@ -1901,7 +1960,7 @@ function advanceJavaScriptOperator(content, index, frame, frames) {
     return index + 1;
   }
   if (char === '(') frame.parameterBody = contextualNamesBeforeBlock(content, index);
-  advanceJavaScriptPunctuation(char, frame);
+  advanceJavaScriptPunctuation(content, index, char, frame);
   frame.control = undefined;
   frame.statementAllowed = char === ';';
   if ((char === '+' || char === '-') && content[index + 1] === char) return index + 2;
@@ -2018,7 +2077,7 @@ function advanceRubyCode(content, index, frame, frames) {
   if (char === ')' || char === ']') ruby.listDepth = Math.max(0, ruby.listDepth - 1);
   if (char === '{') {
     if (frame?.expressionDepth !== undefined) frame.expressionDepth += 1;
-    enterRubyBlockScope(ruby, '}', rubyParameterNames(RUBY_BLOCK_SCOPE, content, index + 1));
+    enterRubyBlockScope(ruby, '}', rubyParameterNames(matchAt(RUBY_BLOCK_SCOPE, content, index + 1)?.[1]));
   } else if (char === '}') {
     if (frame?.expressionDepth === 1) frames.pop();
     else {
