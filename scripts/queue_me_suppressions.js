@@ -443,7 +443,7 @@ function maskShellRegexHashes(content, path) {
     const scan = tracker.scanShellLine(line.replace(/\r$/, ''), path, state);
     state = scan.state;
     if (scan.regexHashes.size > 0) {
-      lines[index] = line.replace(/#/g, (hash, offset) => scan.regexHashes.has(offset) ? '_' : hash);
+      lines[index] = line.replaceAll('#', (hash, offset) => scan.regexHashes.has(offset) ? '_' : hash);
     }
   }
   return lines.join('\n');

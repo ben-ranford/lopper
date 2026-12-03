@@ -636,11 +636,7 @@ function scanShellLine(content, file, initialState = {}) {
       continue;
     }
     const expansionWidth = shellExpansionWidth(content, index, state);
-    if (expansionWidth !== undefined) {
-      index += expansionWidth;
-      continue;
-    }
-    index += advanceShellFrame(content, index, state, expansionClosers);
+    index += expansionWidth ?? advanceShellFrame(content, index, state, expansionClosers);
   }
   finishShellLine(state, lineContinues);
   return { state, expansionClosers, commentIndex, literalHashIndices, regexHashes };
