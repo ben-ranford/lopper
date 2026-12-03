@@ -43,20 +43,20 @@ func collectImportUsage(tree *sitter.Tree, content []byte, file *FileScan) {
 	})
 }
 
-func (file *FileScan) recordIdentifierUsage(node *sitter.Node, content []byte, active activeImportBindings) {
+func (f *FileScan) recordIdentifierUsage(node *sitter.Node, content []byte, active activeImportBindings) {
 	name := nodeText(node, content)
 	if name == "" {
 		return
 	}
 	direct := isIdentifierUsage(node)
 	if direct {
-		file.IdentifierUsage[name]++
+		f.IdentifierUsage[name]++
 	}
 	binding := active.lookup(name)
 	if binding == nil {
 		return
 	}
-	usage := file.importUsageByLocation[binding.Location]
+	usage := f.importUsageByLocation[binding.Location]
 	switch {
 	case direct:
 		usage.direct++
@@ -65,20 +65,20 @@ func (file *FileScan) recordIdentifierUsage(node *sitter.Node, content []byte, a
 	default:
 		return
 	}
-	file.importUsageByLocation[binding.Location] = usage
+	f.importUsageByLocation[binding.Location] = usage
 }
 
-func (file *FileScan) recordNamespaceUsage(ref NamespaceReference, binding *ImportBinding) {
-	addNamespaceUsage(file.NamespaceUsage, ref)
+func (f *FileScan) recordNamespaceUsage(ref NamespaceReference, binding *ImportBinding) {
+	addNamespaceUsage(f.NamespaceUsage, ref)
 	if binding == nil || binding.Kind == ImportNamed {
 		return
 	}
-	usage := file.importUsageByLocation[binding.Location]
+	usage := f.importUsageByLocation[binding.Location]
 	if usage.namespace == nil {
 		usage.namespace = make(map[string]int)
 	}
 	usage.namespace[ref.Property] += ref.Count
-	file.importUsageByLocation[binding.Location] = usage
+	f.importUsageByLocation[binding.Location] = usage
 }
 
 // Keep static object and member use attribution to named bindings declared in

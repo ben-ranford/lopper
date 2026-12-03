@@ -50,7 +50,7 @@ func (b scopeBindings) declare(name string, binding *ImportBinding) {
 	b[name] = binding
 }
 
-func (index *importScopeIndex) collectDeclarations(node *sitter.Node, outer *importScope) {
+func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *importScope) {
 	scope := outer
 	if outer == nil || createsImportScope(node.Type()) {
 		scope = &importScope{}
@@ -65,7 +65,7 @@ func (index *importScopeIndex) collectDeclarations(node *sitter.Node, outer *imp
 	if declarationParent == nil {
 		declarationParent = scope
 	}
-	index.declareNodeBindings(node, scope, declarationParent)
+	ix.declareNodeBindings(node, scope, declarationParent)
 	outsideName := methodName(node)
 	for i := 0; i < int(node.NamedChildCount()); i++ {
 		child := node.NamedChild(i)
@@ -73,10 +73,10 @@ func (index *importScopeIndex) collectDeclarations(node *sitter.Node, outer *imp
 		if outsideName != nil && child.ID() == outsideName.ID() {
 			childScope = declarationParent
 		}
-		index.collectDeclarations(child, childScope)
+		ix.collectDeclarations(child, childScope)
 	}
 	if scope != outer && len(scope.bindings) > 0 {
-		index.scopes[node.ID()] = scope.bindings
+		ix.scopes[node.ID()] = scope.bindings
 	}
 }
 
@@ -119,60 +119,60 @@ func methodName(node *sitter.Node) *sitter.Node {
 	return nil
 }
 
-func (index *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer *importScope) {
+func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer *importScope) {
 	switch node.Type() {
 	case "import_statement":
-		for name, binding := range index.declarations[node.ID()] {
-			index.declare(scope, name, binding)
+		for name, binding := range ix.declarations[node.ID()] {
+			ix.declare(scope, name, binding)
 		}
 	case "variable_declarator":
 		if parent := node.Parent(); parent != nil && parent.Type() == "variable_declaration" {
 			scope = scope.varScope
 		}
-		index.declarePattern(scope, node.ChildByFieldName("name"), index.declarations[node.ID()])
+		ix.declarePattern(scope, node.ChildByFieldName("name"), ix.declarations[node.ID()])
 	case "function_declaration", "generator_function_declaration", "internal_module":
-		index.declarePattern(outer, node.ChildByFieldName("name"), nil)
+		ix.declarePattern(outer, node.ChildByFieldName("name"), nil)
 	case "function_expression", "generator_function", "class", "class_declaration", "abstract_class_declaration", "enum_declaration":
-		index.declarePattern(scope, node.ChildByFieldName("name"), nil)
+		ix.declarePattern(scope, node.ChildByFieldName("name"), nil)
 	case "formal_parameters":
 		if parent := node.Parent(); parent != nil && isFunctionScope(parent.Type()) {
-			index.declarePattern(scope, node, nil)
+			ix.declarePattern(scope, node, nil)
 		}
 	case "arrow_function", "catch_clause":
-		index.declarePattern(scope, node.ChildByFieldName("parameter"), nil)
+		ix.declarePattern(scope, node.ChildByFieldName("parameter"), nil)
 	case "for_in_statement":
 		if kind := node.ChildByFieldName("kind"); kind != nil {
 			if kind.Type() == "var" {
 				scope = scope.varScope
 			}
-			index.declarePattern(scope, node.ChildByFieldName("left"), nil)
+			ix.declarePattern(scope, node.ChildByFieldName("left"), nil)
 		}
 	}
 }
 
-func (index *importScopeIndex) declarePattern(scope *importScope, node *sitter.Node, imports scopeBindings) {
+func (ix *importScopeIndex) declarePattern(scope *importScope, node *sitter.Node, imports scopeBindings) {
 	if node == nil {
 		return
 	}
 	switch node.Type() {
 	case "identifier", "type_identifier", "shorthand_property_identifier_pattern":
-		name := nodeText(node, index.content)
-		index.declare(scope, name, imports[name])
+		name := nodeText(node, ix.content)
+		ix.declare(scope, name, imports[name])
 	case "assignment_pattern", "object_assignment_pattern":
-		index.declarePattern(scope, node.ChildByFieldName("left"), imports)
+		ix.declarePattern(scope, node.ChildByFieldName("left"), imports)
 	case "pair_pattern":
-		index.declarePattern(scope, node.ChildByFieldName("value"), imports)
+		ix.declarePattern(scope, node.ChildByFieldName("value"), imports)
 	case "required_parameter", "optional_parameter":
-		index.declarePattern(scope, node.ChildByFieldName("pattern"), imports)
+		ix.declarePattern(scope, node.ChildByFieldName("pattern"), imports)
 	case "array_pattern", "object_pattern", "rest_pattern", "formal_parameters":
 		for i := 0; i < int(node.NamedChildCount()); i++ {
-			index.declarePattern(scope, node.NamedChild(i), imports)
+			ix.declarePattern(scope, node.NamedChild(i), imports)
 		}
 	}
 }
 
-func (index *importScopeIndex) declare(scope *importScope, name string, binding *ImportBinding) {
-	if _, relevant := index.names[name]; !relevant {
+func (ix *importScopeIndex) declare(scope *importScope, name string, binding *ImportBinding) {
+	if _, relevant := ix.names[name]; !relevant {
 		return
 	}
 	if scope.bindings == nil {
@@ -183,8 +183,8 @@ func (index *importScopeIndex) declare(scope *importScope, name string, binding 
 
 type activeImportBindings map[string][]*ImportBinding
 
-func (bindings activeImportBindings) lookup(name string) *ImportBinding {
-	stack := bindings[name]
+func (b activeImportBindings) lookup(name string) *ImportBinding {
+	stack := b[name]
 	if len(stack) == 0 {
 		return nil
 	}
@@ -193,12 +193,7 @@ func (bindings activeImportBindings) lookup(name string) *ImportBinding {
 
 // Walk scopes in syntax order with a stack for each imported name. References
 // resolve in constant time, including those inside deeply nested blocks.
-func walkImportScopes(
-	node *sitter.Node,
-	scopes map[uintptr]scopeBindings,
-	active activeImportBindings,
-	visit func(*sitter.Node),
-) {
+func walkImportScopes(node *sitter.Node, scopes map[uintptr]scopeBindings, active activeImportBindings, visit func(*sitter.Node)) {
 	outsideName := methodName(node)
 	if outsideName != nil {
 		walkImportScopes(outsideName, scopes, active, visit)
