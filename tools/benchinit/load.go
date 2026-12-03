@@ -46,8 +46,8 @@ func (cs *compilerSide) loadPackage(ctx context.Context, variant string) (*bench
 		Sizes:     types.SizesFor("gc", cs.inventory.Environment["GOARCH"]),
 		GoVersion: cs.inventory.Environment["GOVERSION"],
 	}
-	if pkg.Module != nil && pkg.Module.GoVersion != "" {
-		config.GoVersion = "go" + pkg.Module.GoVersion
+	if entry.ModuleGoVersion != "" {
+		config.GoVersion = "go" + entry.ModuleGoVersion
 	}
 	config.Importer = importer.ForCompiler(token.NewFileSet(), "gc", func(importPath string) (io.ReadCloser, error) {
 		return cs.readExport(pkg, importPath)

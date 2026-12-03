@@ -362,9 +362,11 @@ write_benchmark_initialization_inventory() {
 	init_environment="$bench_dir/initialization-environment.json";
 	init_graph="$bench_dir/$init_role-$init_key-graph.json";
 	init_inventory="$bench_dir/initialization-inventory.json";
+	init_go_digest=$("$benchmark_harness_selector_bin" sha256 "$go_bin_path") || return 1;
 	if ! GOFLAGS=-buildvcs=false run_validated_go "benchmark $init_role initialization environment for '$init_pkg'" env -json GOVERSION GOHOSTOS GOOS GOARCH GOAMD64 GOARM64 GOEXPERIMENT GOTOOLDIR CGO_ENABLED CGO_CFLAGS CGO_CPPFLAGS CGO_CXXFLAGS CGO_LDFLAGS > "$init_environment" ||
 		! GOFLAGS=-buildvcs=false run_validated_go "benchmark $init_role initialization inputs for '$init_pkg'" list -deps -test -compiled -export -json "$init_pkg" > "$init_graph" ||
-		! "$benchmark_harness_selector_bin" init-inventory "$init_environment" "$init_pkg" "$init_revision" "$init_selection" "$GO_TEST_LDFLAGS" "$expected_go_bin_fingerprint" < "$init_graph" > "$init_inventory"; then
+		[ "$("$benchmark_harness_selector_bin" sha256 "$go_bin_path")" != "$init_go_digest" ] ||
+		! "$benchmark_harness_selector_bin" init-inventory "$init_environment" "$init_pkg" "$init_revision" "$init_selection" "$GO_TEST_LDFLAGS" "$init_go_digest" < "$init_graph" > "$init_inventory"; then
 		return 1;
 	fi;
 	init_destination="$bench_dir/$init_role-$init_revision-$init_key.json";
@@ -599,16 +601,17 @@ type initInventory struct {
 }
 
 type initPackageEvidence struct {
-	Variant      string
-	CompilerPath string
-	Name         string
-	ForTest      string
-	Imports      []string
-	ImportMap    map[string]string
-	Inputs       []initInputEvidence
-	ExportSHA256 string
-	Opaque       []string
-	Initializers []initStepEvidence
+	Variant         string
+	CompilerPath    string
+	Name            string
+	ForTest         string
+	ModuleGoVersion string
+	Imports         []string
+	ImportMap       map[string]string
+	Inputs          []initInputEvidence
+	ExportSHA256    string
+	Opaque          []string
+	Initializers    []initStepEvidence
 }
 
 type initInputEvidence struct {
@@ -958,6 +961,9 @@ func packageInitializationEvidence(pkg *initGraphPackage, reachable map[string]*
 	evidence := initPackageEvidence{
 		Variant: pkg.ImportPath, CompilerPath: initCompilerPath(pkg.ImportPath), Name: pkg.Name,
 		ForTest: pkg.ForTest, Imports: uniqueInitImports(pkg.Imports), ImportMap: pkg.ImportMap,
+	}
+	if pkg.Module != nil {
+		evidence.ModuleGoVersion = pkg.Module.GoVersion
 	}
 	files, names, err := collectInitInputs(pkg, &evidence)
 	if err != nil {

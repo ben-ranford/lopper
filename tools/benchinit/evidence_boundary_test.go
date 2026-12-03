@@ -33,11 +33,11 @@ func TestLoadSideRejectsUnboundEvidence(t *testing.T) {
 	plan := movePlan{Package: pkg, Selection: selector}
 	digest := sha256Digest([]byte("tool bytes"))
 	valid := initInventory{Schema: "go-test-initialization-v1", Package: pkg, Revision: revision, Selection: selector,
-		GoBinaryFingerprint: "go-fixture", CompilerSHA256: digest, LinkerSHA256: digest,
+		GoBinaryFingerprint: digest, CompilerSHA256: digest, LinkerSHA256: digest,
 		Environment: map[string]string{"GOOS": "darwin", "GOARCH": "arm64", "GOVERSION": "go1.27", "CGO_ENABLED": "0"},
-		Packages:    []packageRecord{{Variant: root, CompilerPath: root, Name: "main"}},
+		Packages:    []packageRecord{{Variant: root, CompilerPath: root, Name: "main", ModuleGoVersion: "1.26.0"}},
 	}
-	graph := fixture(t, "graph.json", `{"ImportPath":"`+root+`","Name":"main"}`)
+	graph := fixture(t, "graph.json", `{"ImportPath":"`+root+`","Name":"main","Module":{"GoVersion":"1.26.0"}}`)
 	encode := func(t *testing.T, inventory initInventory) boundFile {
 		t.Helper()
 		data, err := json.Marshal(inventory)
@@ -46,7 +46,8 @@ func TestLoadSideRejectsUnboundEvidence(t *testing.T) {
 		}
 		return fixture(t, "inventory.json", string(data))
 	}
-	clean := sideInput{tree: tree, revision: revision, inventory: encode(t, valid), graph: graph}
+	clean := sideInput{tree: tree, revision: revision, inventory: encode(t, valid), graph: graph,
+		goCommand: generatedGoCommand{digest: digest}}
 	for _, tc := range []struct {
 		name, want string
 		mutate     func(*testing.T, *sideInput)
@@ -80,8 +81,21 @@ func TestLoadSideRejectsUnboundEvidence(t *testing.T) {
 			wantEvidenceError(t, err, tc.want)
 		})
 	}
-	if _, err := loadSide(context.Background(), &clean, plan); err != nil {
+	side, err := loadSide(context.Background(), &clean, plan)
+	if err != nil {
 		t.Fatalf("minimal consistent compiler evidence did not bind: %v", err)
+	}
+	if got := side.variants[root].ModuleGoVersion; got != "1.26.0" {
+		t.Fatalf("recorded module Go version = %q, want 1.26.0", got)
+	}
+}
+
+func TestPackageRecordsCompareModuleGoVersion(t *testing.T) {
+	before := packageRecord{Variant: "fixture", ModuleGoVersion: "1.26.0"}
+	after := before
+	after.ModuleGoVersion = "1.27.0"
+	if recordsEqual(before, after) {
+		t.Fatal("package records with different module Go versions compare equal")
 	}
 }
 

@@ -54,7 +54,9 @@ func TestMoveProofChecksUnchangedImporterAgainstBothCompilerArchives(t *testing.
 		Initializers: []benchinit.Pair{{Before: reference, After: reference}},
 		BaseChanged:  []string{dependency}, HeadChanged: []string{dependency}}
 	load := func(role, tree string) *compilerSide {
-		input, _ := fixtureSideFlags(t, selector, "fixture compiler", dir, role, tree)
+		fingerprint := sha256Digest([]byte("fixture compiler"))
+		input, _ := fixtureSideFlags(t, selector, fingerprint, dir, role, tree)
+		input.goCommand.digest = fingerprint
 		side, err := loadSide(t.Context(), &input, plan)
 		if err != nil {
 			t.Fatal(err)

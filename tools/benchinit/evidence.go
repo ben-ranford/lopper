@@ -35,6 +35,7 @@ type inputRecord struct {
 
 type packageRecord struct {
 	Variant, CompilerPath, Name, ForTest, ExportSHA256 string
+	ModuleGoVersion                                    string
 	Imports, Opaque                                    []string
 	ImportMap                                          map[string]string
 	Inputs                                             []inputRecord
@@ -72,7 +73,7 @@ func loadSide(ctx context.Context, input *sideInput, plan movePlan) (*compilerSi
 	if err := decodeDocument(inventoryData, &side.inventory, false); err != nil {
 		return nil, err
 	}
-	if err := bindInvocation(side.inventory, plan, input.revision); err != nil {
+	if err := bindInvocation(side.inventory, plan, input); err != nil {
 		return nil, err
 	}
 	graphData, err := readBound(input.graph, maxCompilerEvidence)
@@ -89,16 +90,19 @@ func loadSide(ctx context.Context, input *sideInput, plan movePlan) (*compilerSi
 	return side, nil
 }
 
-func bindInvocation(inventory initInventory, plan movePlan, revision string) error {
-	if inventory.Schema != "go-test-initialization-v1" || inventory.Revision != revision ||
+func bindInvocation(inventory initInventory, plan movePlan, input *sideInput) error {
+	if inventory.Schema != "go-test-initialization-v1" || inventory.Revision != input.revision ||
 		inventory.Package != plan.Package || inventory.Selection != plan.Selection || len(inventory.Packages) == 0 {
 		return fmt.Errorf("initialization inventory does not match the actual revision and benchmark")
+	}
+	if !digestID.MatchString(inventory.GoBinaryFingerprint) || inventory.GoBinaryFingerprint != input.goCommand.digest {
+		return fmt.Errorf("initialization inventory does not match the recorded Go executable")
 	}
 	env := inventory.Environment
 	if env["GOOS"] == "" || !strings.HasPrefix(env["GOVERSION"], "go") ||
 		types.SizesFor("gc", env["GOARCH"]) == nil ||
 		(env["CGO_ENABLED"] != "0" && env["CGO_ENABLED"] != "1") ||
-		inventory.GoBinaryFingerprint == "" || !digestID.MatchString(inventory.CompilerSHA256) ||
+		!digestID.MatchString(inventory.CompilerSHA256) ||
 		!digestID.MatchString(inventory.LinkerSHA256) {
 		return fmt.Errorf("missing exact compiler and build environment")
 	}
@@ -167,8 +171,13 @@ func (cs *compilerSide) bindLinkedPackages() error {
 
 func (cs *compilerSide) bindPackage(entry packageRecord) error {
 	pkg, ok := cs.graph[entry.Variant]
+	moduleGoVersion := ""
+	if pkg.Module != nil {
+		moduleGoVersion = pkg.Module.GoVersion
+	}
 	if !ok || pkg.Incomplete || pkg.Error != nil || entry.CompilerPath != compilerPath(entry.Variant) ||
-		pkg.Name != entry.Name || pkg.ForTest != entry.ForTest || !sameSet(uniqueGraphImports(pkg.Imports), entry.Imports) ||
+		pkg.Name != entry.Name || pkg.ForTest != entry.ForTest || moduleGoVersion != entry.ModuleGoVersion ||
+		!sameSet(uniqueGraphImports(pkg.Imports), entry.Imports) ||
 		!maps.Equal(pkg.ImportMap, entry.ImportMap) {
 		return fmt.Errorf("compiler graph and inventory disagree about %q", entry.Variant)
 	}
