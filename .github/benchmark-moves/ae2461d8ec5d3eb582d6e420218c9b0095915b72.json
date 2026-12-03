@@ -353,5 +353,28 @@
         "Name": "ErrUnknownFormat"
       }
     }
-  ]
+  ],
+  "NativeInputs": {
+    "golang.org/x/sys/unix": {
+      "Module": "golang.org/x/sys",
+      "Version": "v0.50.0",
+      "Sum": "h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=",
+      "Assembly": {
+        "darwin/amd64": {
+          "asm_bsd_amd64.s": "sha256:1fecd01932d872c0d4ec06178a1860ae12bfab8490056dcf0a9d7a16cd455531",
+          "zsyscall_darwin_amd64.s": "sha256:08e931fd2055f452d04b450a839ce2d87423f28ebc2aa014e391a7a764612b13"
+        },
+        "darwin/arm64": {
+          "asm_bsd_arm64.s": "sha256:f7740a9d925eccd280e54e7971a36508a7d2856d9ef996a394ad5cfd80bec8c3",
+          "zsyscall_darwin_arm64.s": "sha256:5daa70eefd10942e6ba8da79d69152b330da1981874d6726d1d09cf8d8a0d30e"
+        },
+        "linux/amd64": {
+          "asm_linux_amd64.s": "sha256:14c826e5d2db337e49c32e0b5a66317b58da198874a0eb950c33aac571e9573c"
+        },
+        "linux/arm64": {
+          "asm_linux_arm64.s": "sha256:9d1514c08da093cd38b77f03ff5fe265c16500a42295b32c66509dc828a34045"
+        }
+      }
+    }
+  }
 }

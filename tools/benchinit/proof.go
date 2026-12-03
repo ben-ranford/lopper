@@ -76,7 +76,7 @@ func proveMoveContext(ctx context.Context, plan movePlan, digest string, before,
 	if err := verifyLinknameSources(after, before); err != nil {
 		return moveProof{}, fmt.Errorf("head linked sources: %w", err)
 	}
-	callbacks, err := verifyFunctionStorage(ctx, forms, root, before, after)
+	callbacks, err := verifyFunctionStorage(ctx, forms, root, before, after, plan.NativeInputs)
 	if err != nil {
 		return moveProof{}, err
 	}
@@ -226,9 +226,15 @@ func verifyGenerated(ctx context.Context, root string, before, after *compilerSi
 	return benchinit.VerifyGeneratedStartup(left, right)
 }
 
-func verifyFunctionStorage(ctx context.Context, forms benchinit.Comparison, root string, before, after *compilerSide) (*benchinit.FunctionStorageProof, error) {
+func verifyFunctionStorage(ctx context.Context, forms benchinit.Comparison, root string, before, after *compilerSide, audits map[string]nativeInputAudit) (*benchinit.FunctionStorageProof, error) {
 	if len(forms.FunctionBodies) == 0 {
 		return nil, nil
+	}
+	if err := before.verifyNativeInputs(audits); err != nil {
+		return nil, fmt.Errorf("base native inputs: %w", err)
+	}
+	if err := after.verifyNativeInputs(audits); err != nil {
+		return nil, fmt.Errorf("head native inputs: %w", err)
 	}
 	left, err := before.startupGraph(ctx, root, forms, true)
 	if err != nil {

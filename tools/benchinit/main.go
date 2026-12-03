@@ -53,6 +53,7 @@ type movePlan struct {
 	Initializers, Moves        []benchinit.Pair
 	BaseAliases, HeadAliases   []alias
 	HarnessSources             harnessSourceDigests
+	NativeInputs               map[string]nativeInputAudit
 }
 
 func main() {

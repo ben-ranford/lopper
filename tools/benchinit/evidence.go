@@ -26,7 +26,13 @@ type compilerPackage struct {
 	ImportMap                              map[string]string
 	GoFiles, CompiledGoFiles, CgoFiles, CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles,
 	SwigFiles, SwigCXXFiles, SysoFiles, EmbedFiles []string
-	Module *struct{ GoVersion string }
+	Module *compilerModule
+}
+
+type compilerModule struct {
+	Path, Version, Sum, Dir, GoVersion string
+	Main                               bool
+	Replace                            *struct{}
 }
 
 type inputRecord struct {

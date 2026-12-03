@@ -475,6 +475,7 @@ Record the reviewed test-input digests in `HarnessSources.Base` and `HarnessSour
 The gate uses the plan and verifier from the exact base revision. A plan added only on the feature branch cannot qualify that change.
 
 The gate checks the workload, compiler inputs, initialization order, and mapped initializer types and values on both revisions. It reconstructs the generated test main from the committed files with the recorded Go executable. Reconstruction uses a fresh module cache and the local Go archive cache as its file proxy. Each module archive and module manifest consumed during reconstruction must match a checksum in that revision’s `go.sum`. The proof records the module manifest digest, the checksum file digest when present, and the authenticated downloads.
+For a callback move, native sources must come from the verified Go toolchain or match an assembly audit in the base plan. For each audited package, `NativeInputs` binds the module path, version and archive checksum to an exact file and SHA-256 list for each supported `GOOS/GOARCH`. Review these entries again when a module or its selected files change.
 A verified move runs the same allocation measurements and thresholds as other changes.
 In report-only mode, a verified initializer change still requires the existing harness-change approval. An incomplete movement plan or invalid compiler evidence stops the comparison before measurement, including in report-only mode.
 The PR summary records the revisions, both harness fingerprints, and the policy and proof digests.

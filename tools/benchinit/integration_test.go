@@ -240,7 +240,7 @@ func assertIncompleteMoveEvidence(t *testing.T, plan movePlan, proof moveProof, 
 		t.Fatal("accepted one checkout as both revisions")
 	}
 	assertMoveRequiresLinkedSources(t, plan, proof.PlanSHA256, before, after)
-	if data, err := verifyFunctionStorage(ctx, benchinit.Comparison{}, root, before, after); err != nil || data != nil {
+	if data, err := verifyFunctionStorage(ctx, benchinit.Comparison{}, root, before, after, nil); err != nil || data != nil {
 		t.Fatalf("value-only initializers unexpectedly required a callback proof: %v, %v", data, err)
 	}
 
@@ -253,14 +253,14 @@ func assertIncompleteMoveEvidence(t *testing.T, plan movePlan, proof moveProof, 
 		return &result
 	}
 	for _, sides := range [][2]*compilerSide{{withoutCallbacks(before), after}, {before, withoutCallbacks(after)}} {
-		if _, err := verifyFunctionStorage(ctx, proof.TypedInitializers, root, sides[0], sides[1]); err == nil {
+		if _, err := verifyFunctionStorage(ctx, proof.TypedInitializers, root, sides[0], sides[1], nil); err == nil {
 			t.Fatal("accepted missing source evidence for a callback owner")
 		}
 	}
 	changed := proof.TypedInitializers
 	changed.FunctionBodies = slices.Clone(changed.FunctionBodies)
 	changed.FunctionBodies[0].After.FileSHA256 = strings.Repeat("0", 64)
-	if _, err := verifyFunctionStorage(ctx, changed, root, before, after); err == nil {
+	if _, err := verifyFunctionStorage(ctx, changed, root, before, after, nil); err == nil {
 		t.Fatal("accepted altered callback declaration evidence")
 	}
 }
