@@ -10,6 +10,7 @@ import (
 type scopeBindings map[string]*ImportBinding
 
 type importScope struct {
+	id               uintptr
 	bindings         scopeBindings
 	varScope         *importScope
 	bareVars         map[string]struct{}
@@ -106,7 +107,7 @@ func (ix *importScopeIndex) scopeForNode(node *sitter.Node, outer *importScope) 
 		return outer
 	}
 
-	scope := &importScope{}
+	scope := &importScope{id: node.ID()}
 	if outer == nil || createsVarScope(node) {
 		scope.varScope = scope
 	} else {
@@ -208,6 +209,7 @@ func (ix *importScopeIndex) finishVarDeclarations(scope *importScope) {
 		// The initializer overwrites the hoisted function in this binding.
 		activated := *binding
 		activated.initializerEnd = initializerEnd
+		activated.initializerScope = scope.id
 		scope.bindings[name] = &activated
 	}
 	scope.hoistedFunctions = nil
@@ -465,20 +467,66 @@ func (ix *importScopeIndex) declare(scope *importScope, name string, binding *Im
 
 type activeImportBindings map[string][]*ImportBinding
 
-func (b activeImportBindings) lookup(name string, offset uint32) *ImportBinding {
+func (b activeImportBindings) lookup(name string, node *sitter.Node) *ImportBinding {
 	stack := b[name]
 	if len(stack) == 0 {
 		return nil
 	}
 	binding := stack[len(stack)-1]
-	if binding == nil || offset < binding.initializerEnd {
+	if binding == nil || (binding.initializerEnd != 0 && readPrecedesInitializer(node, binding)) {
 		return nil
 	}
 	return binding
 }
 
+func readPrecedesInitializer(node *sitter.Node, binding *ImportBinding) bool {
+	if node.StartByte() >= binding.initializerEnd {
+		return false
+	}
+
+	decorator := false
+	for parent := node.Parent(); parent != nil; parent = node.Parent() {
+		if parent.ID() == binding.initializerScope {
+			return true
+		}
+		decorator = decorator || isMethodParameterDecorator(node)
+		if isFunctionScope(parent.Type()) {
+			name := methodName(parent)
+			computedName := name != nil && name.ID() == node.ID()
+			if !computedName && !decorator && !immediatelyInvokedFunction(parent) {
+				// A deferred body may run after the initializer.
+				return false
+			}
+			decorator = false
+		}
+		node = parent
+	}
+	return true
+}
+
+func immediatelyInvokedFunction(function *sitter.Node) bool {
+	if function.Type() == "generator_function" {
+		return false
+	}
+	parent := function.Parent()
+	for parent != nil && parent.Type() == "parenthesized_expression" {
+		function, parent = parent, parent.Parent()
+	}
+	if parent == nil {
+		return false
+	}
+	var callee *sitter.Node
+	switch parent.Type() {
+	case "call_expression":
+		callee = parent.ChildByFieldName("function")
+	case "new_expression":
+		callee = parent.ChildByFieldName("constructor")
+	}
+	return callee != nil && callee.ID() == function.ID()
+}
+
 // Walk scopes in syntax order with a stack for each imported name. References
-// resolve in constant time, including those inside deeply nested blocks.
+// use the current binding, with an execution-scope check before hoisted overwrites.
 func walkImportScopes(node *sitter.Node, scopes map[uintptr]scopeBindings, active activeImportBindings, visit func(*sitter.Node)) {
 	outsideName := methodName(node)
 	if outsideName != nil {

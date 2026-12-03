@@ -31,9 +31,10 @@ type ImportBinding struct {
 	Kind       ImportKind
 	Location   report.Location
 
-	moduleScope    bool
-	declarationID  uintptr
-	initializerEnd uint32
+	moduleScope      bool
+	declarationID    uintptr
+	initializerEnd   uint32
+	initializerScope uintptr
 }
 
 type ReExportBinding struct {

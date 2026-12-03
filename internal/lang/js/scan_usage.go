@@ -38,7 +38,7 @@ func collectImportUsage(tree *sitter.Tree, content []byte, file *FileScan) {
 		references = references[:0]
 		addNamespaceReferences(node, content, &references)
 		for _, ref := range references {
-			file.recordNamespaceUsage(ref, active.lookup(ref.Local, node.StartByte()))
+			file.recordNamespaceUsage(ref, active.lookup(ref.Local, node))
 		}
 	})
 }
@@ -52,7 +52,7 @@ func (f *FileScan) recordIdentifierUsage(node *sitter.Node, content []byte, acti
 	if direct {
 		f.IdentifierUsage[name]++
 	}
-	binding := active.lookup(name, node.StartByte())
+	binding := active.lookup(name, node)
 	if binding == nil {
 		return
 	}

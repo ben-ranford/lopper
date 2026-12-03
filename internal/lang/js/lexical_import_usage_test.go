@@ -281,6 +281,26 @@ read();`, map[string]int{"fetch": 1}, 0},
 		{"only reads before initializer", `function api() {}
 api.call(null);
 var api = require("library");`, nil, 1},
+		{"deferred program reference", `function run() { api.fetch(); }
+function api() {}
+var api = require("library");
+run();`, map[string]int{"fetch": 1}, 0},
+		{"deferred function body reference", `function run() {
+  const later = () => api.fetch();
+  function api() {}
+  var api = require("library");
+  later();
+}`, map[string]int{"fetch": 1}, 0},
+		{"deferred method reference", `const runner = { later() { api.fetch(); } };
+function api() {}
+var api = require("library");
+runner.later();`, map[string]int{"fetch": 1}, 0},
+		{"immediately invoked reference", `function api() {}
+(() => api.call(null))();
+var api = require("library");`, nil, 1},
+		{"computed method reference", `function api() { return "name"; }
+const runner = { [api.call(null)]() {} };
+var api = require("library");`, nil, 1},
 		{"competing initializer", `function api() {}
 var api = require("library");
 if (ready) { var api = other; }
