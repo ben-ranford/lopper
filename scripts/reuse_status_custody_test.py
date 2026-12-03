@@ -233,6 +233,21 @@ class RetainedWriterTest(unittest.TestCase):
         self.assertCountEqual(receipt["outcomes"].values(), ["not-sent", "applied"])
         self.assertEqual([head for head, _ in self.api.appended], [SECOND])
 
+    def test_unavailable_authorization_records_a_no_send_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, _ = self.prepare(root, FIRST_ACTIVE, 800)
+            record, = manifest["plans"]
+            _, plan = drain.read_plan(manifest, record)
+            with patch.object(drain, "desired_status_still_stale",
+                              side_effect=controller.EventError("fixture evidence unavailable")) as authorize:
+                self.assertEqual(self.invoke(root, FIRST_ACTIVE, "apply-desired", "--manifest-artifact-id", "800"),
+                                 (0, ""))
+            authorize.assert_called_once()
+            receipt = read(root, drain.filename(drain.RECEIPT))
+            self.assertEqual(receipt["outcomes"], {plan.target_url: "not-sent"})
+        self.assertEqual(self.api.appended, [])
+
     def test_expired_primary_recovers_from_the_retained_original_manifest_copy(self):
         with tempfile.TemporaryDirectory() as first:
             root = Path(first)

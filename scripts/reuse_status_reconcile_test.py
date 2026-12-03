@@ -114,6 +114,21 @@ class ReconciliationTest(unittest.TestCase):
         self.assertEqual([row["number"] for row in second["selected"]], [20, 21, 10, 11])
         self.assertEqual(second["next_pr"], 11)
 
+    def test_revision_fingerprint_preserves_matching_certificate_pair(self):
+        pull = open_pull()
+        snapshot = self.expected_snapshot()
+        marker = reconcile.evidence_marker(snapshot, [41, 2], "fixture review evidence")
+        certificate = reconcile.CERTIFICATE.fullmatch(marker)
+        self.assertIsNotNone(certificate)
+        self.assertEqual(certificate.group(1), reconcile.fingerprint(snapshot))
+        self.assertNotEqual(certificate.group(1), certificate.group(2))
+        statuses = {pull["number"]: (HEAD, "SUCCESS", marker)}
+        stale = reconcile.stale_successes(REPOSITORY, REPO_ID, {pull["number"]: pull}, statuses, {}, BASE)
+        self.assertEqual(stale, {})
+        moved = open_pull(base="c" * 40)
+        stale = reconcile.stale_successes(REPOSITORY, REPO_ID, {moved["number"]: moved}, statuses, {}, BASE)
+        self.assertEqual(stale, {HEAD: "stale-pair"})
+
     @staticmethod
     def expected_snapshot():
         return {"version": 2, "repository": REPOSITORY, "repository_id": REPO_ID, "head_repository_id": 20,
