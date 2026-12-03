@@ -188,6 +188,30 @@ class ScheduledOwnerTest(unittest.TestCase):
             self.assertFalse((root / drain.filename(drain.MANIFEST)).exists())
             self.assertEqual(fixture.api.appended, [])
 
+    def test_scheduled_rehearsal_stages_an_empty_seed_with_read_only_client(self):
+        live, _ = relocated_workflow()
+        writer = live["jobs"]["drain-scheduled-status"]
+        seed_step = owner.step_named(writer, owner.SEED_STEP)
+        self.assertEqual(owner.step_named(writer, owner.APPLY_STEP)["if"], owner.ACTIVATED_ONLY)
+        api = WriterAPI()
+        api.scheduler(ACTIVATION, 1)
+        api.live_step = owner.SEED_STEP
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = {"GITHUB_EVENT_NAME": "schedule", "GITHUB_RUN_ID": str(ACTIVATION),
+                           "GITHUB_RUN_ATTEMPT": "1", "RUNNER_TEMP": directory, owner.ACTIVATION_ENV: ""}
+            with (patch.dict(os.environ, environment, clear=True),
+                  patch.object(owner, "protected_workflow", return_value=live),
+                  patch.object(drain, "protected_environment",
+                               return_value=(api, REPO, REPO_ID, SOURCE, eligible_source)) as client):
+                self.assertEqual(drain.main(shlex.split(seed_step["run"])[5:]), 0)
+            client.assert_called_once_with(read_only=True)
+            manifest = writer_fixtures.read(root, drain.filename(drain.MANIFEST))
+            self.assertEqual((manifest["activation_run_id"], manifest["plans"], manifest["checkpoint"]),
+                             (ACTIVATION, [], []))
+            self.assertEqual(writer_fixtures.read(root, desired.CURSOR_FILE)["next_pr"], 0)
+        self.assertEqual(api.appended, [])
+
     def test_actual_scheduled_steps_apply_the_uploaded_manifest_in_fixture(self):
         _, relocated = relocated_workflow()
         owner.verify_workflow(relocated)
