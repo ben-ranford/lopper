@@ -44,19 +44,18 @@ unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM
 script=$0
 case "$script" in /*) ;; *) script=$PWD/$script ;; esac
 . "${script%/*}/hook-config-preflight.sh"
-trap cleanup_preflight_git EXIT
-
-file_identity() {
- # Both stat variants follow links. Reject errors or unexpected output instead
- # of treating an uninspectable file as distinct from the managed snapshot.
- identity=$(stat -L -c '%d:%i' "$1" 2>/dev/null) ||
-  identity=$(stat -L -f '%d:%i' "$1" 2>/dev/null) || return 255
- case "$identity" in
-  ''|*[!0-9:]*|:*|*:|*:*:*) return 255 ;;
-  *:*) printf '%s\n' "$identity" ;;
-  *) return 255 ;;
- esac
+inventory=
+alternate_inventory=
+references=
+cleanup_preflight_temps() {
+	trap - EXIT
+	cleanup_preflight_git
+	rm -f "$inventory" "$alternate_inventory" "$references"
 }
+trap cleanup_preflight_temps EXIT
+trap 'preflight_signal_status=129; preflight_handle_signal' HUP
+trap 'preflight_signal_status=130; preflight_handle_signal' INT
+trap 'preflight_signal_status=143; preflight_handle_signal' TERM
 
 check_reference() {
  candidate=$2
@@ -233,16 +232,14 @@ if [ "$guard_legacy" -eq 1 ]; then
 	legacy_helper=${script%/*}/refresh-hook-snapshot.py
 	legacy_token=$(run_preflight_git python3 -B "$legacy_helper" cleanup-legacy) || exit 0
 fi
+managed_hook=$managed_dir/pre-commit
+[ -f "$managed_hook" ] && [ ! -L "$managed_hook" ] || exit 0
+hook_identity=$(file_identity "$managed_hook") || exit 0
 LOPPER_CLEANUP_SOURCE_COMMON_DIR=$source_common_dir
 export LOPPER_CLEANUP_SOURCE_COMMON_DIR
-inventory=$(mktemp) || exit 0
-alternate_inventory=$(mktemp) || { rm -f "$inventory"; exit 0; }
-references=$(mktemp) || { rm -f "$inventory"; exit 0; }
-cleanup() { cleanup_preflight_git; rm -f "$inventory" "$alternate_inventory" "$references"; }
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+inventory=$(preflight_mktemp) || exit 0
+alternate_inventory=$(preflight_mktemp) || exit 0
+references=$(preflight_mktemp) || exit 0
 # Porcelain -z preserves spaces and newlines in worktree paths. Git evaluates
 # conditional includes with the owning worktree's gitdir and branch context.
 run_preflight_git git worktree list --porcelain -z >"$inventory" || exit 0
@@ -259,10 +256,8 @@ if [ -n "$requested_common_dir" ] && [ -n "$requested_git_dir" ] && [ "$(file_id
 	[ -n "$alternate_inspected" ] || exit 0
 fi
 if [ "$guard_legacy" -eq 1 ]; then
-	run_preflight_git python3 -B "$legacy_helper" cleanup-legacy --expected "$legacy_token" || :
-	exit 0
+	status=0
+	run_preflight_git python3 -B "$legacy_helper" cleanup-legacy --expected "$legacy_token" --identity "$hook_identity" || status=$?
+	case "$status" in 129|130|143) exit "$status" ;; *) exit 0 ;; esac
 fi
-# Never recursively delete the directory or remove unexpected user-owned files.
-[ -f "$managed_dir/pre-commit" ] && [ ! -L "$managed_dir/pre-commit" ] || exit 0
-rm -f "$managed_dir/pre-commit"
-rmdir "$managed_dir" 2>/dev/null || :
+claim_hook_snapshot "$managed_dir" "$hook_identity"
