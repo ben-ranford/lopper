@@ -800,6 +800,19 @@ const RUBY_FOR_SEPARATOR = /[ \t]+in(?![!?\p{ID_Continue}])/uy;
 const RUBY_FOR_TARGET = /[ \t\r\n]*(?:([(),*])|((?:@{1,2}|\$)?[\p{ID_Start}_]\p{ID_Continue}*))/uy;
 const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]/u;
 const RUBY_NESTED_SCOPES = new Set(['begin', 'case']);
+const RUBY_EXPRESSION_PREFIXES = new Set(['and', 'begin', 'case', 'else', 'elsif', 'if', 'next', 'not', 'or',
+  'return', 'then', 'unless', 'until', 'when', 'while', 'yield']);
+const RUBY_HASH_ARGUMENT_KEYWORDS = new Set(['break', 'next', 'return', 'yield']);
+const RUBY_COMMAND_CONTEXT_KEYWORDS = new Set(['and', 'case', 'do', 'else', 'elsif', 'end', 'if', 'not', 'or',
+  'then', 'unless', 'until', 'when', 'while']);
+const RUBY_PATTERN_END_WORDS = new Set(['and', 'else', 'end', 'if', 'in', 'or', 'then', 'unless']);
+const RUBY_PATTERN_DELIMITERS = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
+const RUBY_QUOTED_PATTERN_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1:(?!:)/uy;
+const RUBY_COMMAND_PART = /[ \t]*([\p{ID_Start}_]\p{ID_Continue}*[!?]?)/uy;
+const RUBY_COMMAND_QUALIFIER = /(?:&?\.|::)/y;
+const RUBY_COMMAND_SPACE = /(?:[ \t]|\\\r?\n)*/y;
+const RUBY_COMMAND_ARGUMENT_START = /[\p{ID_Start}_@$\d:'"\x60([{]/u;
+const RUBY_IN_PATTERN = /in(?![\p{ID_Continue}:!?])/uy;
 const RUBY_CONDITIONAL_SCOPES = new Set(['if', 'unless', 'until', 'while']);
 const RUBY_CHAR_VALUE = /[^ \t\r\n\f\v\\]/uy;
 const RUBY_CHAR_MODIFIERS = /(?:\\(?:[CM]-|c)){0,2}/y;
@@ -963,13 +976,15 @@ function enterRubyScope(state, closing, names, isolated = false, loopAt = undefi
     additions.push(name);
   }
   const localAdditions = isolated ? undefined : state.scopes.at(-1)?.localAdditions;
-  state.scopes.push({ closing, additions, outer, loopAt, localAdditions });
+  const delimiterFloor = state.scopes.at(-1)?.delimiterFloor;
+  state.scopes.push({ closing, additions, outer, loopAt, localAdditions, delimiterFloor });
 }
 
 function enterRubyBlockScope(state, closing, names) {
   enterRubyScope(state, closing, names);
   const scope = state.scopes.at(-1);
   scope.localAdditions = scope.additions;
+  scope.delimiterFloor = state.delimiters.length;
 }
 
 function leaveRubyScope(state, closing) {
@@ -1044,14 +1059,18 @@ function rubyRescueTarget(content, start) {
   }
   const target = matchAt(RUBY_RESCUE_TARGET, content, cursor);
   if (!target || !RUBY_LOCAL_NAME.test(target[1])) return undefined;
-  return matchAt(RUBY_RESCUE_BODY, content, RUBY_RESCUE_TARGET.lastIndex) ? target[1] : undefined;
+  if (!matchAt(RUBY_RESCUE_BODY, content, RUBY_RESCUE_TARGET.lastIndex)) return undefined;
+  return { name: target[1], arrow: cursor + matchAt(RUBY_HEADER_SPACE, content, cursor)[0].length };
 }
 
 function recordRubyRescueTarget(content, end, state, qualifier) {
   // A postfix rescue expression has no exception binding.
   if (!'\r\n;'.includes(qualifier ?? '\n')) return;
   const target = rubyRescueTarget(content, end);
-  if (target !== undefined) addRubyEnclosingLocal(state, target);
+  if (target !== undefined) {
+    state.rescueArrow = target.arrow;
+    addRubyEnclosingLocal(state, target.name);
+  }
 }
 
 function advanceRubyScopeWord(content, index, end, word, state, qualifier) {
@@ -1107,11 +1126,169 @@ function recordRubyLocal(content, index, state) {
       return bindings.end;
     }
   }
-  if (!'@.:$'.includes(qualifier ?? '\n') && !word.startsWith('$')) {
-    if (matchAt(RUBY_LOCAL_ASSIGNMENT, content, end)) state.locals.add(word);
-    else advanceRubyScopeWord(content, index, end, word, state, qualifier);
+  if ('@.:$'.includes(qualifier ?? '\n') || word.startsWith('$')) return end;
+  if (matchAt(RUBY_LOCAL_ASSIGNMENT, content, end)) {
+    state.locals.add(word);
+    return end;
+  }
+  // A condition or same-line branch can begin a command with hash arguments.
+  if (RUBY_COMMAND_CONTEXT_KEYWORDS.has(word) && !'!?:'.includes(content[end] ?? '\n')) {
+    state.statementStart = end + matchAt(RUBY_COMMAND_SPACE, content, end)[0].length;
+  }
+  advanceRubyScopeWord(content, index, end, word, state, qualifier);
+  return end;
+}
+
+function rubyStartsGroupedExpression(content, index) {
+  const prior = previousRubyNonSpace(content, index);
+  if (prior < 0 || '\r\n=([{,;!~&|+-*/%^<>?:'.includes(content[prior])) return true;
+  return RUBY_EXPRESSION_PREFIXES.has(rubyWordBefore(content, index).word);
+}
+
+function advanceRubyDelimiter(content, index, ruby) {
+  const char = content[index];
+  const close = RUBY_PATTERN_DELIMITERS.get(char);
+  if (!close) {
+    if (ruby.delimiters.at(-1)?.close === char) ruby.delimiters.pop();
+    return;
+  }
+  const grouped = rubyStartsGroupedExpression(content, index);
+  const before = previousRubyNonSpace(content, index);
+  const lambda = char === '{' && content.slice(before - 1, before + 1) === '->';
+  const associations = char === '[' || (char === '{' ? grouped && !lambda : !grouped);
+  if (char === '{' && !associations) ruby.statementStart = index + 1;
+  ruby.delimiters.push({ close, associations });
+}
+
+function rubyCommandArgument(content, start, ruby) {
+  const first = matchAt(RUBY_COMMAND_PART, content, start);
+  if (!first) return undefined;
+  let end = start + first[0].length;
+  let qualified = false;
+  while (matchAt(RUBY_COMMAND_QUALIFIER, content, end)) {
+    const next = RUBY_COMMAND_QUALIFIER.lastIndex;
+    const member = matchAt(RUBY_COMMAND_PART, content, next);
+    if (!member) return undefined;
+    qualified = true;
+    end = next + member[0].length;
+  }
+  const name = first[1];
+  if (!qualified && !RUBY_HASH_ARGUMENT_KEYWORDS.has(name) &&
+      (ruby.locals.has(name) || RUBY_EXPRESSION_PREFIXES.has(name))) return undefined;
+  const argument = end + matchAt(RUBY_COMMAND_SPACE, content, end)[0].length;
+  return argument === end ? undefined : argument;
+}
+
+function rubyCommandHash(content, index, ruby) {
+  const argument = rubyCommandArgument(content, ruby.statementStart, ruby);
+  if (argument === undefined || argument >= index) return false;
+  const char = content[argument];
+  return RUBY_COMMAND_ARGUMENT_START.test(char) ||
+    ('+-/%*&'.includes(char) && !isWhitespace(content[argument + 1]));
+}
+
+// Ruby also uses => for associations in hashes and arguments. Blocks start a new statement context.
+function startsRubyRightwardPattern(content, index, code, ruby) {
+  if (ruby.rescueArrow === index) return false;
+  const floor = Math.max(code.delimiterFloor ?? 0, ruby.scopes.at(-1)?.delimiterFloor ?? 0);
+  const enclosing = ruby.delimiters.length > floor ? ruby.delimiters.at(-1) : undefined;
+  return !enclosing?.associations && !rubyCommandHash(content, index, ruby);
+}
+
+function rubyPatternOperatorWidth(content, index, code, ruby) {
+  if (content.startsWith('=>', index) && startsRubyRightwardPattern(content, index, code, ruby)) return 2;
+  if (!content.startsWith('in', index) || !sourceTokenBoundary(content, index) ||
+      !matchAt(RUBY_IN_PATTERN, content, index)) return 0;
+  // A for-loop separator and a qualified method name are not match operators.
+  if (ruby.scopes.at(-1)?.loopAt === index + 2) return 0;
+  return '.:@$'.includes(content[previousRubyNonSpace(content, index)] ?? '\n') ? 0 : 2;
+}
+
+function rubyEscapedNewlineEnd(content, index) {
+  if (content[index] !== '\\') return undefined;
+  if (content[index + 1] === '\n') return index + 2;
+  return content.startsWith('\r\n', index + 1) ? index + 3 : undefined;
+}
+
+function rubyPatternTriviaEnd(content, index, delimited) {
+  let cursor = index;
+  while (cursor < content.length) {
+    const continued = rubyEscapedNewlineEnd(content, cursor);
+    const char = content[cursor];
+    if (continued !== undefined) cursor = continued;
+    else if (!delimited && '\r\n'.includes(char)) break;
+    else if (isWhitespace(char)) cursor += 1;
+    else if (char === '#') {
+      const newline = content.indexOf('\n', cursor);
+      cursor = newline === -1 ? content.length : newline;
+    } else break;
+  }
+  return cursor;
+}
+
+function recordRubyPatternKey(content, end, name, pattern, ruby) {
+  const next = rubyPatternTriviaEnd(content, end, pattern.delimiters.length > 0);
+  const char = content[next];
+  const nextWord = matchAt(SOURCE_IDENTIFIER, content, next)?.[0];
+  const shorthand = char === undefined || '\r\n,;)]}'.includes(char) || RUBY_PATTERN_END_WORDS.has(nextWord);
+  if (shorthand && RUBY_LOCAL_NAME.test(name)) addRubyEnclosingLocal(ruby, name);
+  pattern.expectsOperand = !shorthand;
+  return end;
+}
+
+function rubyPatternWordEnd(content, index, word, pattern, ruby) {
+  const end = index + word.length;
+  const captures = !pattern.pinned && !pattern.symbol && !pattern.delimiters.at(-1)?.pinned;
+  const label = content[end] === ':' && content[end + 1] !== ':';
+  pattern.expectsOperand = false;
+  pattern.pinned = false;
+  pattern.symbol = false;
+  if (!captures) return end;
+  if (label) return recordRubyPatternKey(content, end + 1, word, pattern, ruby);
+  if (RUBY_LOCAL_NAME.test(word) && !RUBY_NON_COMMAND_VALUES.has(word) &&
+      !'.:@$'.includes(content[index - 1] ?? '\n') && !'!?'.includes(content[end] ?? '\n')) {
+    addRubyEnclosingLocal(ruby, word);
   }
   return end;
+}
+
+function advanceRubyPatternValue(content, index, word, pattern, ruby) {
+  const char = content[index];
+  if (word) return rubyPatternWordEnd(content, index, word, pattern, ruby);
+  if (char === '^') pattern.pinned = true;
+  if (char === ':') pattern.symbol = true;
+  pattern.expectsOperand = ',:|^*'.includes(char) || content.startsWith('=>', index);
+  if (content.startsWith('=>', index)) return index + 2;
+  return index + 1;
+}
+
+function rubyPatternEnds(content, index, word, pattern) {
+  if (pattern.delimiters.length > 0) return false;
+  const char = content[index];
+  if (';)]}'.includes(char)) return true;
+  if (!pattern.symbol && RUBY_PATTERN_END_WORDS.has(word) && content[index + word.length] !== ':') return true;
+  return '\r\n'.includes(char) && !pattern.expectsOperand;
+}
+
+function advanceRubyPattern(content, index, pattern, ruby) {
+  const char = content[index];
+  const word = sourceTokenBoundary(content, index) ? matchAt(SOURCE_IDENTIFIER, content, index)?.[0] : undefined;
+  if (rubyPatternEnds(content, index, word, pattern)) return undefined;
+  const continued = rubyEscapedNewlineEnd(content, index);
+  if (continued !== undefined) return continued;
+  if (isWhitespace(char)) return index + 1;
+  const close = RUBY_PATTERN_DELIMITERS.get(char);
+  if (close) {
+    const pinned = pattern.pinned || pattern.delimiters.at(-1)?.pinned;
+    pattern.delimiters.push({ close, pinned });
+    pattern.pinned = false;
+  } else if (pattern.delimiters.at(-1)?.close === char) {
+    pattern.delimiters.pop();
+    pattern.expectsOperand = false;
+  } else {
+    return advanceRubyPatternValue(content, index, word, pattern, ruby);
+  }
+  return index + 1;
 }
 
 function rubyBacktickStartsShortLiteral(content, index) {
@@ -2090,24 +2267,80 @@ function advanceRubyLiteral(content, index, frames, ruby) {
   return undefined;
 }
 
-function advanceRubyCode(content, index, frame, frames) {
-  if (frames.length === 0) frames.push({ ruby: { locals: new Set(), scopes: [], pendingHeredocs: [], listDepth: 0 } });
-  const { ruby } = frames[0];
+// Track pattern delimiters separately so a hash pattern preserves its surrounding local scope.
+function openRubyPattern(content, index, code, ruby) {
+  const width = rubyPatternOperatorWidth(content, index, code, ruby);
+  if (width === 0) return undefined;
+  code.rubyPattern = { expectsOperand: true, delimiters: [] };
+  return index + width;
+}
+
+function advanceRubyPatternOrLiteral(content, index, code, frames, ruby) {
+  const pattern = code.rubyPattern;
+  if (pattern === undefined) {
+    const end = advanceRubyLiteral(content, index, frames, ruby) ?? openRubyPattern(content, index, code, ruby);
+    if (end !== undefined) ruby.continuesStatement = false;
+    return end;
+  }
+  const quotedKey = pattern.delimiters.at(-1)?.pinned ? undefined : matchAt(RUBY_QUOTED_PATTERN_KEY, content, index);
+  if (quotedKey) {
+    return recordRubyPatternKey(content, index + quotedKey[0].length, quotedKey[2], pattern, ruby);
+  }
   const literalEnd = advanceRubyLiteral(content, index, frames, ruby);
-  if (literalEnd !== undefined) return literalEnd;
+  if (literalEnd !== undefined) {
+    pattern.expectsOperand = false;
+    return literalEnd;
+  }
+  const end = advanceRubyPattern(content, index, pattern, ruby);
+  if (end !== undefined) return end;
+  code.rubyPattern = undefined;
+  return openRubyPattern(content, index, code, ruby);
+}
+
+function recordRubyStatementStart(content, index, ruby) {
   const char = content[index];
+  if (isWhitespace(char)) {
+    // Newlines after a comma or line continuation stay in the command's arguments.
+    if ('\r\n'.includes(char) && !ruby.continuesStatement) ruby.statementStart = index + 1;
+    return;
+  }
+  ruby.continuesStatement = char === ',' || rubyEscapedNewlineEnd(content, index) !== undefined;
+  if (char === ';' || (char === '=' && matchAt(RUBY_PARALLEL_ASSIGNMENT, content, index) &&
+      !'=<>!~'.includes(content[index - 1] ?? '\n'))) {
+    ruby.statementStart = index + 1;
+  }
+}
+
+function advanceRubyBrace(content, index, frame, frames, ruby) {
+  if (content[index] === '{') {
+    if (frame?.expressionDepth !== undefined) frame.expressionDepth += 1;
+    if (ruby.delimiters.at(-1)?.associations) enterRubyScope(ruby, '}', []);
+    else enterRubyBlockScope(ruby, '}', rubyParameterNames(matchAt(RUBY_BLOCK_SCOPE, content, index + 1)?.[1]));
+    return;
+  }
+  if (frame?.expressionDepth === 1) {
+    frames.pop();
+    return;
+  }
+  if (frame?.expressionDepth !== undefined) frame.expressionDepth -= 1;
+  leaveRubyScope(ruby, '}');
+}
+
+function advanceRubyCode(content, index, frame, frames) {
+  if (frames.length === 0) {
+    frames.push({ ruby: { locals: new Set(), scopes: [], pendingHeredocs: [], listDepth: 0, delimiters: [], statementStart: 0 } });
+  }
+  const { ruby } = frames[0];
+  const code = frame ?? frames[0];
+  code.delimiterFloor ??= ruby.delimiters.length;
+  const char = content[index];
+  const next = advanceRubyPatternOrLiteral(content, index, code, frames, ruby);
+  if (next !== undefined) return next;
+  recordRubyStatementStart(content, index, ruby);
+  if (char !== '}' || frame?.expressionDepth !== 1) advanceRubyDelimiter(content, index, ruby);
   if (char === '(' || char === '[') ruby.listDepth += 1;
   if (char === ')' || char === ']') ruby.listDepth = Math.max(0, ruby.listDepth - 1);
-  if (char === '{') {
-    if (frame?.expressionDepth !== undefined) frame.expressionDepth += 1;
-    enterRubyBlockScope(ruby, '}', rubyParameterNames(matchAt(RUBY_BLOCK_SCOPE, content, index + 1)?.[1]));
-  } else if (char === '}') {
-    if (frame?.expressionDepth === 1) frames.pop();
-    else {
-      if (frame?.expressionDepth !== undefined) frame.expressionDepth -= 1;
-      leaveRubyScope(ruby, '}');
-    }
-  }
+  if (char === '{' || char === '}') advanceRubyBrace(content, index, frame, frames, ruby);
   return recordRubyLocal(content, index, ruby);
 }
 

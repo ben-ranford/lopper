@@ -57,6 +57,16 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 			"\nemit %/don't/; " + hash + "\ntext = % don't ; " + hash +
 			"\nq = 4\nvalue = q %!true; " + hash + "\nvalue = unknown % divisor; " + hash +
 			"\ntext = %#don't#; " + hash + "\n", []int{1, 2, 3, 4, 5, 6, 8, 9, 10}},
+		{"ruby-pattern-bindings.rb", "case {value: [4, 3]}\n" +
+			"in {value: [n, q]}\n" +
+			"  ratio = n %q; " + hash + "\n" +
+			"end\n" +
+			"[5, 3] => [n, q]\n" +
+			"ratio = n %q; " + hash + "\n", []int{3, 6}},
+		{"ruby-pattern-hash-rocket.rb", "def decoy(argument = nil); argument; end\n" +
+			"data = {:name => decoy, :message => (decoy %q!\n" +
+			hash + "\n" +
+			"!)}; " + hash + "\n", []int{4}},
 		{"ruby-keyword-parameters.rb", "def keyword(n: 4)" + "\n" +
 			"  q = 2" + "\n" +
 			"  n %q; " + hash + "\n" +
