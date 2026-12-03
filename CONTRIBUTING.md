@@ -76,6 +76,17 @@ path, the earlier entries stay in place. Each worktree retains its own
 explicit settings. After a refresh, repeated uninstall keeps the previous
 generations available to processes that already selected them.
 
+A first installation stages the complete hook before publishing it. If activation
+fails, the installer rolls back its own configuration change when possible and
+retains a usable hook if it cannot confirm the rollback.
+
+When uninstalling an installation that has never been refreshed, Git removes
+the managed and legacy entries in one configuration write. A failed write
+stops cleanup. After checking references, cleanup moves the snapshot into a
+private directory and checks its identity. If the entry changed, cleanup
+restores a regular file when the destination is free. Otherwise, it reports
+the recovery path and retains the entry there.
+
 Cleanup audits every durable `core.hooksPath` value, including values hidden by higher-precedence overrides. It conservatively retains snapshots when system or global configuration contains relative hook paths or conditional includes, since other repositories may resolve those settings to the snapshot. Local and worktree conditional includes are evaluated in each owning worktree's context.
 Staged whitespace validation requires Git 2.41 or newer, using native `--attr-source` with the tree produced by `git write-tree`. Unsupported Git fails closed rather than falling back to checkout attributes. Repository `.gitattributes` files, including nested overrides, come only from that staged tree; HEAD and unstaged working-tree attributes do not override it. Git's usual precedence remains: `info/attributes` overrides repository attributes, which override global and system attributes; `core.whitespace` supplies the default when no whitespace attribute overrides it. Local configuration and non-repository attributes remain trusted policy. The hook freezes a private index from the staged tree and reuses it for whitespace, formatting, and CI, preserving alternate-index and linked-worktree inputs without changing the caller's index or working files. Do not concurrently modify the committing index or policy configuration: the hook validates one captured tree, and cannot lock external changes through Git's eventual commit operation.
 

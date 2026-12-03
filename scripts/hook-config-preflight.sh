@@ -18,6 +18,25 @@ preflight_handle_signal() {
 	exit "$preflight_signal_status"
 }
 
+# Call from a command substitution so only the allocator ignores signals.
+# The owning shell still handles cancellation after receiving the path.
+preflight_mktemp() {
+	trap '' HUP INT TERM
+	mktemp "$@"
+}
+
+file_identity() {
+ # Both stat variants follow links. Reject errors or unexpected output instead
+ # of treating an uninspectable file as distinct from the managed snapshot.
+ identity=$(stat -L -c '%d:%i' "$1" 2>/dev/null) ||
+  identity=$(stat -L -f '%d:%i' "$1" 2>/dev/null) || return 255
+ case "$identity" in
+  ''|*[!0-9:]*|:*|*:|*:*:*) return 255 ;;
+  *:*) printf '%s\n' "$identity" ;;
+  *) return 255 ;;
+ esac
+}
+
 wait_preflight_child() {
 	while :; do
 		preflight_wait_status=0
@@ -126,7 +145,7 @@ run_preflight_git() {
 	# and die before its path reaches this shell.
 	preflight_pending_signal=
 	preflight_defer_signals=1
-	preflight_state_dir=$(trap '' HUP INT TERM; mktemp -d "${TMPDIR:-/tmp}/lopper-hooks-preflight.XXXXXX") || {
+	preflight_state_dir=$(preflight_mktemp -d "${TMPDIR:-/tmp}/lopper-hooks-preflight.XXXXXX") || {
 		status=$?
 		preflight_state_dir=
 		preflight_defer_signals=0

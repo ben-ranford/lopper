@@ -42,19 +42,39 @@ unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM
 script=$0
 case "$script" in /*) ;; *) script=$PWD/$script ;; esac
 . "${script%/*}/hook-config-preflight.sh"
-trap cleanup_preflight_git EXIT
-
-file_identity() {
- # Both stat variants follow links. Reject errors or unexpected output instead
- # of treating an uninspectable file as distinct from the managed snapshot.
- identity=$(stat -L -c '%d:%i' "$1" 2>/dev/null) ||
-  identity=$(stat -L -f '%d:%i' "$1" 2>/dev/null) || return 255
- case "$identity" in
-  ''|*[!0-9:]*|:*|*:|*:*:*) return 255 ;;
-  *:*) printf '%s\n' "$identity" ;;
-  *) return 255 ;;
- esac
+inventory=
+alternate_inventory=
+references=
+claim_dir=
+restore_claimed_hook() {
+	[ -n "$claim_dir" ] || return 0
+	claimed_hook=$claim_dir/pre-commit
+	if [ -e "$claimed_hook" ] || [ -L "$claimed_hook" ]; then
+		# A hard link can restore a regular file without overwriting a new
+		# entry. Keep other file types and collisions for manual recovery.
+		if [ -f "$claimed_hook" ] && [ ! -L "$claimed_hook" ] &&
+			[ -d "$managed_dir" ] && [ ! -L "$managed_dir" ] &&
+			ln "$claimed_hook" "$managed_dir" 2>/dev/null &&
+			[ "$claimed_hook" -ef "$managed_hook" ]; then
+			rm -f "$claimed_hook" || :
+		fi
+		if [ -e "$claimed_hook" ] || [ -L "$claimed_hook" ]; then
+			printf 'Retaining hook entry for recovery: %s\n' "$claimed_hook" >&2
+			return 0
+		fi
+	fi
+	rmdir "$claim_dir" 2>/dev/null || :
 }
+cleanup_preflight_temps() {
+	trap - EXIT
+	cleanup_preflight_git
+	restore_claimed_hook
+	rm -f "$inventory" "$alternate_inventory" "$references"
+}
+trap cleanup_preflight_temps EXIT
+trap 'preflight_signal_status=129; preflight_handle_signal' HUP
+trap 'preflight_signal_status=130; preflight_handle_signal' INT
+trap 'preflight_signal_status=143; preflight_handle_signal' TERM
 
 check_reference() {
  candidate=$2
@@ -224,18 +244,16 @@ else
 	managed_dir=$common_dir/lopper-hooks
 fi
 [ -d "$managed_dir" ] && [ ! -L "$managed_dir" ] || exit 0
+managed_hook=$managed_dir/pre-commit
+[ -f "$managed_hook" ] && [ ! -L "$managed_hook" ] || exit 0
+hook_identity=$(file_identity "$managed_hook") || exit 0
 source_common_dir=$(run_preflight_git git rev-parse --path-format=absolute --git-common-dir && printf x) || exit 0
 source_common_dir=${source_common_dir%x}; source_common_dir=${source_common_dir%?}
 LOPPER_CLEANUP_SOURCE_COMMON_DIR=$source_common_dir
 export LOPPER_CLEANUP_SOURCE_COMMON_DIR
-inventory=$(mktemp) || exit 0
-alternate_inventory=$(mktemp) || { rm -f "$inventory"; exit 0; }
-references=$(mktemp) || { rm -f "$inventory"; exit 0; }
-cleanup() { cleanup_preflight_git; rm -f "$inventory" "$alternate_inventory" "$references"; }
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+inventory=$(preflight_mktemp) || exit 0
+alternate_inventory=$(preflight_mktemp) || exit 0
+references=$(preflight_mktemp) || exit 0
 # Porcelain -z preserves spaces and newlines in worktree paths. Git evaluates
 # conditional includes with the owning worktree's gitdir and branch context.
 run_preflight_git git worktree list --porcelain -z >"$inventory" || exit 0
@@ -252,6 +270,20 @@ if [ -n "$requested_common_dir" ] && [ -n "$requested_git_dir" ] && [ "$(file_id
 	[ -n "$alternate_inspected" ] || exit 0
 fi
 # Never recursively delete the directory or remove unexpected user-owned files.
-[ -f "$managed_dir/pre-commit" ] && [ ! -L "$managed_dir/pre-commit" ] || exit 0
-rm -f "$managed_dir/pre-commit"
-rmdir "$managed_dir" 2>/dev/null || :
+if [ -L "$managed_dir" ] || [ -L "$managed_hook" ] || [ ! -f "$managed_hook" ] ||
+	[ "$(file_identity "$managed_hook")" != "$hook_identity" ]; then
+	echo "Retaining managed hook snapshot: path changed during inspection" >&2
+	exit 0
+fi
+# Move one public entry into a private directory on the same filesystem.
+# Verify the moved entry before unlinking it. A rename at the public path
+# during inspection or cleanup cannot change the target of the unlink.
+claim_dir=$(preflight_mktemp -d "$managed_dir/pre-commit.cleanup.XXXXXX") || exit 0
+claimed_hook=$claim_dir/pre-commit
+mv -f "$managed_hook" "$claim_dir" || exit 0
+if [ -L "$claimed_hook" ] || [ ! -f "$claimed_hook" ] ||
+	[ "$(file_identity "$claimed_hook")" != "$hook_identity" ]; then
+	echo "Retaining managed hook snapshot: path changed during inspection" >&2
+	exit 0
+fi
+rm -f "$claimed_hook"
