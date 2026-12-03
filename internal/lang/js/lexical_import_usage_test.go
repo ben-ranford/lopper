@@ -329,6 +329,87 @@ api.fetch();`, map[string]int{"fetch": 1}, 0},
 	}
 }
 
+func TestJSImportUsageResolvesReadsAroundHoistedOverwrite(t *testing.T) {
+	cases := []struct {
+		name   string
+		file   string
+		source string
+		used   bool
+	}{
+		{"deferred instance field", "source.js", `function api() {}
+class Runner { value = api.fetch(); }
+var api = require("library");
+new Runner();`, true},
+		{"instance field named static", "source.js", `function api() {}
+class Runner { static = api.fetch(); }
+var api = require("library");
+new Runner();`, true},
+		{"deferred typed instance field", "source.ts", `function api() {}
+class Runner { readonly value: unknown = api.fetch(); }
+var api = require("library");
+new Runner();`, true},
+		{"immediately constructed instance", "source.js", `function api() {}
+new class { value = api.call(null); }();
+var api = require("library");`, false},
+		{"static field value", "source.js", `function api() {}
+class Runner { static #value = api.call(null); }
+var api = require("library");`, false},
+		{"static typed field value", "source.ts", `function api() {}
+class Runner { public static readonly value: unknown = api.call(null); }
+var api = require("library");`, false},
+		{"static initializer block", "source.js", `function api() {}
+class Runner { static { api.call(null); } }
+var api = require("library");`, false},
+		{"computed instance field name", "source.js", `function api() { return "value"; }
+class Runner { [api.call(null)] = true; }
+var api = require("library");
+new Runner();`, false},
+		{"deferred function default", "source.js", `function api() {}
+function run(value = api.fetch()) {}
+var api = require("library");
+run();`, true},
+		{"deferred method default", "source.js", `function api() {}
+const runner = { run(value = api.fetch()) {} };
+var api = require("library");
+runner.run();`, true},
+		{"immediately invoked arrow default", "source.js", `function api() {}
+((value = api.call(null)) => value)();
+var api = require("library");`, false},
+		{"generator body deferred until next", "source.js", `function api() {}
+const run = (function* () { yield api.fetch(); })();
+var api = require("library");
+run.next();`, true},
+		{"generator default evaluated on call", "source.js", `function api() {}
+(function* (value = api.call(null)) { yield value; })();
+var api = require("library");`, false},
+	}
+	parser := newSourceParser()
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			source := []byte(test.source)
+			tree, err := parser.Parse(t.Context(), test.file, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tree.Close()
+			if tree.RootNode().HasError() {
+				t.Fatal("invalid timing fixture")
+			}
+			file := analyzeFile(tree, source, test.file)
+			usage := collectDependencyImportUsage(ScanResult{Files: []FileScan{file}}, "library")
+			want := map[string]int{}
+			unused := 1
+			if test.used {
+				want["fetch"] = 1
+				unused = 0
+			}
+			if !maps.Equal(usage.Counts, want) || len(usage.UnusedImports) != unused {
+				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), want, unused)
+			}
+		})
+	}
+}
+
 func TestJSImportUsagePreservesCatchVarBindings(t *testing.T) {
 	cases := []struct {
 		name   string

@@ -485,35 +485,70 @@ func readPrecedesInitializer(node *sitter.Node, binding *ImportBinding) bool {
 	}
 
 	decorator := false
-	for parent := node.Parent(); parent != nil; parent = node.Parent() {
+	child := node
+	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
 		if parent.ID() == binding.initializerScope {
 			return true
 		}
-		decorator = decorator || isMethodParameterDecorator(node)
+		if deferredInstanceFieldValue(parent, child) {
+			return false
+		}
+		decorator = decorator || isMethodParameterDecorator(child)
 		if isFunctionScope(parent.Type()) {
 			name := methodName(parent)
-			computedName := name != nil && name.ID() == node.ID()
-			if !computedName && !decorator && !immediatelyInvokedFunction(parent) {
+			computedName := name != nil && name.ID() == child.ID()
+			if !computedName && !decorator && deferredFunctionRead(parent, child) {
 				// A deferred body may run after the initializer.
 				return false
 			}
 			decorator = false
 		}
-		node = parent
+		child = parent
 	}
 	return true
 }
 
-func immediatelyInvokedFunction(function *sitter.Node) bool {
-	if function.Type() == "generator_function" {
+func deferredInstanceFieldValue(field, child *sitter.Node) bool {
+	switch field.Type() {
+	case "field_definition", "public_field_definition":
+	default:
 		return false
 	}
-	parent := function.Parent()
+	value := field.ChildByFieldName("value")
+	if value == nil || value.ID() != child.ID() {
+		return false
+	}
+	for i := 0; i < int(field.ChildCount()); i++ {
+		if field.Child(i).Type() == "static" {
+			return false
+		}
+	}
+	body := field.Parent()
+	if body == nil || body.Type() != "class_body" {
+		return false
+	}
+	call := directInvocation(body.Parent())
+	return call == nil || call.Type() != "new_expression"
+}
+
+func deferredFunctionRead(function, child *sitter.Node) bool {
+	if function.Type() == "generator_function" && child.Type() == "statement_block" {
+		// Parameters run on invocation. The body waits for iteration.
+		return true
+	}
+	return directInvocation(function) == nil
+}
+
+func directInvocation(expression *sitter.Node) *sitter.Node {
+	if expression == nil {
+		return nil
+	}
+	parent := expression.Parent()
 	for parent != nil && parent.Type() == "parenthesized_expression" {
-		function, parent = parent, parent.Parent()
+		expression, parent = parent, parent.Parent()
 	}
 	if parent == nil {
-		return false
+		return nil
 	}
 	var callee *sitter.Node
 	switch parent.Type() {
@@ -522,7 +557,10 @@ func immediatelyInvokedFunction(function *sitter.Node) bool {
 	case "new_expression":
 		callee = parent.ChildByFieldName("constructor")
 	}
-	return callee != nil && callee.ID() == function.ID()
+	if callee != nil && callee.ID() == expression.ID() {
+		return parent
+	}
+	return nil
 }
 
 // Walk scopes in syntax order with a stack for each imported name. References
