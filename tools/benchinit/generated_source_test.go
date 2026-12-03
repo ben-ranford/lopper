@@ -2,10 +2,8 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,24 +16,8 @@ func TestReconstructTestMainUsesCommittedBenchmarkRegistrations(t *testing.T) {
 	testutil.RunGit(t, worktree, "init", "-q")
 	testutil.MustWriteFile(t, filepath.Join(worktree, "go.mod"), "module example.org/reviewed\n\ngo 1.23\n")
 	testFile := filepath.Join(worktree, "measure/read_test.go")
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	goBin, err = filepath.EvalSymlinks(goBin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	goBytes, err := os.ReadFile(goBin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := fixtureCommand(t, worktree, nil, goBin, "env", "-json", "GOVERSION", "GOHOSTOS", "GOOS", "GOARCH",
-		"GOAMD64", "GOARM64", "GOEXPERIMENT", "GOTOOLDIR", "CGO_ENABLED", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS")
-	inventory := initInventory{Package: fixturePackage}
-	if err := json.Unmarshal(env, &inventory.Environment); err != nil {
-		t.Fatal(err)
-	}
+	command, env := verifiedGoFixture(t, worktree)
+	inventory := initInventory{Package: fixturePackage, Environment: env}
 	writeBenchmark := func(name string) {
 		testutil.MustWriteFile(t, testFile, "package measure\nimport \"testing\"\nfunc "+name+"(b *testing.B) {}\n")
 	}
@@ -50,7 +32,7 @@ func TestReconstructTestMainUsesCommittedBenchmarkRegistrations(t *testing.T) {
 	testutil.MustWriteFile(t, filepath.Join(worktree, "measure/untracked_test.go"),
 		"package measure\nimport \"testing\"\nfunc BenchmarkUntracked(b *testing.B) {}\n")
 
-	input := sideInput{tree: worktree, goCommand: generatedGoCommand{bin: goBin, toolchain: "local", digest: sha256Digest(goBytes)}}
+	input := sideInput{tree: worktree, goCommand: command}
 	for _, example := range []struct{ revision, expected string }{{before, "BenchmarkBefore"}, {after, "BenchmarkAfter"}} {
 		input.revision = example.revision
 		files, err := reconstructTestMain(t.Context(), input, inventory)
@@ -69,7 +51,7 @@ func TestReconstructTestMainUsesCommittedBenchmarkRegistrations(t *testing.T) {
 	}
 
 	side := compilerSide{input: input, inventory: inventory}
-	_, err = side.readGeneratedSource(t.Context(), "@generated/go/0099")
+	_, err := side.readGeneratedSource(t.Context(), "@generated/go/0099")
 	wantEvidenceError(t, err, "no independently generated source")
 	inventory.Environment["GOAMD64"] = "unexpected"
 	_, err = reconstructTestMain(t.Context(), input, inventory)
