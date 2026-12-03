@@ -202,14 +202,18 @@ def scan_windows(api, identity, first, through, limit):
     return next_from, requests, rows
 
 
+def confirm_probe_count(rows, start, end, total):
+    count = sum(start <= row["created_at"] <= end for row in rows)
+    if count < total or (total > FILTER_CAP and count != total):
+        raise controller.EventError("Reuse run count moved across partitioned windows")
+
+
 def confirm_capped_probes(rows, probes, next_from):
     """Compare original capped samples with the rows recovered from their children."""
     by_id = {row["run_id"]: row for row in rows}
     for start, end, total, batch in probes:
         if next_from is None or end < next_from:
-            count = sum(start <= row["created_at"] <= end for row in rows)
-            if count < total or (total > FILTER_CAP and count != total):
-                raise controller.EventError("Reuse run count moved across partitioned windows")
+            confirm_probe_count(rows, start, end, total)
         for row in batch:
             if ((next_from is None or row["created_at"] < next_from)
                     and by_id.get(row["run_id"]) != row):
