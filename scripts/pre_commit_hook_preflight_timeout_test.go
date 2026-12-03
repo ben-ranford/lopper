@@ -609,16 +609,28 @@ func TestHooksInstallInterruptAttemptsBlockedRollbackOnce(t *testing.T) {
 			if previousPath != "" {
 				runCommand(t, fixture.repoDir, "git", "config", "--local", "core.hooksPath", previousPath)
 			}
-			assertInterruptedRollbackOnce(t, fixture)
+			startupDelay := ""
+			if previousPath == ".githooks" {
+				// This guarded Git operation may take ten seconds. A delay of
+				// six seconds must not exhaust the fixture's startup allowance.
+				startupDelay = "6"
+			}
+			assertInterruptedRollbackOnce(t, fixture, startupDelay)
 		})
 	}
 }
 
-func assertInterruptedRollbackOnce(t *testing.T, fixture preflightTimeoutFixture) {
+// Setup has five guarded Git calls before the fixture can enter its sixth
+// guarded call. Each call uses a ten-second production watchdog.
+const rollbackFixtureStartupBudget = 6*10*time.Second + 5*time.Second
+const rollbackFixtureRecoveryBudget = 30 * time.Second
+
+func assertInterruptedRollbackOnce(t *testing.T, fixture preflightTimeoutFixture, startupDelay string) {
 	t.Helper()
 	tmpDir := t.TempDir()
 	attempts := filepath.Join(t.TempDir(), "rollback-attempts")
-	env := append(postWriteBlockingGitEnv(t), "HOOK_TIMEOUT_FIFO_CONFIG=1", "HOOK_ROLLBACK_ATTEMPTS="+attempts, "TMPDIR="+tmpDir)
+	env, readFIFO := preparePostWriteBlockingGit(t)
+	env = append(env, "HOOK_TIMEOUT_FIFO_CONFIG=1", "HOOK_ROLLBACK_ATTEMPTS="+attempts, "TMPDIR="+tmpDir, "HOOK_TIMEOUT_FIRST_GIT_DELAY="+startupDelay)
 	// Run the exact recipe directly so signals target the installer shell, not make.
 	recipe := exec.Command("make", "--no-print-directory", "-n", "hooks-install")
 	recipe.Dir = fixture.repoDir
@@ -631,35 +643,31 @@ func assertInterruptedRollbackOnce(t *testing.T, fixture preflightTimeoutFixture
 	command.Dir = fixture.repoDir
 	command.Env = append(withoutGitEnv(), env...)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var output bytes.Buffer
-	command.Stdout = &output
-	command.Stderr = &output
-	if err := command.Start(); err != nil {
-		t.Fatalf("start installer shell: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
-	defer killPreflightTestProcessGroup(t, command.Process.Pid, syscall.SIGKILL)
-	waitForHookConfigFIFO(t, fixture.configPath)
+	installer := startRollbackFixture(t, command)
+	startupStart := time.Now()
+	startupWriter := installer.waitForFIFOReader(t, readFIFO, startupStart.Add(rollbackFixtureStartupBudget), "post-write config read")
+	defer closeRollbackFixtureFIFO(t, startupWriter)
+	assertCommonConfigFIFO(t, fixture.configPath, false)
+	t.Logf("post-write config reader ready after %s", time.Since(startupStart).Round(time.Millisecond))
+	rollbackDeadline := time.Now().Add(rollbackFixtureRecoveryBudget)
 	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("interrupt installer: %v", err)
 	}
-	waitForHookRollbackAttempt(t, attempts)
+	rollbackWriter := installer.waitForFIFOReader(t, fixture.configPath, rollbackDeadline, "blocked rollback Git read")
+	defer closeRollbackFixtureFIFO(t, rollbackWriter)
 	for _, signal := range []os.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
 		if err := command.Process.Signal(signal); err != nil {
 			t.Fatalf("signal during rollback: %v", err)
 		}
 	}
 	select {
-	case err := <-done:
+	case <-installer.done:
 		var exitError *exec.ExitError
-		if !errors.As(err, &exitError) || exitError.ExitCode() != 143 {
-			t.Fatalf("interrupted installer = %v, want status 143; output=%s", err, output.String())
+		if !errors.As(installer.err, &exitError) || exitError.ExitCode() != 143 {
+			t.Fatalf("interrupted installer = %v, want status 143", installer.err)
 		}
-	case <-time.After(25 * time.Second):
-		killPreflightTestProcessGroup(t, command.Process.Pid, syscall.SIGKILL)
-		<-done
-		t.Fatalf("interrupted installer exceeded bounded rollback; output=%s", output.String())
+	case <-time.After(time.Until(rollbackDeadline)):
+		t.Fatal("interrupted installer exceeded bounded rollback")
 	}
 	if got := string(readPreflightFile(t, attempts)); got != "attempt\n" {
 		t.Fatalf("rollback attempts = %q, want one attempt", got)
@@ -675,6 +683,94 @@ func assertInterruptedRollbackOnce(t *testing.T, fixture preflightTimeoutFixture
 	runCommand(t, fixture.repoDir, fixture.managedHook)
 }
 
+type rollbackFixtureProcess struct {
+	command *exec.Cmd
+	done    chan struct{}
+	err     error
+	output  bytes.Buffer
+}
+
+func startRollbackFixture(t *testing.T, command *exec.Cmd) *rollbackFixtureProcess {
+	t.Helper()
+	process := &rollbackFixtureProcess{command: command, done: make(chan struct{})}
+	command.Stdout, command.Stderr = &process.output, &process.output
+	if err := command.Start(); err != nil {
+		t.Fatalf("start installer shell: %v", err)
+	}
+	go func() {
+		process.err = command.Wait()
+		close(process.done)
+	}()
+	t.Cleanup(func() { process.cleanup(t) })
+	return process
+}
+
+func (p *rollbackFixtureProcess) cleanup(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.done:
+	default:
+		// Let the installer reap its guarded Git reader before escalating.
+		if err := p.command.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("signal installer during fixture cleanup: %v", err)
+		}
+		select {
+		case <-p.done:
+		case <-time.After(rollbackFixtureRecoveryBudget):
+			killPreflightTestProcessGroup(t, p.command.Process.Pid, syscall.SIGKILL)
+			select {
+			case <-p.done:
+			case <-time.After(3 * time.Second):
+				t.Error("installer did not close its output after process-group cleanup")
+				return
+			}
+		}
+	}
+	if t.Failed() {
+		t.Logf("installer exited with %v\n%s", p.err, p.output.String())
+	}
+}
+
+func (p *rollbackFixtureProcess) waitForFIFOReader(t *testing.T, path string, deadline time.Time, phase string) *os.File {
+	t.Helper()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	bound := time.NewTimer(time.Until(deadline))
+	defer bound.Stop()
+	for {
+		select {
+		case <-p.done:
+			t.Fatalf("installer exited before %s: %v", phase, p.err)
+		case <-bound.C:
+			t.Fatalf("installer did not reach %s within the fixture budget", phase)
+		case <-tick.C:
+			// A writer can open a FIFO without blocking only after the
+			// intended reader opens it. Holding the writer open without
+			// sending data keeps that reader blocked until interrupted.
+			writer, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+			if errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.EINTR) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("open FIFO for %s: %v", phase, err)
+			}
+			info, err := writer.Stat()
+			if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+				closeRollbackFixtureFIFO(t, writer)
+				t.Fatalf("expected an open FIFO for %s: %v", phase, err)
+			}
+			return writer
+		}
+	}
+}
+
+func closeRollbackFixtureFIFO(t *testing.T, fifo *os.File) {
+	t.Helper()
+	if err := fifo.Close(); err != nil {
+		t.Errorf("close fixture FIFO %s: %v", fifo.Name(), err)
+	}
+}
+
 func waitForHookRollbackAttempt(t *testing.T, path string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -687,19 +783,6 @@ func waitForHookRollbackAttempt(t *testing.T, path string) {
 	t.Fatal("installer did not start rollback after interruption")
 }
 
-func waitForHookConfigFIFO(t *testing.T, path string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		info, err := os.Stat(path)
-		if err == nil && info.Mode()&os.ModeNamedPipe != 0 {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("installer did not reach blocking post-write config read")
-}
-
 func killPreflightTestProcessGroup(t *testing.T, pid int, signal syscall.Signal) {
 	t.Helper()
 	if err := syscall.Kill(-pid, signal); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -708,6 +791,12 @@ func killPreflightTestProcessGroup(t *testing.T, pid int, signal syscall.Signal)
 }
 
 func postWriteBlockingGitEnv(t *testing.T) []string {
+	t.Helper()
+	env, _ := preparePostWriteBlockingGit(t)
+	return env
+}
+
+func preparePostWriteBlockingGit(t *testing.T) ([]string, string) {
 	t.Helper()
 	shimDir := t.TempDir()
 	fifo := filepath.Join(t.TempDir(), "post-write.fifo")
@@ -720,6 +809,9 @@ func postWriteBlockingGitEnv(t *testing.T) []string {
 		t.Fatalf("find git: %v", err)
 	}
 	shim := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = rev-parse ] && [ -n "${HOOK_TIMEOUT_FIRST_GIT_DELAY-}" ]; then
+	sleep "$HOOK_TIMEOUT_FIRST_GIT_DELAY"
+fi
 if [ "$1" = config ] && [ "$2" = --local ] && [ -p .git/config ] && [ -n "${HOOK_ROLLBACK_ATTEMPTS-}" ]; then
 	printf 'attempt\n' >>"$HOOK_ROLLBACK_ATTEMPTS"
 fi
@@ -749,7 +841,7 @@ exec %s "$@"
 		"HOOK_TIMEOUT_FIFO=" + fifo,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
-	}
+	}, fifo
 }
 
 func waitForPreflightInstallRollback(t *testing.T, fixture preflightTimeoutFixture, tmpDir, output string) {
