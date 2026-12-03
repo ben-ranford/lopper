@@ -283,6 +283,15 @@ func TestAnalysisCachePreservesReportUsageIncomplete(t *testing.T) {
 }
 
 func TestAnalysisCacheIgnoresLegacySchemaEntries(t *testing.T) {
+	for _, version := range []string{"v6", "v8"} {
+		t.Run(version, func(t *testing.T) {
+			checkLegacySchemaCacheMiss(t, version)
+		})
+	}
+}
+
+func checkLegacySchemaCacheMiss(t *testing.T, version string) {
+	t.Helper()
 	repo := t.TempDir()
 	testutil.MustWriteFile(t, filepath.Join(repo, cacheTestJSIndexFileName), "import dep from \"dep\"\n")
 
@@ -299,7 +308,7 @@ func TestAnalysisCacheIgnoresLegacySchemaEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare current cache entry: %v", err)
 	}
-	legacyEntry, err := cache.prepareEntryWithSchemaVersion(req, adapter.ID(), repo, "v6")
+	legacyEntry, err := cache.prepareEntryWithSchemaVersion(req, adapter.ID(), repo, version)
 	if err != nil {
 		t.Fatalf("prepare legacy cache entry: %v", err)
 	}
