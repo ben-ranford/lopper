@@ -54,6 +54,43 @@ func TestHooksConcurrentRefreshKeepsCompleteGenerations(t *testing.T) {
 	}
 }
 
+func TestHooksRefreshAfterRelativeConfigInclude(t *testing.T) {
+	t.Parallel()
+	repo := newHookFixture(t)
+	previous := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+	include := filepath.Join(repo, ".git", "team.config")
+	runCommand(t, repo, "git", "config", "--file", include, "core.hooksPath", previous)
+	runCommand(t, repo, "git", "config", "--local", "--add", "include.path", "team.config")
+	writeFileMode(t, filepath.Join(repo, ".githooks", "pre-commit"), "#!/bin/sh\n# team refresh\n", 0o755)
+
+	runCommand(t, repo, "make", "hooks-install")
+	selected := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+	if selected == previous || selected != testutil.GitOutput(t, repo, "config", "--local", "--get", "core.hooksPath") {
+		t.Fatalf("updated hook is not selected: %q", selected)
+	}
+	assertHookFixtureContents(t, filepath.Join(selected, "pre-commit"), "#!/bin/sh\n# team refresh\n")
+	if got := strings.TrimSpace(runCommand(t, repo, "git", "config", "--file", include, "--get", "core.hooksPath")); got != previous {
+		t.Fatalf("included setting changed to %q", got)
+	}
+}
+
+func TestHooksRefreshKeepsConfigWhenWorktreeSelectsPriorHook(t *testing.T) {
+	t.Parallel()
+	repo := newHookFixture(t)
+	previous := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+	runCommand(t, repo, "git", "config", "--local", "extensions.worktreeConfig", "true")
+	runCommand(t, repo, "git", "config", "--worktree", "core.hooksPath", previous)
+	config := filepath.Join(repo, ".git", "config")
+	before := readFile(t, config)
+	writeFileMode(t, filepath.Join(repo, ".githooks", "pre-commit"), "#!/bin/sh\n# worktree refresh\n", 0o755)
+
+	output, err := hookCommand(repo, "make", "hooks-install")
+	if err == nil || !strings.Contains(output, "higher-priority core.hooksPath") {
+		t.Fatalf("expected worktree selection conflict, got %v: %s", err, output)
+	}
+	assertHookFixtureContents(t, config, before)
+}
+
 func TestHooksRefreshPreservesSharedTraversal(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
