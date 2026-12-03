@@ -17,8 +17,8 @@ WORKFLOW_NAME = "Protected reuse controller"
 MAX_ARCHIVE_SIZE = 65536
 
 
-def load_document(archive, filename, size_limit):
-    if len(archive) > MAX_ARCHIVE_SIZE:
+def load_document(archive, filename, size_limit, *, archive_limit=MAX_ARCHIVE_SIZE):
+    if len(archive) > archive_limit:
         raise controller.EventError("Protected status archive exceeded its safety bound")
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
@@ -50,9 +50,9 @@ def validate_run(run, workflow, run_id, attempt, repository_id):
     controller.number(run["head_repository"]["id"])
 
 
-def validate_artifact(artifact, run, repository_id, expected_name):
+def validate_artifact(artifact, run, repository_id, expected_name, archive_limit):
     if (artifact["name"] != expected_name or artifact["expired"] is not False
-            or type(artifact["size_in_bytes"]) is not int or not 0 < artifact["size_in_bytes"] <= MAX_ARCHIVE_SIZE):
+            or type(artifact["size_in_bytes"]) is not int or not 0 < artifact["size_in_bytes"] <= archive_limit):
         raise controller.EventError("Protected status artifact identity, expiry or size changed")
     origin = artifact["workflow_run"]
     if (origin["id"] != run["id"] or origin["head_sha"] != run["head_sha"]
@@ -95,7 +95,8 @@ def attempt_artifacts(api, repository, run_id, expected_names):
     raise controller.EventError("Status artifact inventory exceeded its page bound")
 
 
-def read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_id, expected_name):
+def read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_id, expected_name,
+                      *, archive_limit=MAX_ARCHIVE_SIZE):
     prefix = f"/repos/{controller.repository_name(repository)}/actions"
     run_id, attempt, artifact_id = map(controller.number, (run_id, attempt, artifact_id))
     workflow = api.request(f"{prefix}/workflows/reuse-check.yml")
@@ -104,8 +105,11 @@ def read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_
     artifact = api.request(f"{prefix}/artifacts/{artifact_id}")
     if artifact["id"] != artifact_id:
         raise controller.EventError("Protected status artifact lookup returned a different ID")
-    validate_artifact(artifact, run, repository_id, expected_name)
-    archive = api.artifact_archive(repository, artifact_id)
+    validate_artifact(artifact, run, repository_id, expected_name, archive_limit)
+    if archive_limit == MAX_ARCHIVE_SIZE:
+        archive = api.artifact_archive(repository, artifact_id)
+    else:
+        archive = api.artifact_archive(repository, artifact_id, size_limit=archive_limit)
     if artifact["digest"] != "sha256:" + hashlib.sha256(archive).hexdigest():
         raise controller.EventError("Protected status artifact digest does not match")
     return run, archive

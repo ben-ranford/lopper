@@ -16,6 +16,7 @@ class Disposition(Enum):
     READY = "ready"
     APPLIED = "applied"
     OBSOLETE = "obsolete"
+    NOT_SENT = "not-sent"
     QUARANTINED = "quarantined"
 
 
@@ -87,12 +88,19 @@ def reconcile(plan, statuses, *, write_may_have_started):
 def write_planned_status(api, plan, *, write_may_have_started, still_authorized):
     """Consume a validated durable plan while holding the protected writer group."""
     prefix = f"/repos/{plan.repository}"
-    history = api.pages(f"{prefix}/commits/{plan.head}/statuses")
-    disposition = reconcile(plan, history, write_may_have_started=write_may_have_started)
-    if disposition is not Disposition.READY:
-        return disposition
-    if not still_authorized(plan):
-        return Disposition.OBSOLETE
+    try:
+        history = api.pages(f"{prefix}/commits/{plan.head}/statuses")
+        disposition = reconcile(plan, history, write_may_have_started=write_may_have_started)
+        if disposition is not Disposition.READY:
+            return disposition
+        if not still_authorized(plan):
+            return Disposition.OBSOLETE
+        # GitHub documents the maximum number of statuses per SHA and context.
+        # Known capacity is a pre-send result. HTTP failures after sending are not.
+        if sum(row["context"].casefold() == controller.CONTEXT for row in history) >= 1000:
+            return Disposition.NOT_SENT
+    except (OSError, KeyError, TypeError, ValueError, http.client.HTTPException):
+        return Disposition.QUARANTINED if write_may_have_started else Disposition.NOT_SENT
     try:
         written = api.request(f"{prefix}/statuses/{plan.head}", plan.parameters())
         controller.number(written["id"])

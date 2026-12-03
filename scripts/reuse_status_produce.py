@@ -47,10 +47,11 @@ def read_scratch(root, name):
     return json.loads(data, object_pairs_hook=policy.unique_object)
 
 
-def prepare(api, repository, repository_id, source, current, cursor, checkout, runner):
+def prepare(api, repository, repository_id, source, current, cursor, checkout, runner, *, excluded_heads=frozenset()):
     """Precompute proof for the batch after the current writer's planned cursor."""
-    first = desired.observe(api, repository, repository_id, source, cursor=cursor)
-    next_batch = desired.observe(api, repository, repository_id, source, cursor=first["next_pr"])
+    first = desired.observe(api, repository, repository_id, source, cursor=cursor, excluded_heads=excluded_heads)
+    next_batch = desired.observe(api, repository, repository_id, source, cursor=first["next_pr"],
+                                 excluded_heads=excluded_heads)
     document = {**identity(repository, repository_id, source, current), "candidates": []}
     for item in next_batch["selected"]:
         if item["outcome"] != "request-proof":

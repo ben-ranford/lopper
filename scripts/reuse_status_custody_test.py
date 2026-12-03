@@ -189,6 +189,32 @@ class RetainedWriterTest(unittest.TestCase):
         self.assertEqual([head for head, _ in self.api.appended], [FIRST])
         self.assertEqual(self.api.appended[0][1]["state"], "pending")
 
+    def test_retained_uncertainty_does_not_fill_the_batch_for_unrelated_heads(self):
+        held = [format(index + 500, "040x") for index in range(70)]
+        checkpoint = [[[18, 1, 850], SOURCE, head, 701 + index] for index, head in enumerate(held)]
+        for index, head in enumerate(held[:4]):
+            self.api.set_shared_head(head, [index * 2 + 1, index * 2 + 2])
+        manifest, progress = drain.stage_desired_manifest(
+            self.api, REPO, REPO_ID, FIRST_ACTIVE, 1, SOURCE, ACTIVATION, 0, (set(), {}),
+            checkpoint=checkpoint, checker=eligible_source,
+        )
+        self.assertEqual(manifest["checkpoint"], checkpoint)
+        self.assertEqual([plan["write"]["head"] for plan in manifest["plans"]], [FIRST])
+        self.assertEqual(progress["next_pr"], 13)
+        self.assertEqual(self.api.appended, [])
+
+    def test_provider_capacity_is_a_no_send_result_and_other_heads_continue(self):
+        self.api.set_shared_head(SECOND, [14, 15])
+        for _ in range(999):
+            self.api.add_status(FIRST, "success", "Old certification")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.prepare(root, FIRST_ACTIVE, 800)
+            self.assertEqual(self.invoke(root, FIRST_ACTIVE, "apply-desired", "--manifest-artifact-id", "800"), (0, ""))
+            receipt = read(root, drain.filename(drain.RECEIPT))
+        self.assertCountEqual(receipt["outcomes"].values(), ["not-sent", "applied"])
+        self.assertEqual([head for head, _ in self.api.appended], [SECOND])
+
     def test_writer_receipt_advances_cursor_despite_failed_proof_and_unstarted_next_writer(self):
         with tempfile.TemporaryDirectory() as first:
             root = Path(first)

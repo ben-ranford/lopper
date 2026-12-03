@@ -26,7 +26,10 @@ from queue_me_reuse import ReadOnlyGitHub
 
 BATCH_SIZE = 8
 MAX_JOURNAL_SIZE = 32768
-MAX_CHECKPOINT_OPERATIONS = 64
+# Retain the full supported open inventory plus a generation of closed heads.
+MAX_CHECKPOINT_OPERATIONS = 2 * desired_status.MAX_OPEN_PULLS + BATCH_SIZE
+MAX_CHECKPOINT_SIZE = 1024 * 1024
+MAX_CHECKPOINT_ARCHIVE = 2 * 1024 * 1024
 SCHEDULED_VERSIONS = (2, 3, 4)
 CHECKPOINT_VERSIONS = (3, 4)
 MANIFEST = "manifest"
@@ -34,7 +37,7 @@ RECEIPT = "receipt"
 WRITER_JOB = ownership.WRITER_JOB
 STAGE_STEP = ownership.STAGE_STEP
 APPLY_STEP = ownership.APPLY_STEP
-OUTCOMES = frozenset((Disposition.APPLIED.value, Disposition.OBSOLETE.value, Disposition.QUARANTINED.value))
+SETTLED_OUTCOMES = frozenset((Disposition.APPLIED.value, Disposition.OBSOLETE.value))
 REVALIDATION_PENDING = "Protected reuse evidence changed; awaiting exact revision revalidation"
 
 
@@ -89,9 +92,11 @@ def current_context(history):
 
 def read_journal(api, repository, repository_id, item, kind, source_is_protected):
     run_id, attempt, artifact_id = item
+    archive_limit = MAX_CHECKPOINT_ARCHIVE if kind == MANIFEST else artifacts.MAX_ARCHIVE_SIZE
+    size_limit = MAX_CHECKPOINT_SIZE if kind == MANIFEST else MAX_JOURNAL_SIZE
     run, archive = artifacts.read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_id,
-                                             artifact_name(kind, run_id, attempt))
-    document = artifacts.load_document(archive, filename(kind), MAX_JOURNAL_SIZE)
+                                             artifact_name(kind, run_id, attempt), archive_limit=archive_limit)
+    document = artifacts.load_document(archive, filename(kind), size_limit, archive_limit=archive_limit)
     expected = {"repository": repository, "repository_id": repository_id, "run_id": run_id,
                 "attempt": attempt, "kind": kind}
     fields = set(expected) | {"version", "source"}
@@ -250,9 +255,9 @@ def replay_history(manifests, receipts, unstarted=frozenset(), *, origins=None, 
                 unresolved.setdefault(plan.head, []).append(plan)
                 if origins is not None:
                     origins[plan.target_url] = (item, manifest["source"], record.get("positive"))
-            elif outcome in OUTCOMES:
+            elif outcome in SETTLED_OUTCOMES:
                 completed.add(plan.intent_id)
-            else:
+            elif outcome != Disposition.NOT_SENT.value:
                 raise controller.EventError("Unknown status receipt disposition")
         if receipt is not None:
             if set(records) != expected:
@@ -265,7 +270,8 @@ def replay_history(manifests, receipts, unstarted=frozenset(), *, origins=None, 
 def stage_desired_manifest(api, repository, repository_id, run_id, attempt, source, activation, cursor, history,
                            *, checkpoint=None, checker=None):
     """Stage revocations and independent PR progress after establishing retained custody."""
-    observation = desired_status.observe(api, repository, repository_id, source, cursor=cursor)
+    held = held_heads(checkpoint)
+    observation = desired_status.observe(api, repository, repository_id, source, cursor=cursor, excluded_heads=held)
     if (observation["repository"], observation["repository_id"], observation["policy_source"]) != (
             repository, repository_id, source):
         raise controller.EventError("Desired-state observation does not match the protected writer")
@@ -279,13 +285,16 @@ def stage_desired_manifest(api, repository, repository_id, run_id, attempt, sour
     for head, pull in heads.items():
         if len(plans) == BATCH_SIZE or checkpoint is not None and len(checkpoint) + len(plans) == MAX_CHECKPOINT_OPERATIONS:
             break
-        statuses = status_history(api, repository, head)
-        current = current_context(statuses)
-        if current is None or current["state"] != "success" or current.get("description") != stale[head]:
-            continue
-        previous = controller.number(current["id"])
-        identifier = desired_operation_id(source, head, previous)
-        if identifier in completed or not prior_operations_settled(statuses, unresolved.get(head, ())):
+        try:
+            statuses = status_history(api, repository, head)
+            current = current_context(statuses)
+            if current is None or current["state"] != "success" or current.get("description") != stale[head]:
+                continue
+            previous = controller.number(current["id"])
+            identifier = desired_operation_id(source, head, previous)
+            if identifier in completed or not prior_operations_settled(statuses, unresolved.get(head, ())):
+                continue
+        except positive_proof.EVIDENCE_ERRORS:
             continue
         plan = StatusPlan(repository, head, previous, run_id, attempt, identifier, "pending", REVALIDATION_PENDING)
         plans.append({"desired": pull, "write": asdict(plan)})
@@ -367,9 +376,14 @@ def apply_desired_manifest(api, manifest, manifest_locator, unresolved, checker)
     outcomes = {}
     for (pull, plan), record in zip(records, manifest["plans"], strict=True):
         pending = unresolved.get(plan.head, ())
-        if pending and not prior_operations_settled(status_history(api, plan.repository, plan.head), pending):
-            outcomes[plan.target_url] = Disposition.QUARANTINED.value
-            continue
+        if pending:
+            try:
+                settled = prior_operations_settled(status_history(api, plan.repository, plan.head), pending)
+            except positive_proof.EVIDENCE_ERRORS:
+                settled = False
+            if not settled:
+                outcomes[plan.target_url] = Disposition.NOT_SENT.value
+                continue
 
         def authorized(current):
             if current.state == "success":
@@ -407,7 +421,8 @@ def protected_environment(*, read_only=False):
 
 def write_document(root, document):
     contents = (encode(document) + "\n").encode()
-    if len(contents) > MAX_JOURNAL_SIZE:
+    limit = MAX_CHECKPOINT_SIZE if document["kind"] == MANIFEST else MAX_JOURNAL_SIZE
+    if len(contents) > limit:
         raise controller.EventError("Status journal exceeded its safety bound")
     with (root / filename(document["kind"])).open("xb") as stream:
         stream.write(contents)
@@ -458,6 +473,10 @@ def scheduled_writer(api, repository, repository_id, current, source, checker):
     history = replay_history(manifests, receipts, unstarted, origins=origins, checker=checker)
     checkpoint = compact_operations(api, repository, history[1], origins)
     return activation, cursor, history, checkpoint
+
+
+def held_heads(checkpoint):
+    return frozenset(row[2] for row in checkpoint or ())
 
 
 def compact_operations(api, repository, unresolved, origins):
@@ -581,8 +600,9 @@ def stage_or_apply_scheduled(args, api, repository, repository_id, run_id, attem
 def select_positive(api, repository, repository_id, current, source, checker):
     """Run read-only proof selection from the authenticated scheduler position."""
     ownership.require_proof_producer(source, Path(__file__).resolve().parents[1])
-    _, cursor, _, _ = scheduled_writer(api, repository, repository_id, current, source, checker)
-    observation = desired_status.observe(api, repository, repository_id, source, cursor=cursor)
+    _, cursor, _, checkpoint = scheduled_writer(api, repository, repository_id, current, source, checker)
+    observation = desired_status.observe(api, repository, repository_id, source, cursor=cursor,
+                                        excluded_heads=held_heads(checkpoint))
     proofs = positive_proof.select_committed(api, repository, repository_id, observation, current, source, checker)
     return {"version": 1, "repository": repository, "repository_id": repository_id, "source": source,
             "run_id": current[0], "attempt": current[1], "proofs": proofs}
@@ -638,8 +658,9 @@ def main(argv=None):
             ownership.require_proof_producer(source, checkout)
             current = (run_id, attempt)
             if args.command == "prepare-positive-proof":
-                _, cursor, _, _ = scheduled_writer(api, repository, repository_id, current, source, checker)
-                proof_producer.prepare(api, repository, repository_id, source, current, cursor, checkout, root)
+                _, cursor, _, checkpoint = scheduled_writer(api, repository, repository_id, current, source, checker)
+                proof_producer.prepare(api, repository, repository_id, source, current, cursor, checkout, root,
+                                       excluded_heads=held_heads(checkpoint))
             else:
                 proof_producer.commit(api, repository, repository_id, source, current, root)
             return 0

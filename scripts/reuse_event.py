@@ -237,7 +237,9 @@ class GitHub:
                 return items
         raise EventError("GitHub pagination did not finish within its safety bound")
 
-    def artifact_archive(self, repository, artifact_id):
+    def artifact_archive(self, repository, artifact_id, *, size_limit=65536):
+        if type(size_limit) is not int or not 0 < size_limit <= 2 * 1024 * 1024:
+            raise EventError("Unsupported protected artifact download bound")
         path = f"/repos/{repository_name(repository)}/actions/artifacts/{number(artifact_id)}/zip"
         request = urllib.request.Request("https://api.github.com" + path,
                                          headers={"Authorization": "Bearer " + self.token})
@@ -253,11 +255,11 @@ class GitHub:
         # Never forward API authorization to the separate signed storage URL.
         try:
             with self.opener.open(urllib.request.Request(location), timeout=30) as response:
-                archive = response.read(65537)
+                archive = response.read(size_limit + 1)
         except (OSError, http.client.HTTPException) as error:
             raise EventError("Artifact storage download failed") from error
-        if len(archive) > 65536:
-            raise EventError("Review wakeup archive exceeded its safety bound")
+        if len(archive) > size_limit:
+            raise EventError("Protected artifact archive exceeded its safety bound")
         return archive
 
 
