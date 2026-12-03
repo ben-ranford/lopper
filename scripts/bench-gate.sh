@@ -38,7 +38,6 @@ fi
 if [ "${MEMORY_BENCH_STATUS+x}" != x ]; then
 	MEMORY_BENCH_STATUS=".artifacts/memory-bench-status.txt"
 fi
-: "${MEMORY_BENCH_INIT_EVIDENCE_DIR:=}"
 if [ "${MEMORY_BENCH_ENFORCE+x}" != x ]; then
 	MEMORY_BENCH_ENFORCE="1"
 fi
@@ -497,7 +496,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -527,9 +525,6 @@ func runHarness() error {
 		}
 		_, err = fmt.Fprintln(os.Stdout, value)
 		return err
-	}
-	if len(os.Args) == 6 && os.Args[1] == "init-delta" {
-		return writeInitDelta(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Stdout)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "init-inventory" {
 		return runInitializationInventory(os.Args[2:], os.Stdin, os.Stdout)
@@ -678,114 +673,6 @@ func runInitializationInventory(args []string, graph io.Reader, output io.Writer
 	encoder := json.NewEncoder(output)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(inventory)
-}
-
-// Source-stable packages may have different compiled archive hashes when their
-// checkout path changes. For opaque packages the complete archive remains part
-// of the comparison because source-level initializer evidence is incomplete.
-type initScheduleDelta struct {
-	BaseRevision, HeadRevision string
-	SourceStablePackages       int
-	SourceStableOrderEqual     bool
-	OpaqueRecordsAndOrderEqual bool
-	Changed, Added, Removed    []string
-}
-
-func readOrderedInitInventory(file, revision string) (initInventory, error) {
-	var inventory initInventory
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return inventory, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&inventory); err != nil {
-		return inventory, err
-	}
-	if decoder.Decode(new(json.RawMessage)) != io.EOF {
-		return inventory, fmt.Errorf("trailing initialization evidence in %s", file)
-	}
-	if revision == "" || inventory.Schema != "go-test-initialization-v1" || inventory.Revision != revision || len(inventory.Packages) == 0 {
-		return inventory, fmt.Errorf("invalid initialization inventory for %s", revision)
-	}
-	return inventory, nil
-}
-
-func initInventoryIndex(packages []initPackageEvidence) (map[string]initPackageEvidence, []initPackageEvidence, error) {
-	index := make(map[string]initPackageEvidence, len(packages))
-	var opaque []initPackageEvidence
-	for _, pkg := range packages {
-		if _, exists := index[pkg.Variant]; exists || pkg.Variant == "" {
-			return nil, nil, fmt.Errorf("duplicate or empty package variant %q", pkg.Variant)
-		}
-		if len(pkg.Opaque) > 0 {
-			opaque = append(opaque, pkg)
-		} else {
-			pkg.ExportSHA256 = ""
-		}
-		index[pkg.Variant] = pkg
-	}
-	return index, opaque, nil
-}
-
-func compareInitSchedules(base, head []initPackageEvidence) (initScheduleDelta, error) {
-	var delta initScheduleDelta
-	left, leftOpaque, err := initInventoryIndex(base)
-	if err != nil {
-		return delta, err
-	}
-	right, rightOpaque, err := initInventoryIndex(head)
-	if err != nil {
-		return delta, err
-	}
-	delta.OpaqueRecordsAndOrderEqual = reflect.DeepEqual(leftOpaque, rightOpaque)
-	var before, after []string
-	stable := make(map[string]bool)
-	for _, pkg := range base {
-		other, exists := right[pkg.Variant]
-		switch {
-		case !exists:
-			delta.Removed = append(delta.Removed, pkg.Variant)
-		case !reflect.DeepEqual(left[pkg.Variant], other):
-			delta.Changed = append(delta.Changed, pkg.Variant)
-		default:
-			stable[pkg.Variant] = true
-			before = append(before, pkg.Variant)
-		}
-	}
-	for _, pkg := range head {
-		if stable[pkg.Variant] {
-			after = append(after, pkg.Variant)
-		} else if _, exists := left[pkg.Variant]; !exists {
-			delta.Added = append(delta.Added, pkg.Variant)
-		}
-	}
-	delta.SourceStablePackages = len(before)
-	delta.SourceStableOrderEqual = slices.Equal(before, after)
-	return delta, nil
-}
-
-func writeInitDelta(baseFile, headFile, baseRevision, headRevision string, output io.Writer) error {
-	base, err := readOrderedInitInventory(baseFile, baseRevision)
-	if err != nil {
-		return err
-	}
-	head, err := readOrderedInitInventory(headFile, headRevision)
-	if err != nil {
-		return err
-	}
-	basePackages, headPackages := base.Packages, head.Packages
-	base.Packages, head.Packages = nil, nil
-	base.Revision, head.Revision = "", ""
-	if !reflect.DeepEqual(base, head) {
-		return fmt.Errorf("initialization toolchain, package or benchmark selection differs")
-	}
-	delta, err := compareInitSchedules(basePackages, headPackages)
-	if err != nil {
-		return err
-	}
-	delta.BaseRevision, delta.HeadRevision = baseRevision, headRevision
-	return json.NewEncoder(output).Encode(delta)
 }
 
 func initToolchainHashes(environment initEnvironment) (string, string, error) {
@@ -2318,13 +2205,6 @@ if ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit
 	fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
 fi;
 : > "$bench_dir/base-definitions.tsv";
-init_evidence_dir="";
-if [ -n "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ] && {
-	! mkdir -p "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ||
-	! init_evidence_dir=$(cd "$MEMORY_BENCH_INIT_EVIDENCE_DIR" && pwd -P);
-}; then
-	fail_invalid_memory_gate "benchmark initialization evidence directory could not be prepared.";
-fi;
 while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
 	if ! base_fingerprints=$(cd "$base_tree" && benchmark_harness_fingerprint "$bench_pkg" "$bench_selection"); then
 		fail_invalid_memory_gate "base benchmark harness fingerprint could not be resolved for package '$bench_pkg'.";
@@ -2337,19 +2217,11 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint w
 		[ "$base_workload_fingerprint" = "$workload_fingerprint" ] && load_benchmark_move_plan; then
 		move_plan_available=1;
 	fi;
-	if { [ -n "$init_evidence_dir" ] || [ "$move_plan_available" = 1 ]; } && {
+	if [ "$move_plan_available" = 1 ] && {
 		! write_benchmark_initialization_inventory head "$bench_pkg" "$bench_selection" ||
 		! (cd "$base_tree" && write_benchmark_initialization_inventory base "$bench_pkg" "$bench_selection");
 	}; then
 		fail_invalid_memory_gate "ordered benchmark initialization evidence could not be resolved for package '$bench_pkg'.";
-	fi;
-	if [ -n "$init_evidence_dir" ]; then
-		base_inventory="$bench_dir/base-$base_commit-$init_key.json";
-		if ! "$benchmark_harness_selector_bin" init-delta "$base_inventory" "$init_destination" "$base_commit" "$init_revision" > "$bench_dir/initialization-delta.json" ||
-			! cp "$base_inventory" "$init_destination" "$init_evidence_dir/" ||
-			! cp "$bench_dir/initialization-delta.json" "$init_evidence_dir/delta-$base_commit-$init_revision-$init_key.json"; then
-			fail_invalid_memory_gate "ordered benchmark initialization evidence could not be saved for package '$bench_pkg'.";
-		fi;
 	fi;
 	printf '%s\t%s\t%s\n' "$bench_pkg" "$bench_selection" "$base_harness_fingerprint" >> "$bench_dir/base-definitions.tsv";
 	if [ "$move_plan_available" = 1 ]; then

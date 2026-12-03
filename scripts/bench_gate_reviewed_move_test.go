@@ -22,7 +22,6 @@ const (
 )
 
 func TestBenchGateRequiresProtectedBenchmarkMoveEvidence(t *testing.T) {
-	t.Setenv("MEMORY_BENCH_INIT_EVIDENCE_DIR", "")
 	fixture := newBenchGateFixture(t, "benchpkg")
 	copyReviewedMoveVerifier(t, &fixture)
 	fixture.writeFile(".gitignore", "/.artifacts/\n")
