@@ -486,8 +486,10 @@ export class LopperRunner implements WorkspaceAnalysisRunner {
     for (const operation of operations) {
       requiredFeatures.push(...requiredFeaturesForOperation(operation));
     }
-    args.push(...await this.featureArgs(binaryPath, folder, operations, requiredFeatures, options));
-    args.push(...options.featurePolicy.args);
+    args.push(
+      ...await this.featureArgs(binaryPath, folder, operations, requiredFeatures, options),
+      ...options.featurePolicy.args,
+    );
     if (options.suggestOnly) {
       args.push("--suggest-only");
     }
