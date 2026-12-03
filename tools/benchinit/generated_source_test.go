@@ -76,7 +76,7 @@ func TestReconstructTestMainUsesCommittedBenchmarkRegistrations(t *testing.T) {
 	wantEvidenceError(t, err, "reconstructed Go environment differs")
 	input.goCommand.digest = sha256Digest([]byte("another tool"))
 	_, err = reconstructTestMain(t.Context(), input, inventory)
-	wantEvidenceError(t, err, "Go executable differs from the protected fingerprint")
+	wantEvidenceError(t, err, "selected Go executable differs from the protected fingerprint")
 }
 
 func TestRevisionSnapshotValidatesGitObjectStream(t *testing.T) {
@@ -84,7 +84,7 @@ func TestRevisionSnapshotValidatesGitObjectStream(t *testing.T) {
 	for _, entry := range []struct{ tree, want string }{
 		{"120000 blob " + id + " 2\tlink\x00", "unsupported Git tree entry"},
 		{"100644 blob " + id + " 2\t../outside\x00", "invalid Git snapshot path"},
-		{"100644 blob " + id + " 999999999\tlarge\x00", "Git snapshot exceeds supported size"},
+		{"100644 blob " + id + " 999999999\tlarge\x00", "revision snapshot exceeds supported size"},
 	} {
 		_, _, err := readSnapshotTree(entry.tree)
 		wantEvidenceError(t, err, entry.want)
@@ -95,7 +95,7 @@ func TestRevisionSnapshotValidatesGitObjectStream(t *testing.T) {
 		t.Fatalf("parse a regular Git object: %q %v", ids, err)
 	}
 	for _, tc := range []struct{ data, want string }{
-		{id + " blob 1\n00\n", "Git blob framing differs"},
+		{id + " blob 1\n00\n", "unexpected Git blob framing"},
 		{id + " blob 2\n00\ntrailing", "unexpected trailing Git snapshot bytes"},
 	} {
 		err := unpackSnapshot(blobs, []byte(tc.data), t.TempDir())

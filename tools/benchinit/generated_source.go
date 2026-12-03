@@ -105,7 +105,7 @@ func verifyGeneratedGoDigest(executable, digest string) (err error) {
 		return err
 	}
 	if fmt.Sprintf("sha256:%x", hash.Sum(nil)) != digest {
-		return fmt.Errorf("Go executable differs from the protected fingerprint")
+		return fmt.Errorf("selected Go executable differs from the protected fingerprint")
 	}
 	return nil
 }

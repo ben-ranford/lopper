@@ -61,7 +61,7 @@ func readSnapshotTree(tree string) ([]snapshotBlob, string, error) {
 		size, err := strconv.Atoi(fields[3])
 		framing := len(fields[2]) + len(fields[3]) + len(" blob \n\n")
 		if err != nil || size < 0 || size > maxRevisionSnapshot-total-framing {
-			return nil, "", fmt.Errorf("Git snapshot exceeds supported size")
+			return nil, "", fmt.Errorf("revision snapshot exceeds supported size")
 		}
 		total += size + framing
 		blobs = append(blobs, snapshotBlob{name: local, id: fields[2], size: size})
@@ -105,7 +105,7 @@ func unpackSnapshot(blobs []snapshotBlob, data []byte, destination string) (err 
 		header, remaining, found := bytes.Cut(data, []byte("\n"))
 		if !found || string(header) != fmt.Sprintf("%s blob %d", blob.id, blob.size) ||
 			len(remaining) <= blob.size || remaining[blob.size] != '\n' {
-			return fmt.Errorf("Git blob framing differs for %q", blob.name)
+			return fmt.Errorf("unexpected Git blob framing for %q", blob.name)
 		}
 		if err := writeSnapshotBlob(root, blob.name, remaining[:blob.size]); err != nil {
 			return err
