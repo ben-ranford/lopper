@@ -67,6 +67,9 @@ and no persisted checkout credentials. The native job runs the fixed 16-case
 drive/UNC cleanup integration suite and uploads a run/attempt-bound receipt with
 its raw test streams, even when setup or cleanup fails. Both aggregates block
 when the native job fails, is cancelled, or is skipped.
+If a helper fails after the subject tests finish, inspect the owner stderr in the
+receipt for the helper name. A collected nonzero exit includes up to 512 bytes
+of quoted helper stderr when available.
 Before setup, its self-test exercises the allocator's fixed predicates with
 simulated SMB observations and isolated local scratch; it does not provision a
 share. Cleanup retains the allocation unless repeated share, current-user,
