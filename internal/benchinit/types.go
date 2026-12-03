@@ -114,7 +114,7 @@ func namedStorageLayouts(root types.Type) map[string]string {
 		}
 		seen[typ] = true
 		if named, ok := typ.(*types.Named); ok {
-			layouts[types.TypeString(named, nil)] = types.TypeString(named.Underlying(), nil)
+			layouts[storageLayoutKey(named)] = storageLayoutKey(named.Underlying())
 		}
 		switch shape := typ.Underlying().(type) {
 		case *types.Array:
@@ -130,4 +130,14 @@ func namedStorageLayouts(root types.Type) map[string]string {
 		}
 	}
 	return layouts
+}
+
+// Use the same unaliased identities as initializer forms, including generic
+// arguments and signature parameters. Opaque leaf types retain Go's complete
+// qualified spelling (for example, the predeclared error interface).
+func storageLayoutKey(typ types.Type) string {
+	if key, err := typeKey(typ); err == nil {
+		return key
+	}
+	return types.TypeString(typ, nil)
 }

@@ -43,3 +43,13 @@ func TestInitializerComparesNamedScalarStorage(t *testing.T) {
 		t.Fatalf("changed scalar storage: %v", err)
 	}
 }
+
+func TestNamedStorageLayoutsRespectTypeAliasesInGenericArguments(t *testing.T) {
+	const common = "package fixture; type Item struct{N int}; type Alias = Item; type Box[T any] struct{ Use func(T) }; "
+	before := checked(t, "fixture", common+"var Values = Box[Alias]{}", nil)
+	after := checked(t, "fixture", common+"var Values = Box[Item]{}", nil)
+	_, err := CompareForms([]*Package{before}, []*Package{after}, []Pair{pair("fixture", "Values", "fixture", "Values")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
