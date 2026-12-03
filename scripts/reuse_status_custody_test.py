@@ -20,6 +20,7 @@ from reuse_status_inventory_test import REPO, REPO_ID, ROOT, stamp
 
 
 ACTIVATION = 10
+FIRST_ACTIVE = 20
 END = stamp(19)
 FIRST = "b" * 40
 SECOND = "c" * 40
@@ -76,7 +77,7 @@ class WriterAPI(CursorAPI):
             if self.attempts[run_id, attempt]["status"] == "in_progress":
                 steps = [{"name": self.live_step, "status": "in_progress"}]
                 if self.live_step == drain.APPLY_STEP:
-                    names = (drain.STAGE_STEP, drain.ownership.MANIFEST_STEP)
+                    names = (drain.STAGE_STEP, drain.ownership.MANIFEST_STEP, drain.ownership.CURSOR_STEP)
                     steps = [{"name": name, "status": "completed", "conclusion": "success"} for name in names] + steps
                 return {"total_count": 1, "jobs": [{
                     "name": drain.WRITER_JOB, "status": "in_progress", "head_sha": self.writer_source,
@@ -84,10 +85,16 @@ class WriterAPI(CursorAPI):
                     "steps": steps,
                 }]}
             skipped = (run_id, attempt) in self.skipped
-            return {"total_count": 1, "jobs": [{"name": drain.WRITER_JOB, "status": "completed", "steps": [
-                {"name": drain.APPLY_STEP, "status": "completed", "conclusion": "skipped" if skipped else "success",
-                 "started_at": None if skipped else stamp(9)},
-            ]}]}
+            stage = drain.ownership.SEED_STEP if run_id == ACTIVATION else drain.STAGE_STEP
+            names = (stage, drain.ownership.MANIFEST_STEP, drain.ownership.CURSOR_STEP)
+            if not skipped:
+                names += (drain.ownership.RECEIPT_STEP,)
+            steps = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+            steps.append({"name": drain.APPLY_STEP, "status": "completed",
+                          "conclusion": "skipped" if skipped else "success",
+                          "started_at": None if skipped else stamp(9)})
+            return {"total_count": 1, "jobs": [{"name": drain.WRITER_JOB, "status": "completed",
+                     "run_id": run_id, "run_attempt": attempt, "head_sha": SOURCE, "steps": steps}]}
         return super().request(path, data)
 
     def pages(self, path):
@@ -134,8 +141,16 @@ def read(root, name):
 class RetainedWriterTest(unittest.TestCase):
     def setUp(self):
         self.api = WriterAPI()
-        self.api.scheduler(ACTIVATION, 1)
+        self.api.scheduler(ACTIVATION, 1, status="completed", conclusion="success")
+        self.api.skipped.add((ACTIVATION, 1))
+        seed = drain.make_document(drain.MANIFEST, REPO, REPO_ID, ACTIVATION, 1, SOURCE, cursor=0, consumed=[],
+                                   plans=[], activation_run_id=ACTIVATION, selection_cursor=0, checkpoint=[])
+        seed["version"] = 4
+        self.api.publish(seed, 799)
+        self.api.scheduler(FIRST_ACTIVE, 3)
         self.api.set_shared_head(FIRST, [12, 13])
+        workflow = Path(__file__).resolve().parents[1] / drain.artifacts.WORKFLOW
+        self.seed_workflow = drain.ownership.parse_workflow(workflow.read_text(encoding="utf-8"))
 
     def invoke(self, root, run_id, *arguments, attempt=1, origin=ACTIVATION, through=END):
         self.api.live_step = drain.STAGE_STEP if arguments[0] == "plan-desired" else drain.APPLY_STEP
@@ -151,6 +166,7 @@ class RetainedWriterTest(unittest.TestCase):
               patch.object(drain, "protected_environment",
                            return_value=(self.api, REPO, REPO_ID, SOURCE, eligible_source)),
               patch.object(drain.ownership, "require_ownership"),
+              patch.object(drain.ownership, "protected_workflow", return_value=self.seed_workflow),
               patch.object(drain.custody, "retained", side_effect=closed_interval),
               redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO())):
             exit_code = drain.main(arguments)
@@ -165,27 +181,27 @@ class RetainedWriterTest(unittest.TestCase):
     def test_first_authenticated_attempt_stages_and_applies_a_pending_revocation(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            manifest, progress = self.prepare(root, ACTIVATION, 800)
+            manifest, progress = self.prepare(root, FIRST_ACTIVE, 800)
             self.assertEqual((manifest["selection_cursor"], progress["next_pr"]), (0, 13))
-            self.assertEqual(self.invoke(root, ACTIVATION, "apply-desired", "--manifest-artifact-id", "800"), (0, ""))
+            self.assertEqual(self.invoke(root, FIRST_ACTIVE, "apply-desired", "--manifest-artifact-id", "800"), (0, ""))
             receipt = read(root, drain.filename(drain.RECEIPT))
             self.assertEqual(list(receipt["outcomes"].values()), ["applied"])
         self.assertEqual([head for head, _ in self.api.appended], [FIRST])
         self.assertEqual(self.api.appended[0][1]["state"], "pending")
 
-    def test_proven_unstarted_attempt_keeps_the_previous_committed_cursor(self):
+    def test_writer_receipt_advances_cursor_despite_failed_proof_and_unstarted_next_writer(self):
         with tempfile.TemporaryDirectory() as first:
             root = Path(first)
-            _, progress = self.prepare(root, ACTIVATION, 800)
-            self.assertEqual(self.invoke(root, ACTIVATION, "apply-desired", "--manifest-artifact-id", "800"), (0, ""))
+            _, progress = self.prepare(root, FIRST_ACTIVE, 800)
+            self.assertEqual(self.invoke(root, FIRST_ACTIVE, "apply-desired", "--manifest-artifact-id", "800"), (0, ""))
             self.api.publish(read(root, drain.filename(drain.RECEIPT)), 801)
-            self.api.attach(ACTIVATION, 1, 802, progress["next_pr"])
-        self.api.scheduler(ACTIVATION, 1, status="completed", conclusion="success")
-        self.api.scheduler(20, 3, status="completed", conclusion="cancelled")
-        self.api.skipped.add((20, 1))
-        self.api.scheduler(30, 5)
+            self.api.attach(FIRST_ACTIVE, 1, 802, progress["next_pr"])
+        self.api.scheduler(FIRST_ACTIVE, 3, status="completed", conclusion="failure")
+        self.api.scheduler(30, 5, status="completed", conclusion="cancelled")
+        self.api.skipped.add((30, 1))
+        self.api.scheduler(40, 7)
         with tempfile.TemporaryDirectory() as third:
-            manifest, _ = self.prepare(Path(third), 30, 803)
+            manifest, _ = self.prepare(Path(third), 40, 803)
             self.assertEqual(manifest["selection_cursor"], 13)
             self.assertEqual(manifest["plans"], [])
         self.assertEqual([head for head, _ in self.api.appended], [FIRST])

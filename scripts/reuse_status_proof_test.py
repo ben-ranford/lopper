@@ -20,7 +20,7 @@ import reuse_status_proof as proof
 import reuse_status_reconcile as desired
 import reuse_status_custody_test as writer_fixtures
 from reuse_event_test import CI_RUNS, HEAD, PREFIX, ci_document, result_document, suppression_artifact, suppression_document
-from reuse_status_custody_test import ACTIVATION, END, SECOND, SOURCE, WriterAPI, eligible_source
+from reuse_status_custody_test import ACTIVATION, END, FIRST_ACTIVE, SECOND, SOURCE, WriterAPI, eligible_source
 from reuse_status_artifact_fixture import encoded
 from reuse_status_inventory_test import REPO, REPO_ID
 from reuse_status_reconcile_test import ReconciliationAPI, open_pull
@@ -223,11 +223,11 @@ class ScheduledOwnerTest(unittest.TestCase):
         fixture.setUp()
         with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as applying:
             stage_root, apply_root = Path(staging), Path(applying)
-            self.assertEqual(fixture.invoke(stage_root, ACTIVATION, *stage), (0, ""))
+            self.assertEqual(fixture.invoke(stage_root, FIRST_ACTIVE, *stage), (0, ""))
             manifest = writer_fixtures.read(stage_root, drain.filename(drain.MANIFEST))
             self.assertTrue((stage_root / desired.CURSOR_FILE).is_file())
             fixture.api.publish(manifest, 805)
-            self.assertEqual(fixture.invoke(apply_root, ACTIVATION, *apply[:-1], "805"), (0, ""))
+            self.assertEqual(fixture.invoke(apply_root, FIRST_ACTIVE, *apply[:-1], "805"), (0, ""))
             self.assertTrue((apply_root / drain.filename(drain.RECEIPT)).is_file())
             self.assertEqual(len(fixture.api.appended), 1)
 
