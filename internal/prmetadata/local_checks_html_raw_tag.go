@@ -1,0 +1,55 @@
+package prmetadata
+
+import "strings"
+
+// A raw HTML block uses HTML attribute syntax, even when the same tag would
+// not qualify as an inline Markdown tag. Only an unquoted > ends the tag.
+func closingRawTag(line string, following []string) (inlineEnd, bool) {
+	if !markdownHTMLTagStart.MatchString(line) {
+		return inlineEnd{}, false
+	}
+	var state rawTagAttributes
+	if column := state.endColumn(line); column > 0 {
+		return inlineEnd{column: column}, true
+	}
+	for i, next := range following {
+		if column := state.endColumn(strings.TrimSuffix(next, "\r")); column > 0 {
+			return inlineEnd{line: i + 1, column: column}, true
+		}
+	}
+	return inlineEnd{}, false
+}
+
+type rawTagAttributes struct {
+	quote       byte
+	beforeValue bool
+	unquoted    bool
+}
+
+func (s *rawTagAttributes) endColumn(line string) int {
+	// A physical newline separates unquoted attributes.
+	s.unquoted = false
+	for i := 0; i < len(line); i++ {
+		char := line[i]
+		switch {
+		case s.quote != 0:
+			if char == s.quote {
+				s.quote = 0
+			}
+		case char == '>':
+			return i + 1
+		case char == ' ' || char == '\t' || char == '\f' || char == '\r':
+			s.unquoted = false
+		case s.beforeValue:
+			s.beforeValue = false
+			if char == '"' || char == '\'' {
+				s.quote = char
+			} else {
+				s.unquoted = true
+			}
+		case char == '=' && !s.unquoted:
+			s.beforeValue = true
+		}
+	}
+	return 0
+}

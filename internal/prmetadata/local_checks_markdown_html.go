@@ -77,10 +77,10 @@ func (b *markdownBlock) closingInlineHTML(line string, following []string) (inli
 	if end, found := closingSpecialHTML(line, view, false); found {
 		return end, true
 	}
-	return closingHTMLTag(line, view, false)
+	return closingInlineTag(line, view)
 }
 
-func closingHTMLTag(line string, following htmlLookahead, raw bool) (inlineEnd, bool) {
+func closingInlineTag(line string, following htmlLookahead) (inlineEnd, bool) {
 	if !markdownHTMLTagStart.MatchString(line) {
 		return inlineEnd{}, false
 	}
@@ -93,7 +93,7 @@ func closingHTMLTag(line string, following htmlLookahead, raw bool) (inlineEnd, 
 	}
 	for i := range following.lines {
 		next := following.content(i)
-		if !raw && following.endsParagraph(next, i) {
+		if following.endsParagraph(next, i) {
 			break
 		}
 		column, stopped := search.endColumn(next)
@@ -184,7 +184,7 @@ func (b *markdownBlock) startRawText(line string, following []string) bool {
 	b.rawText = strings.ToLower(tag[1])
 	tagLine := strings.TrimLeft(line, " ")
 	content := ""
-	if end, found := closingHTMLTag(tagLine, htmlLookahead{lines: following}, true); found {
+	if end, found := closingRawTag(tagLine, following); found {
 		b.trackPreformattedTag(tagLine)
 		if end.line > 0 {
 			b.inlineLiteral = end
@@ -262,7 +262,7 @@ func (b *markdownBlock) skipRawHTMLLine(line string, following []string) bool {
 			line = b.afterInlineRange(line, end)
 			continue
 		}
-		if end, found := closingHTMLTag(line, view, true); found {
+		if end, found := closingRawTag(line, following); found {
 			b.trackPreformattedTag(line)
 			line = b.afterInlineRange(line, end)
 		} else {
