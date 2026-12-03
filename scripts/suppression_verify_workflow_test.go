@@ -1109,11 +1109,7 @@ func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
 	source := tc.source
 	tracePath := filepath.Join(dir, "scanned-lines")
 	if tc.traceSource {
-		const scanStart = `function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {`
-		if strings.Count(gate, scanStart) != 1 {
-			t.Fatal("cannot locate the production source-line scanner")
-		}
-		gate = strings.Replace(gate, scanStart, scanStart+"\n  "+`print content > ENVIRON["SCANNED_LINES"]`, 1)
+		gate = tracePatchlessSourceRecords(t, gate)
 	}
 	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	reportedHead := head
@@ -1190,6 +1186,15 @@ esac
 			t.Fatalf("scanner records = %q, want each original record in order: %q", got, want)
 		}
 	}
+}
+
+func tracePatchlessSourceRecords(t *testing.T, gate string) string {
+	t.Helper()
+	const scanStart = `function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {`
+	if strings.Count(gate, scanStart) != 1 {
+		t.Fatal("cannot locate the production source-line scanner")
+	}
+	return strings.Replace(gate, scanStart, scanStart+"\n  "+`print content > ENVIRON["SCANNED_LINES"]`, 1)
 }
 
 // TestCIWorkflowRejectsANonNullButTruncatedPatch actually runs the real
