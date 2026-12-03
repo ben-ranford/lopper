@@ -381,20 +381,28 @@ function openShellGroup(state) {
   } else state.frames.push({ kind: 'group' });
 }
 
+function closeShellParenthesis(content, index, state, expansionClosers) {
+  const frame = state.frames.at(-1);
+  if (frame?.kind === 'arithmetic' && content[index + 1] === ')') {
+    closeShellFrame(state, frame);
+    expansionClosers.add(index + 1);
+    return 2;
+  }
+  if (shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
+  if (frame?.kind === 'group') state.frames.pop();
+  return 1;
+}
+
 function advanceShellFrame(content, index, state, expansionClosers) {
   const char = content[index];
   if (shellWordBoundary(char)) finishShellWord(state);
+  if (char === ')') return closeShellParenthesis(content, index, state, expansionClosers);
+
   const frame = state.frames.at(-1);
   if (char === '(' && frame?.kind !== 'parameter') openShellGroup(state);
   else if (char === '}' && frame?.kind === 'parameter') {
     closeShellFrame(state, frame);
-  } else if (char === ')' && frame?.kind === 'arithmetic' && content[index + 1] === ')') {
-    closeShellFrame(state, frame);
-    expansionClosers.add(index + 1);
-    return 2;
-  } else if (char === ')' && shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
-  else if (char === ')' && frame?.kind === 'group') state.frames.pop();
-  else if (shellCurrentCommandFrame(state)) {
+  } else if (shellCurrentCommandFrame(state)) {
     const width = frame.caseMode === 'body' ? shellCaseTerminatorWidth(content, index, state.dialect) : 0;
     advanceShellCommandWord(content, index, frame);
     if (width) {
