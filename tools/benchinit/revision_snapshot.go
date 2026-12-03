@@ -75,11 +75,11 @@ type boundedCommandBuffer struct {
 	limit  int
 }
 
-func (output *boundedCommandBuffer) Write(data []byte) (int, error) {
-	if len(data) > output.limit-output.buffer.Len() {
+func (b *boundedCommandBuffer) Write(data []byte) (int, error) {
+	if len(data) > b.limit-b.buffer.Len() {
 		return 0, fmt.Errorf("command output exceeded the supported size")
 	}
-	return output.buffer.Write(data)
+	return b.buffer.Write(data)
 }
 
 func boundedCommandOutput(cmd *exec.Cmd, limit int) ([]byte, error) {
