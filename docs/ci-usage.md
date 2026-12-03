@@ -470,12 +470,12 @@ Memory benchmark approval:
 A package move can change initialization dependencies while the benchmark and its fixtures stay the same.
 For this case, land a reviewed movement plan on the comparison base before the package move.
 Store the plan in `.github/benchmark-moves/<workload-hash>.json` using the workload hash printed by `make bench-gate`.
-List the changed package variants, initializer pairs, moved symbols, and facade aliases.
+List the changed package variants for each revision, including packages that directly or indirectly import a changed dependency. List each initializer pair, referenced callback mapping, and facade alias.
 The gate uses the plan and verifier from the exact base revision. A plan added only on the feature branch cannot qualify that change.
 
-The gate checks the workload on both revisions, the compiler inputs, retained initialization order, and the mapped initializers.
+The gate checks the workload, compiler inputs, initialization order, and mapped initializer types and values on both revisions. It reconstructs the generated test main for each revision from committed Git files with the recorded Go executable and a fresh cache.
 A verified move runs the same allocation measurements and thresholds as other changes.
-In report-only mode, a verified initializer change still requires the existing harness-change approval. Missing or invalid compiler evidence stops the comparison.
+In report-only mode, a verified initializer change still requires the existing harness-change approval. An incomplete movement plan or invalid compiler evidence stops the comparison before measurement, including in report-only mode.
 The PR summary records the revisions, both harness fingerprints, and the policy and proof digests.
 The benchmark job log includes the full compiler proof.
 
