@@ -16,17 +16,18 @@ Requirements:
 - `actionlint` (optional for faster local runs; `make actionlint` auto-runs a pinned version)
 - `govulncheck` (optional for faster local runs; `make vuln-check` auto-runs a pinned version)
 
-Set up each checkout once:
+From the root of a new clone, install the toolchain and the managed pre-commit hook:
 
 ```bash
 make setup
 make hooks-install
-git config --local --get core.hooksPath
+git config --get core.hooksPath
+test -x "$(git config --get core.hooksPath)/pre-commit"
 ```
 
-The final command must print a path ending in `lopper-hooks`. `make hooks-install` is a separate setup step.
+The Git configuration command must print a path ending in `lopper-hooks`. The final command checks that the hook at that path is executable.
 
-Run these checks before committing. If you change the proposed revision after validation, rerun them before pushing:
+Run these checks before committing. Rerun them before pushing if the revision changed after validation:
 
 ```bash
 make ci
@@ -35,7 +36,7 @@ make demos-check
 
 `make ci` requires at least 98% total Go coverage and at least 98% coverage for every Go package. It also includes automation integrity validation, goroutine leak detection, and the curated memory benchmark delta gate against `origin/main`. `make demos-check` verifies the demo assets. Run `make demos` and include regenerated assets when that check identifies an update.
 
-The installed hook checks staged whitespace and Go formatting and runs `make ci` on the staged snapshot. A failed check stops the commit. Run `make demos-check` separately and record the local results in the pull request.
+Run `make demos-check` separately from the hook. Record the local results in the pull request.
 
 The scripts package runs isolated subprocess fixtures with 16 parallel test slots,
 independently of `GOMAXPROCS`. An explicit `go test -parallel` setting takes
@@ -53,7 +54,8 @@ affected source; review and retire it when upgrading to a fixed upstream version
 global lock when another runner is active. It keeps the common temporary-directory
 namespace and all lint checks; lock waiting has no fixed deadline, while the
 configured analysis timeout still applies after acquisition.
-To enable pre-commit validation, run `make hooks-install`. It installs or refreshes the managed hook in the repository's shared Git metadata, including upgrading an older installation. Every commit checks staged whitespace and Go formatting, then runs the full `make ci` target in a temporary worktree containing the exact staged snapshot; any failure blocks the commit. Install the CI prerequisites above before using the hook. This executes the staged Makefile and scripts, so install and commit only in a checkout you trust. Unstaged edits are excluded, HEAD-based gates see the staged snapshot as a new commit, and the temporary worktree is removed afterward. Your branch and index are not changed. The installed hook snapshot stays fixed between explicit installations. Installation is the trust decision for that snapshot. At runtime, the Bash hook inventories main and linked checkouts using system Git, rejects selected Git/gofmt/make paths (including every symlink hop) inside any checkout, and carries a PATH without checkout directories into staged CI. External Homebrew and version-manager installations remain supported. Inventory errors fail closed; stale foreign worktree registrations are excluded without pruning them. Hook-owned Git commands disable pagers, filesystem monitors, and repository hooks. These guarantees cover hook-selected tools, not sandboxing the staged Makefile or scripts. `make hooks-uninstall` removes only Lopper's managed `core.hooksPath` setting. It deletes the managed snapshot after confirming no live worktree references it; if inspection is ambiguous or fails, it retains the snapshot. Cleanup also retains the snapshot when `HOME` differs from the account home, that home cannot be determined, or `XDG_CONFIG_HOME` selects a custom root, since those environments can hide durable global hook references.
+
+`make hooks-install` installs or refreshes the managed hook in the repository's shared Git metadata, including upgrading an older installation. Every commit checks staged whitespace and Go formatting, then runs the full `make ci` target in a temporary worktree containing the exact staged snapshot; any failure blocks the commit. Install the CI prerequisites above before using the hook. This executes the staged Makefile and scripts, so install and commit only in a checkout you trust. Unstaged edits are excluded, HEAD-based gates see the staged snapshot as a new commit, and the temporary worktree is removed afterward. Your branch and index are not changed. The installed hook snapshot stays fixed between explicit installations. Installation is the trust decision for that snapshot. At runtime, the Bash hook inventories main and linked checkouts using system Git, rejects selected Git/gofmt/make paths (including every symlink hop) inside any checkout, and carries a PATH without checkout directories into staged CI. External Homebrew and version-manager installations remain supported. Inventory errors fail closed; stale foreign worktree registrations are excluded without pruning them. Hook-owned Git commands disable pagers, filesystem monitors, and repository hooks. These guarantees cover hook-selected tools, not sandboxing the staged Makefile or scripts. `make hooks-uninstall` removes only Lopper's managed `core.hooksPath` setting. It deletes the managed snapshot after confirming no live worktree references it; if inspection is ambiguous or fails, it retains the snapshot. Cleanup also retains the snapshot when `HOME` differs from the account home, that home cannot be determined, or `XDG_CONFIG_HOME` selects a custom root, since those environments can hide durable global hook references.
 Cleanup audits every durable `core.hooksPath` value, including values hidden by higher-precedence overrides. It conservatively retains snapshots when system or global configuration contains relative hook paths or conditional includes, since other repositories may resolve those settings to the snapshot. Local and worktree conditional includes are evaluated in each owning worktree's context.
 Staged whitespace validation requires Git 2.41 or newer, using native `--attr-source` with the tree produced by `git write-tree`. Unsupported Git fails closed rather than falling back to checkout attributes. Repository `.gitattributes` files, including nested overrides, come only from that staged tree; HEAD and unstaged working-tree attributes do not override it. Git's usual precedence remains: `info/attributes` overrides repository attributes, which override global and system attributes; `core.whitespace` supplies the default when no whitespace attribute overrides it. Local configuration and non-repository attributes remain trusted policy. The hook freezes a private index from the staged tree and reuses it for whitespace, formatting, and CI, preserving alternate-index and linked-worktree inputs without changing the caller's index or working files. Do not concurrently modify the committing index or policy configuration: the hook validates one captured tree, and cannot lock external changes through Git's eventual commit operation.
 
@@ -101,7 +103,7 @@ make mem-profiles
 
 1. Create a branch for your change.
 2. Add or update tests, docs, and demo assets when behavior, flags, or workflows change.
-3. Run `make ci` and `make demos-check` before committing. Rerun them before pushing if you changed the revision after testing it.
+3. Run the [local checks](#development-setup) before committing.
 4. Keep commits focused and descriptive.
 5. If you work from a fork, bring your branch up to date with the current upstream base branch before requesting review. Add the project remote once, then fetch and merge the current base branch:
 
@@ -112,7 +114,7 @@ make mem-profiles
    ```
 
    Resolve conflicts, rerun the local checks, and push the updated branch.
-6. Open a pull request with clear context and scope. List each local command you ran and its result in the validation section. Update the evidence after later commits. Wait for the required hosted checks on the pushed revision and address review comments before merge. A maintainer may need to approve the first hosted run from a fork.
+6. Open a pull request and complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md). In the validation section, list each local command, its result, and the full commit SHA it covers from `git rev-parse HEAD`. Update that evidence when you push a new revision. Wait for the required hosted checks on the proposed merge and address review comments before merging. GitHub may ask a maintainer to approve a workflow run from a fork. [GitHub Actions approval guidance](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
 
 ## Feature flagging
 
