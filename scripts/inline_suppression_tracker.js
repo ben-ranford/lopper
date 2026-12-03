@@ -4,6 +4,9 @@ const crypto = require('node:crypto');
 
 const MAX_CHANGED_FILES = 3000;
 const MAX_RECORDS = 100;
+const MAX_PATCHLESS_FILES = 16;
+const MAX_PATCHLESS_BYTES = 512 * 1024;
+const GIT_OBJECT_ID = /^[a-f0-9]{40}$/;
 // Recognizing every prefix in every language is wrong, not just permissive:
 // Python only has "#" comments, so "//" in `value = numerator // noqa` is
 // floor division, not a comment start, and treating it as one rejects
@@ -668,13 +671,18 @@ function escapeFence(value) {
   return value.replaceAll('```', '``\u200b`');
 }
 
-async function fetchFullFileContent({ github, context, file, ref }) {
+async function fetchHeadFile({ github, context, file, ref }) {
   const { data } = await github.rest.repos.getContent({
     owner: context.repo.owner,
     repo: context.repo.repo,
     path: file,
     ref,
   });
+  return data;
+}
+
+async function fetchFullFileContent({ github, context, file, ref }) {
+  const data = await fetchHeadFile({ github, context, file, ref });
   if (Array.isArray(data) || data.type !== 'file') {
     throw new TypeError(`Unable to fetch full content for ${file} to scan for inline suppressions; refusing to publish tracking mutations.`);
   }
@@ -700,6 +708,47 @@ async function fetchFullFileContent({ github, context, file, ref }) {
     base64Content = blob.data.content;
   }
   return Buffer.from(base64Content, 'base64').toString('utf8');
+}
+
+function completePatchlessBytes(data, sha) {
+  if (
+    data?.sha !== sha || data.encoding !== 'base64' ||
+    !Number.isSafeInteger(data.size) || data.size < 0 || data.size > MAX_PATCHLESS_BYTES ||
+    typeof data.content !== 'string' || data.content.length > MAX_PATCHLESS_BYTES * 2
+  ) {
+    return undefined;
+  }
+  const encoded = data.content.replaceAll('\n', '');
+  const bytes = Buffer.from(encoded, 'base64');
+  return bytes.length === data.size && bytes.toString('base64') === encoded ? bytes : undefined;
+}
+
+async function verifyPatchlessSource({ github, context, file, ref }) {
+  const filename = validateFile(file.filename);
+  const unavailable = () => new TypeError(
+    `Inline suppression diff patch is unavailable for ${filename}; marker-free head evidence could not be verified, refusing to publish tracking mutations.`,
+  );
+  if (!GIT_OBJECT_ID.test(ref) || typeof file.sha !== 'string' || !GIT_OBJECT_ID.test(file.sha)) {
+    throw unavailable();
+  }
+  const data = await fetchHeadFile({ github, context, file: filename, ref });
+  const bytes = completePatchlessBytes(data, file.sha);
+  if (data?.type !== 'file' || data.path !== filename || !bytes) {
+    throw unavailable();
+  }
+  const { data: blob } = await github.rest.git.getBlob({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    file_sha: file.sha,
+  });
+  const blobBytes = completePatchlessBytes(blob, file.sha);
+  const content = bytes.toString('utf8');
+  if (!blobBytes || !bytes.equals(blobBytes) || !bytes.equals(Buffer.from(content, 'utf8')) || content.includes('\0')) {
+    throw unavailable();
+  }
+  if (scanFullFileMarkers(content, filename).length > 0) {
+    throw unavailable();
+  }
 }
 
 function occurrenceInLines(lines, targetLine, targetContent) {
@@ -1137,19 +1186,27 @@ async function listChangedFiles({ github, context, pull, expectedCount }) {
   return files;
 }
 
+function tracksSource(file) {
+  return TRACKED_FILE_STATUSES.has(file.status) && isSourceFile(file.filename);
+}
+
+function hasMissingPatch(file) {
+  return file.patch === undefined || file.patch === null;
+}
+
+function isPatchlessRename(file) {
+  return file.status === 'renamed' && hasMissingPatch(file) && file.additions === 0 && file.deletions === 0;
+}
+
 async function collectSuppressionRecords({ github, files, context, pull }) {
   // Each scan consumes the preceding record set so the publication limit
   // stops later content reads, and record order follows GitHub's file order.
   const records = await files.reduce((previous, file) => previous.then(async (collected) => {
-    if (!TRACKED_FILE_STATUSES.has(file.status) || !isSourceFile(file.filename)) {
+    if (!tracksSource(file) || isPatchlessRename(file)) {
       return collected;
     }
-    if (
-      file.status === 'renamed' &&
-      (file.patch === undefined || file.patch === null) &&
-      file.additions === 0 &&
-      file.deletions === 0
-    ) {
+    if (hasMissingPatch(file)) {
+      await verifyPatchlessSource({ github, context, file, ref: pull.head.sha });
       return collected;
     }
     assertCompletePatch(file);
@@ -1177,14 +1234,25 @@ async function recomputeSuppressionRecords({ github, context }) {
   const count = await changedFileCount({ github, context, pull });
   assertTrustedFileCount(count);
   const files = await listChangedFiles({ github, context, pull, expectedCount: count });
+  const patchlessCount = files.filter((file) => tracksSource(file) && hasMissingPatch(file) && !isPatchlessRename(file)).length;
+  if (patchlessCount > MAX_PATCHLESS_FILES) {
+    throw new RangeError(`Pull request exceeds the ${MAX_PATCHLESS_FILES}-file missing patch verification limit.`);
+  }
+  await assertUnchangedPull({ github, context, eventPull, count });
+  const records = await collectSuppressionRecords({ github, files, context, pull });
+  if (patchlessCount > 0) {
+    await assertUnchangedPull({ github, context, eventPull, count });
+  }
+  return { records, pull };
+}
+
+async function assertUnchangedPull({ github, context, eventPull, count }) {
   const refreshedPull = await fetchCurrentPull({ github, context, pull: eventPull });
   assertMutablePull(refreshedPull);
   assertCurrentPullMatchesEvent({ eventPull, currentPull: refreshedPull });
   if (refreshedPull.changed_files !== count) {
     throw new RangeError('Pull request changed file count drifted while recomputing inline suppression records; refusing to publish tracking mutations.');
   }
-  const records = await collectSuppressionRecords({ github, files, context, pull });
-  return { records, pull };
 }
 
 function pullMarkerFor(pullNumber) {

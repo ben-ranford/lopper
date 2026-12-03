@@ -111,6 +111,8 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		"GH_TOKEN":          "${{ github.token }}",
 		"GH_REPO":           "${{ github.repository }}",
 		"PR_NUMBER":         "${{ github.event.pull_request.number }}",
+		"PR_BASE_SHA":       "${{ github.event.pull_request.base.sha }}",
+		"PR_HEAD_SHA":       "${{ github.event.pull_request.head.sha }}",
 		"SUPPRESSIONS_FILE": "${{ runner.temp }}/pr-report-inputs/inline-suppressions.json",
 		"JOB_START_MS":      "${{ steps.verify_job_start.outputs.job-start-ms }}",
 	})
@@ -1064,58 +1066,97 @@ func sourceFileTestLine(t *testing.T, run string) string {
 	return run[varsStartIdx : varsStartIdx+varsLineEnd]
 }
 
-// TestCIWorkflowIncompletePatchCheckExemptsRemovedFiles actually runs the
-// real incomplete-patch gate against a synthetic pull-files response where
-// a large deleted source file has its patch omitted (as GitHub does for
-// large diffs), proving a removed file no longer fails the required check
-// even though it can never contain an added suppression line.
-func TestCIWorkflowIncompletePatchCheckExemptsRemovedFiles(t *testing.T) {
-	t.Parallel()
-
+func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 	var workflow workflowConfig
 	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
 	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
 
-	varsLine := sourceFileTestLine(t, gate.Run)
-
-	const checkStart = `incomplete_count="$(echo "${pr_files_json}"`
-	const checkEnd = "\nfi\n"
-	checkStartIdx := strings.Index(gate.Run, checkStart)
-	if checkStartIdx == -1 {
-		t.Fatalf("suppression tracking gate is missing the incomplete-patch check")
+	const clean = "package main\nconst answer = 42\n"
+	const marker = "package main\nconst answer = 42 //nolint\n"
+	for _, tc := range []struct {
+		name, status, source, diagnostic string
+		alterContent, driftingHead       bool
+	}{
+		{name: "complete marker-free source", status: "modified", source: clean},
+		{name: "removed file exempt", status: "removed"},
+		{name: "pure rename exempt", status: "renamed"},
+		{name: "complete file contains a marker", status: "modified", source: marker, diagnostic: "could not establish complete marker evidence"},
+		{name: "wrong blob bytes of equal size", status: "modified", source: clean, alterContent: true, diagnostic: "complete exact-head file content could not be verified"},
+		{name: "changed head", status: "modified", source: clean, driftingHead: true, diagnostic: "exact pull request snapshot could not be verified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runPatchlessGateFixture(t, gate.Run, tc.status, tc.source, tc.diagnostic, tc.alterContent, tc.driftingHead)
+		})
 	}
-	checkEndRelIdx := strings.Index(gate.Run[checkStartIdx:], checkEnd)
-	if checkEndRelIdx == -1 {
-		t.Fatalf("suppression tracking gate is missing the incomplete-patch check end marker")
-	}
-	checkBlock := gate.Run[checkStartIdx : checkStartIdx+checkEndRelIdx+len(checkEnd)]
+}
 
+func runPatchlessGateFixture(t *testing.T, gate, status, source, diagnostic string, alterContent, driftingHead bool) {
+	t.Helper()
 	dir := t.TempDir()
-
-	removedFileJSON, err := json.Marshal([]map[string]any{
-		{"filename": "big.go", "status": "removed", "additions": 0, "deletions": 5000, "patch": nil},
+	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	reportedHead := head
+	if driftingHead {
+		reportedHead = strings.Repeat("c", 40)
+	}
+	hash := exec.Command("git", "hash-object", "--stdin", "--no-filters")
+	hash.Dir = dir
+	hash.Stdin = strings.NewReader(source)
+	identity, err := hash.Output()
+	if err != nil {
+		t.Fatalf("hash fixture: %v", err)
+	}
+	sha := strings.TrimSpace(string(identity))
+	additions, deletions := 0, 0
+	switch status {
+	case "modified":
+		additions = 1
+	case "removed":
+		deletions = 5000
+	}
+	files, err := json.Marshal([]map[string]any{{
+		"filename": "main.go", "sha": sha, "status": status, "additions": additions, "deletions": deletions,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alterContent {
+		source = strings.Replace(source, "42", "41", 1)
+	}
+	contents, err := json.Marshal(map[string]any{
+		"type": "file", "path": "main.go", "sha": sha, "size": len(source),
+		"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(source)) + "\n",
 	})
 	if err != nil {
-		t.Fatalf("marshal removed-file fixture: %v", err)
+		t.Fatal(err)
 	}
-	script := "set -euo pipefail\n" + varsLine + "\npr_files_json=" + shellQuote(string(removedFileJSON)) + "\n" + checkBlock
-	if output, err := runShellCommand(dir, script, nil); err != nil {
-		t.Fatalf("expected a removed file with an omitted patch to pass, output:\n%s", output)
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
 	}
-
-	incompleteAddedJSON, err := json.Marshal([]map[string]any{
-		{"filename": "big.go", "status": "added", "additions": 5000, "deletions": 0, "patch": nil},
+	writeFileMode(t, filepath.Join(bin, "gh"), `#!/usr/bin/env bash
+set -eu
+case "$*" in
+  "api repos/octo/lopper/pulls/1 --jq .changed_files") printf '1\n';;
+  "api repos/octo/lopper/pulls/1 --jq [.base.sha, .head.sha, .changed_files] | @tsv")
+    printf '%s\t%s\t1\n' "$PR_BASE_SHA" "$REPORTED_HEAD";;
+  "api repos/octo/lopper/pulls/1/files --paginate") printf '%s\n' "$FILES";;
+  "api --method GET repos/octo/lopper/contents/main.go -f ref=$PR_HEAD_SHA")
+    printf '%s\n' "$CONTENTS";;
+  *) exit 1;;
+esac
+`, 0o755)
+	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate, map[string]string{
+		"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR": dir,
+		"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "1", "PR_BASE_SHA": base, "PR_HEAD_SHA": head,
+		"REPORTED_HEAD": reportedHead, "FILES": string(files), "CONTENTS": string(contents),
+		"SUPPRESSIONS_FILE": filepath.Join(dir, "absent.json"),
 	})
-	if err != nil {
-		t.Fatalf("marshal incomplete-added-file fixture: %v", err)
-	}
-	script = "set -euo pipefail\n" + varsLine + "\npr_files_json=" + shellQuote(string(incompleteAddedJSON)) + "\n" + checkBlock
-	output, err := runShellCommand(dir, script, nil)
-	if err == nil {
-		t.Fatalf("expected an added file with an omitted patch to still fail closed, output:\n%s", output)
-	}
-	if !strings.Contains(output, "omitted the patch for") {
-		t.Fatalf("expected an omitted-patch rejection message, got:\n%s", output)
+	if diagnostic != "" {
+		if err == nil || !strings.Contains(output, diagnostic) {
+			t.Fatalf("expected rejection with %q, got %v:\n%s", diagnostic, err, output)
+		}
+	} else if err != nil || !strings.Contains(output, "No inline suppressions were recorded") {
+		t.Fatalf("expected complete marker-free evidence to pass, got %v:\n%s", err, output)
 	}
 }
 

@@ -1433,6 +1433,93 @@ test('fails closed when GitHub omits a changed file patch', async () => {
   assert.equal(harness.calls.created.length, 0);
 });
 
+const patchlessHeadSHA = 'a'.repeat(40);
+const patchlessBlobSHA = 'b'.repeat(40);
+const patchlessFilename = 'main.go';
+const patchlessText = 'package main\n\nconst answer = 42\n';
+
+function makeVerifiedPatchlessHarness(options = {}) {
+  const bytes = options.bytes ?? Buffer.from(patchlessText);
+  const harness = makeHarness({
+    pull: { head: { sha: patchlessHeadSHA } },
+    files: options.files ?? [{ filename: patchlessFilename, status: 'modified', sha: patchlessBlobSHA }],
+  });
+  const { github } = harness.args;
+  const metadata = { encoding: 'base64', content: bytes.toString('base64') + '\n', sha: patchlessBlobSHA, size: bytes.length };
+  const reads = [];
+  github.rest.repos.getContent = async (input) => {
+    reads.push({ path: input.path, ref: input.ref });
+    return { data: { ...metadata, type: 'file', path: patchlessFilename, ...options.contents } };
+  };
+  github.rest.git.getBlob = async (input) => {
+    reads.push({ sha: input.file_sha });
+    return { data: { ...metadata, ...options.blob } };
+  };
+  return { ...harness, reads };
+}
+
+test('accepts a missing patch with complete marker-free bytes at the exact head', async () => {
+  const harness = makeVerifiedPatchlessHarness();
+
+  await trackInlineSuppressions(harness.args);
+
+  assert.deepEqual(harness.reads, [{ path: patchlessFilename, ref: patchlessHeadSHA }, { sha: patchlessBlobSHA }]);
+  assert.equal(harness.calls.gets.length, 3);
+  assert.deepEqual(harness.calls.infos, ['No inline suppression records were produced.']);
+  assert.deepEqual(harness.calls.created, []);
+  assert.deepEqual(harness.calls.updated, []);
+});
+
+test('rejects invalid or nonempty marker evidence for an omitted patch', async (t) => {
+  const cases = {
+    'marker in complete source': { bytes: Buffer.from('package main\n\nfunc main() {\n' + trackedLine() + '\n}\n') },
+    'wrong head path': { contents: { path: 'other.go' } },
+    'wrong head blob': { contents: { sha: 'c'.repeat(40) } },
+    'wrong blob API identity': { blob: { sha: 'c'.repeat(40) } },
+    'same-size disagreement': { blob: { content: Buffer.from(patchlessText.replace('42', '43')).toString('base64') } },
+    'truncated contents': { contents: { size: 500 } },
+    'truncated blob': { blob: { content: '' } },
+    'unsupported size': { contents: { size: 512 * 1024 + 1 } },
+    'missing size': { contents: { size: undefined } },
+    'unsupported encoding': { contents: { encoding: 'none' } },
+    'noncanonical encoding': { contents: { content: Buffer.from(patchlessText).toString('base64') + '!' } },
+    'invalid UTF-8': { bytes: Buffer.from([0xff]) },
+    'NUL byte': { bytes: Buffer.from([0]) },
+  };
+  for (const [name, options] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const harness = makeVerifiedPatchlessHarness(options);
+      await assert.rejects(() => trackInlineSuppressions(harness.args), /marker-free head evidence could not be verified/);
+      assert.deepEqual(harness.calls.created, []);
+      assert.deepEqual(harness.calls.updated, []);
+      assert.deepEqual(harness.calls.searches, []);
+    });
+  }
+});
+
+test('bounds missing patch requests and rechecks the pull before mutations', async () => {
+  const excessive = makeVerifiedPatchlessHarness({ files: Array.from({ length: 17 }, (_, index) => ({
+    filename: `file-${index}.go`, status: 'modified', sha: patchlessBlobSHA,
+  })) });
+  await assert.rejects(() => trackInlineSuppressions(excessive.args), /16-file missing patch verification limit/);
+  assert.deepEqual(excessive.reads, []);
+
+  const stale = makeVerifiedPatchlessHarness();
+  const { pulls } = stale.args.github.rest;
+  const fetch = pulls.get;
+  pulls.get = async (input) => {
+    const response = await fetch(input);
+    if (stale.reads.length > 0) {
+      return { data: { ...response.data, head: { sha: 'c'.repeat(40) } } };
+    }
+    return response;
+  };
+  await assert.rejects(() => trackInlineSuppressions(stale.args), /head changed from event SHA/);
+  assert.deepEqual(stale.calls.searches, []);
+  assert.deepEqual(stale.calls.created, []);
+  assert.deepEqual(stale.calls.updated, []);
+});
+
 test('fails closed when a trusted diff hunk is malformed', async () => {
   const harness = makeHarness({
     files: [{ filename: 'main.go', status: 'modified', patch: '@@ malformed @@\n+' + trackedLine() }],
