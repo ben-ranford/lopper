@@ -66,8 +66,13 @@ def managed_path(directory, root):
     return directory == root or directory.parent == root and GENERATION.fullmatch(directory.name)
 
 
-def stamp(info):
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+def stamp(info, *, across_apis=False):
+    # On Windows, path queries can report creation time in st_ctime_ns
+    # while open handles report change time. Birth time agrees across both.
+    timestamp = info.st_ctime_ns
+    if across_apis and os.name == "nt":
+        timestamp = getattr(info, "st_birthtime_ns", None)
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, timestamp)
 
 
 def regular_contents(path):
@@ -77,9 +82,12 @@ def regular_contents(path):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as file:
-        if stamp(os.fstat(file.fileno())) != stamp(before):
+        opened = os.fstat(file.fileno())
+        if stamp(opened, across_apis=True) != stamp(before, across_apis=True):
             raise RefreshError(f"file changed while opening: {path}")
         contents = file.read()
+        if stamp(os.fstat(file.fileno())) != stamp(opened):
+            raise RefreshError(f"file changed while reading: {path}")
     if stamp(path.lstat()) != stamp(before):
         raise RefreshError(f"file changed while reading: {path}")
     return before, contents
