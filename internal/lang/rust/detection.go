@@ -119,15 +119,15 @@ func addWorkspaceMemberRoot(repoPath, member string, roots map[string]struct{}) 
 	}
 	for _, candidate := range candidates {
 		candidate = filepath.Clean(candidate)
+		if !shared.IsPathWithin(repoPath, candidate) {
+			continue
+		}
 		info, statErr := os.Stat(candidate)
 		if statErr != nil || !info.IsDir() {
 			continue
 		}
 		manifestPath := filepath.Join(candidate, cargoTomlName)
 		if _, manifestErr := os.Stat(manifestPath); manifestErr != nil {
-			continue
-		}
-		if !isSubPath(repoPath, candidate) {
 			continue
 		}
 		roots[candidate] = struct{}{}
@@ -172,22 +172,7 @@ func (w *rustDetectionWalker) walk(path string, entry fs.DirEntry) error {
 	name := strings.ToLower(entry.Name())
 	switch name {
 	case strings.ToLower(cargoTomlName):
-		w.detection.Matched = true
-		w.detection.Confidence += 12
-		dir := filepath.Dir(path)
-		if _, _, err := parseCargoManifest(path, w.repoPath); err != nil {
-			if isCargoManifestParseError(err) {
-				if w.malformedRoots != nil {
-					w.malformedRoots[dir] = struct{}{}
-				}
-			} else {
-				return err
-			}
-		}
-		if w.workspaceOnlyRoot && samePath(dir, w.repoPath) {
-			return nil
-		}
-		w.roots[dir] = struct{}{}
+		return w.recordManifest(path)
 	case strings.ToLower(cargoLockName):
 		w.detection.Matched = true
 		w.detection.Confidence += 6
@@ -195,6 +180,24 @@ func (w *rustDetectionWalker) walk(path string, entry fs.DirEntry) error {
 	if filepath.Ext(name) == ".rs" {
 		w.detection.Matched = true
 		w.detection.Confidence += 2
+	}
+	return nil
+}
+
+func (w *rustDetectionWalker) recordManifest(path string) error {
+	w.detection.Matched = true
+	w.detection.Confidence += 12
+	dir := filepath.Dir(path)
+	if _, _, err := parseCargoManifest(path, w.repoPath); err != nil {
+		if !isCargoManifestParseError(err) {
+			return err
+		}
+		if w.malformedRoots != nil {
+			w.malformedRoots[dir] = struct{}{}
+		}
+	}
+	if !w.workspaceOnlyRoot || !samePath(dir, w.repoPath) {
+		w.roots[dir] = struct{}{}
 	}
 	return nil
 }
