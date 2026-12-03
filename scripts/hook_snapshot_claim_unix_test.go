@@ -33,20 +33,7 @@ func assertHookCleanupClaim(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatalf("resolve account home: %v", err)
 	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFileMode(t, filepath.Join(shims, "git"), "#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec "+shellQuote(git)+" \"$@\"\n", 0o755)
-	if mode != "interrupted" {
-		writeSnapshotClaimStatShim(t, shims, fixture.managedHook, saved, marker, mode)
-	}
-	if mode == "occupied" || mode == "interrupted" {
-		writeSnapshotClaimMoveShim(t, shims, fixture.managedHook, marker, mode)
-	}
-	if mode == "unavailable-link" {
-		writeFileMode(t, filepath.Join(shims, "ln"), "#!/bin/sh\nexit 1\n", 0o755)
-	}
+	writeSnapshotClaimShims(t, shims, fixture.managedHook, saved, marker, mode)
 
 	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-uninstall",
 		"PATH="+shims+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -85,6 +72,24 @@ func assertHookCleanupClaim(t *testing.T, mode string) {
 	}
 	if len(claims) != 0 {
 		t.Fatalf("uninstall left recovered hook entries: %v", claims)
+	}
+}
+
+func writeSnapshotClaimShims(t *testing.T, shims, managedHook, saved, marker, mode string) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(shims, "git"), "#!/bin/sh\nGIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 exec "+shellQuote(git)+" \"$@\"\n", 0o755)
+	if mode != "interrupted" {
+		writeSnapshotClaimStatShim(t, shims, managedHook, saved, marker, mode)
+	}
+	if mode == "occupied" || mode == "interrupted" {
+		writeSnapshotClaimMoveShim(t, shims, managedHook, marker, mode)
+	}
+	if mode == "unavailable-link" {
+		writeFileMode(t, filepath.Join(shims, "ln"), "#!/bin/sh\nexit 1\n", 0o755)
 	}
 }
 
