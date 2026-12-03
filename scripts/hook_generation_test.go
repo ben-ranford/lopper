@@ -1,7 +1,9 @@
 package scripts
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -49,5 +51,37 @@ func TestHooksConcurrentRefreshKeepsCompleteGenerations(t *testing.T) {
 	runCommand(t, repo, "make", "hooks-install")
 	if selected() != current {
 		t.Fatal("refreshing identical content created another generation")
+	}
+}
+
+func TestHooksRefreshPreservesSharedTraversal(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX group permissions")
+	}
+	repo := newHookFixture(t)
+	managed := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+	if err := os.Chmod(managed, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(managed, "pre-commit")
+	if err := os.Chmod(hook, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(repo, ".githooks", "pre-commit"), readFile(t, hook)+"\n# shared update\n", 0o755)
+	runCommand(t, repo, "make", "hooks-install")
+	current := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+	assertHookPermissions(t, current, 0o710)
+	assertHookPermissions(t, filepath.Join(current, "pre-commit"), 0o550)
+}
+
+func assertHookPermissions(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("permissions on %s = %o, want %o", path, got, want)
 	}
 }

@@ -90,6 +90,24 @@ def verify_file(path, expected, description):
         raise RefreshError(f"{description} changed: {path}")
 
 
+def set_posix_access(fd, previous, mode):
+    if mode & stat.S_IRWXG and os.fstat(fd).st_gid != previous.st_gid:
+        os.fchown(fd, -1, previous.st_gid)
+    os.fchmod(fd, mode)
+
+
+def allow_generation_traversal(directory, managed):
+    # Git looks up named hooks. A reader needs to traverse the directory,
+    # but only the owner needs to enumerate or change its entries.
+    previous = managed.stat()
+    traverse = previous.st_mode & (stat.S_IXGRP | stat.S_IXOTH)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        set_posix_access(fd, previous, stat.S_IRWXU | traverse)
+    finally:
+        os.close(fd)
+
+
 def edit_selected(config, local, effective, edit, check):
     previous = regular_contents(config)
     validate_selection(local, effective)
@@ -113,7 +131,7 @@ def edit_selected(config, local, effective, edit, check):
             output.write(updated)
             output.flush()
             if os.name != "nt":
-                os.fchmod(output.fileno(), mode)
+                set_posix_access(output.fileno(), previous[0], mode)
             os.fsync(output.fileno())
         check()
         verify_file(config, previous, "local Git config")
@@ -162,13 +180,10 @@ def refresh(local, effective):
             output.write(source_contents)
             output.flush()
             if os.name != "nt":
-                os.fchmod(output.fileno(), stat.S_IMODE(prior_record[0].st_mode) & 0o555)
+                set_posix_access(output.fileno(), prior_record[0], prior_record[0].st_mode & 0o555)
             os.fsync(output.fileno())
         if os.name != "nt":
-            # Readers that could traverse the managed directory can reach the
-            # finished executable. Only the owner can change the directory.
-            traverse = managed.stat().st_mode & (stat.S_IXGRP | stat.S_IXOTH)
-            directory.chmod(stat.S_IRWXU | traverse)
+            allow_generation_traversal(directory, managed)
         edit_selected(common / "config", local, effective, edit, check)
         committed = True
         check()
