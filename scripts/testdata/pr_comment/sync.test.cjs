@@ -14,7 +14,7 @@ function fixture(pages, options = {}) {
   const issue = { ...repo, issue_number: 7 };
   const record = method => async args => {
     calls.push([method, args]);
-    if (method === options.fail) throw new Error(method + ' failed');
+    if (method === options.fail) throw Object.assign(new Error(method + ' failed'), { status: options.status });
   };
   const issues = {
     listComments: record('list'), createComment: record('create'),
@@ -87,6 +87,11 @@ test('propagates API failures and stops subsequent writes', async () => {
   }
 });
 
+test('keeps a deletion error when the duplicate still exists', async () => {
+  const f = fixture([[bot(1), bot(2)]], { fail: 'delete', status: 404 });
+  await assert.rejects(f.run(), { message: 'delete failed' });
+});
+
 test('rejects incomplete inputs before changing comments', async () => {
   for (const [field, value] of [
     ['COMMENT_PULL_NUMBER', '7x'], ['COMMENT_MARKER', ''], ['COMMENT_MARKER', 'unrelated'],
@@ -96,4 +101,45 @@ test('rejects incomplete inputs before changing comments', async () => {
     await assert.rejects(f.run({ [field]: value }));
     assert.deepEqual(f.calls, []);
   }
+});
+
+test('simultaneous creators converge on a single marked comment', async () => {
+  const records = [];
+  let lists = 0;
+  let creates = 0;
+  const listed = Promise.withResolvers();
+  const created = Promise.withResolvers();
+  const issues = {
+    listComments() {},
+    async createComment({ body }) {
+      records.push({ ...bot(++creates), body });
+      if (creates === 2) created.resolve();
+      await created.promise;
+    },
+    async updateComment({ comment_id, body }) {
+      assert.equal(comment_id, 1);
+      records[0].body = body;
+    },
+    async deleteComment({ comment_id }) {
+      const index = records.findIndex(comment => comment.id === comment_id);
+      if (index < 0) throw Object.assign(new Error('Already removed'), { status: 404 });
+      records.splice(index, 1);
+    },
+  };
+  const github = {
+    rest: { issues },
+    async paginate() {
+      const snapshot = records.slice();
+      if (++lists === 2) listed.resolve();
+      await listed.promise;
+      return snapshot;
+    },
+  };
+  const inputs = {
+    COMMENT_PULL_NUMBER: '7', COMMENT_MARKER: marker, COMMENT_BODY_FILE: join(__dirname, 'body.md'),
+    COMMENT_CHECK_OPEN: 'false', COMMENT_ENABLED: 'true',
+  };
+  await Promise.all([syncComment(github, repo, inputs), syncComment(github, repo, inputs)]);
+  assert.equal(creates, 2);
+  assert.deepEqual(records, [bot(1)]);
 });

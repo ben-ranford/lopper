@@ -31,28 +31,44 @@ async function isPullOpen(github, repo, pullNumber, info) {
   return false;
 }
 
+async function matchingComments(github, issue, marker) {
+  const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
+  return comments.filter(comment =>
+    comment.user?.type === 'Bot' && typeof comment.body === 'string' && comment.body.includes(marker)
+  );
+}
+
+async function removeComment(issues, repo, id, listMatches) {
+  try {
+    await issues.deleteComment({ ...repo, comment_id: id });
+  } catch (error) {
+    // Another publisher can remove the same duplicate after pagination.
+    if (error.status !== 404 || (await listMatches()).some(comment => comment.id === id)) throw error;
+  }
+}
+
 async function syncComment(github, repo, inputs, info = console.info) {
   const { pullNumber, marker, enabled, checkOpen, body } = await readInputs(inputs);
   const issue = { ...repo, issue_number: pullNumber };
   const issues = github.rest.issues;
-  const comments = await github.paginate(issues.listComments, { ...issue, per_page: 100 });
-  const matches = comments.filter(comment =>
-    comment.user?.type === 'Bot' && typeof comment.body === 'string' && comment.body.includes(marker)
-  );
+  const listMatches = () => matchingComments(github, issue, marker);
+  let matches = await listMatches();
   const canWrite = () => !checkOpen || isPullOpen(github, repo, pullNumber, info);
 
+  if (enabled && !matches.length) {
+    if (!await canWrite()) return;
+    await issues.createComment({ ...issue, body });
+    matches = await listMatches();
+    if (matches.length < 2) return;
+  }
   if (enabled) {
     if (!await canWrite()) return;
-    if (!matches.length) {
-      await issues.createComment({ ...issue, body });
-      return;
-    }
     const first = matches.shift();
     await issues.updateComment({ ...repo, comment_id: first.id, body });
   }
   await matches.reduce(async (previous, duplicate) => {
     if (!await previous || !await canWrite()) return false;
-    await issues.deleteComment({ ...repo, comment_id: duplicate.id });
+    await removeComment(issues, repo, duplicate.id, listMatches);
     return true;
   }, Promise.resolve(true));
 }
