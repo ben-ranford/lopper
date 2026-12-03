@@ -65,8 +65,13 @@ after it verifies the previous selection. A Git process that already selected
 the previous directory can still run its hook. An unchanged refresh keeps the
 current path. On POSIX, a completed generation preserves traversal for users of
 the shared hook directory and retains the previous hook's read and execute
-permissions. Uninstall removes the managed settings and retains the previous
-generations for processes that still reference them.
+permissions.
+
+Uninstall removes managed entries from the shared repository-local config
+when that config selects a managed path. If the last local entry is a custom
+path, the earlier entries stay in place. Each worktree retains its own
+explicit settings. After a refresh, repeated uninstall keeps the previous
+generations available to processes that already selected them.
 
 Cleanup audits every durable `core.hooksPath` value, including values hidden by higher-precedence overrides. It conservatively retains snapshots when system or global configuration contains relative hook paths or conditional includes, since other repositories may resolve those settings to the snapshot. Local and worktree conditional includes are evaluated in each owning worktree's context.
 Staged whitespace validation requires Git 2.41 or newer, using native `--attr-source` with the tree produced by `git write-tree`. Unsupported Git fails closed rather than falling back to checkout attributes. Repository `.gitattributes` files, including nested overrides, come only from that staged tree; HEAD and unstaged working-tree attributes do not override it. Git's usual precedence remains: `info/attributes` overrides repository attributes, which override global and system attributes; `core.whitespace` supplies the default when no whitespace attribute overrides it. Local configuration and non-repository attributes remain trusted policy. The hook freezes a private index from the staged tree and reuses it for whitespace, formatting, and CI, preserving alternate-index and linked-worktree inputs without changing the caller's index or working files. Do not concurrently modify the committing index or policy configuration: the hook validates one captured tree, and cannot lock external changes through Git's eventual commit operation.
