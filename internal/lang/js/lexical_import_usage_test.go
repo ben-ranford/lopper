@@ -162,14 +162,19 @@ function retained() { tools.build(); def(); }
 			if len(usage.UnusedImports) != test.unused {
 				t.Errorf("unexpected unused imports: %#v", usage.UnusedImports)
 			}
-			for _, entry := range usage.UsedImports {
-				for _, location := range entry.Locations {
-					if location.File != test.file || location.Line != 1 || location.Column < 8 {
-						t.Errorf("unexpected import location: %#v", location)
-					}
-				}
-			}
+			assertLexicalImportLocations(t, usage, test.file)
 		})
+	}
+}
+
+func assertLexicalImportLocations(t *testing.T, usage dependencyImportUsage, file string) {
+	t.Helper()
+	for _, entry := range usage.UsedImports {
+		for _, location := range entry.Locations {
+			if location.File != file || location.Line != 1 || location.Column < 8 {
+				t.Errorf("unexpected import location: %#v", location)
+			}
+		}
 	}
 }
 

@@ -77,14 +77,18 @@ func (ix *importScopeIndex) collectDeclarations(node *sitter.Node, outer *import
 		ix.collectDeclarations(child, childScope)
 	}
 	if scope != outer {
-		for name := range scope.bareVars {
-			if _, declared := scope.bindings[name]; !declared {
-				ix.declare(scope, name, nil)
-			}
+		ix.recordScope(node.ID(), scope)
+	}
+}
+
+func (ix *importScopeIndex) recordScope(id uintptr, scope *importScope) {
+	for name := range scope.bareVars {
+		if _, declared := scope.bindings[name]; !declared {
+			ix.declare(scope, name, nil)
 		}
-		if len(scope.bindings) > 0 {
-			ix.scopes[node.ID()] = scope.bindings
-		}
+	}
+	if len(scope.bindings) > 0 {
+		ix.scopes[id] = scope.bindings
 	}
 }
 
