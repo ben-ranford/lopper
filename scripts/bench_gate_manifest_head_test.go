@@ -67,7 +67,7 @@ func mutateHarnessProducer(t *testing.T, fixture benchGateFixture, replacement f
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := `"$benchmark_harness_selector_bin" "$fingerprint_dir" "$fingerprint_kind" "$fingerprint_metadata_tmp" "$fingerprint_import_path" < "$fingerprint_kind_files_tmp"`
+	original := `"$benchmark_harness_selector_bin" "$fingerprint_dir" "$fingerprint_kind" "$fingerprint_metadata_tmp" "$fingerprint_import_path" "$fingerprint_selection" < "$fingerprint_kind_files_tmp"`
 	if strings.Count(string(content), original) != 1 {
 		t.Fatal("actual producer boundary not unique")
 	}
@@ -111,7 +111,7 @@ func TestBenchGateRejectsMissingExternalManifest(t *testing.T) {
 
 func payloadProducerCommand(payload string) string {
 	if payload == "omit-xtest" {
-		return `if [ "$fingerprint_kind" = test ]; then "$benchmark_harness_selector_bin" "$fingerprint_dir" "$fingerprint_kind" "$fingerprint_metadata_tmp" "$fingerprint_import_path" < "$fingerprint_kind_files_tmp"; fi`
+		return `if [ "$fingerprint_kind" = test ]; then "$benchmark_harness_selector_bin" "$fingerprint_dir" "$fingerprint_kind" "$fingerprint_metadata_tmp" "$fingerprint_import_path" "$fingerprint_selection" < "$fingerprint_kind_files_tmp"; fi`
 	}
 	return `cat broken-manifest`
 }

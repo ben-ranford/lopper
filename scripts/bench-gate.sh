@@ -264,22 +264,29 @@ benchmark_harness_append_file() {
 	fingerprint_kind="$1";
 	fingerprint_file="$2";
 	fingerprint_hash="$3";
-	if [ -z "$fingerprint_hash" ] && ! fingerprint_hash=$(git hash-object -- "$fingerprint_dir/$fingerprint_file" 2>/dev/null); then
-		return 1;
+	if [ -z "$fingerprint_hash" ]; then
+		case "$fingerprint_kind" in
+			test-workload-embed|xtest-workload-embed)
+				fingerprint_hash=$(git hash-object --no-filters -- "$fingerprint_dir/$fingerprint_file" 2>/dev/null) || return 1 ;;
+			*)
+				fingerprint_hash=$(git hash-object -- "$fingerprint_dir/$fingerprint_file" 2>/dev/null) || return 1 ;;
+		esac;
 	fi;
-	printf "%s\t%s\t%s\n" "$fingerprint_kind" "$fingerprint_file" "$fingerprint_hash" >> "$fingerprint_manifest_tmp";
+	printf "%s\t%s\t%s\n" "$fingerprint_kind" "$fingerprint_file" "$fingerprint_hash" >> "$4";
 };
 cleanup_harness_fingerprint() {
-	rm -f "$fingerprint_go_files_tmp" "$fingerprint_files_tmp" "$fingerprint_kind_files_tmp" "$fingerprint_manifest_tmp" "$fingerprint_metadata_tmp" "$fingerprint_envelope_tmp" "$fingerprint_validated_tmp";
+	rm -f "$fingerprint_go_files_tmp" "$fingerprint_files_tmp" "$fingerprint_kind_files_tmp" "$fingerprint_manifest_tmp" "$fingerprint_workload_tmp" "$fingerprint_metadata_tmp" "$fingerprint_envelope_tmp" "$fingerprint_validated_tmp";
 	rmdir "$fingerprint_tmp_dir";
 };
 benchmark_harness_fingerprint() {
 	fingerprint_pkg="$1";
+	fingerprint_selection="$2";
 	fingerprint_tmp_dir=$(mktemp -d) || return 1;
 	fingerprint_go_files_tmp="$fingerprint_tmp_dir/go-files";
 	fingerprint_files_tmp="$fingerprint_tmp_dir/rows";
 	fingerprint_kind_files_tmp="$fingerprint_tmp_dir/kind-files";
 	fingerprint_manifest_tmp="$fingerprint_tmp_dir/manifest";
+	fingerprint_workload_tmp="$fingerprint_tmp_dir/workload";
 	fingerprint_metadata_tmp="$fingerprint_tmp_dir/normal.json";
 	fingerprint_envelope_tmp="$fingerprint_tmp_dir/envelope";
 	fingerprint_validated_tmp="$fingerprint_tmp_dir/validated";
@@ -306,7 +313,7 @@ benchmark_harness_fingerprint() {
 	: > "$fingerprint_files_tmp";
 	for fingerprint_kind in test xtest; do
 		awk -F "$(printf '\t')" -v kind="$fingerprint_kind" '$1 == kind { print $2 }' "$fingerprint_go_files_tmp" > "$fingerprint_kind_files_tmp";
-		if ! "$benchmark_harness_selector_bin" "$fingerprint_dir" "$fingerprint_kind" "$fingerprint_metadata_tmp" "$fingerprint_import_path" < "$fingerprint_kind_files_tmp" > "$fingerprint_envelope_tmp" || ! "$benchmark_harness_selector_bin" validate "$fingerprint_kind" < "$fingerprint_envelope_tmp" > "$fingerprint_validated_tmp"; then
+		if ! "$benchmark_harness_selector_bin" "$fingerprint_dir" "$fingerprint_kind" "$fingerprint_metadata_tmp" "$fingerprint_import_path" "$fingerprint_selection" < "$fingerprint_kind_files_tmp" > "$fingerprint_envelope_tmp" || ! "$benchmark_harness_selector_bin" validate "$fingerprint_kind" < "$fingerprint_envelope_tmp" > "$fingerprint_validated_tmp"; then
 			cleanup_harness_fingerprint;
 			return 1;
 		fi;
@@ -317,26 +324,32 @@ benchmark_harness_fingerprint() {
 		return 1;
 	fi;
 	: > "$fingerprint_manifest_tmp";
+	: > "$fingerprint_workload_tmp";
 	fingerprint_failed=0;
 	while IFS=$(printf '\t') read -r fingerprint_kind fingerprint_file fingerprint_hash; do
 		[ -n "$fingerprint_file" ] || continue;
 		case "$fingerprint_kind" in
-			test|xtest|test-init|xtest-init) ;;
-			test-embed|xtest-embed) ;;
+			test|xtest|test-init|xtest-init|test-embed|xtest-embed)
+				fingerprint_destination="$fingerprint_manifest_tmp" ;;
+			test-workload|xtest-workload|test-workload-entry|xtest-workload-entry|test-workload-import|xtest-workload-import|test-workload-embed|xtest-workload-embed)
+				fingerprint_destination="$fingerprint_workload_tmp" ;;
 			*) cleanup_harness_fingerprint; return 1 ;;
 		esac;
-		if ! benchmark_harness_append_file "$fingerprint_kind" "$fingerprint_file" "$fingerprint_hash"; then
+		if ! benchmark_harness_append_file "$fingerprint_kind" "$fingerprint_file" "$fingerprint_hash" "$fingerprint_destination"; then
 			fingerprint_failed=1;
 			break;
 		fi;
 	done < "$fingerprint_files_tmp";
 	LC_ALL=C sort -u -o "$fingerprint_manifest_tmp" "$fingerprint_manifest_tmp" || fingerprint_failed=1;
-	if [ "$fingerprint_failed" -ne 0 ] || ! fingerprint_value=$(git hash-object -- "$fingerprint_manifest_tmp" 2>/dev/null); then
+	LC_ALL=C sort -u -o "$fingerprint_workload_tmp" "$fingerprint_workload_tmp" || fingerprint_failed=1;
+	if [ "$fingerprint_failed" -ne 0 ] || ! fingerprint_value=$(git hash-object -- "$fingerprint_manifest_tmp" 2>/dev/null) ||
+		! printf 'benchmark-workload-v1\t%s\t%s\n' "$fingerprint_pkg" "$fingerprint_selection" >> "$fingerprint_workload_tmp" ||
+		! fingerprint_workload_value=$(git hash-object -- "$fingerprint_workload_tmp" 2>/dev/null); then
 		cleanup_harness_fingerprint;
 		return 1;
 	fi;
 	cleanup_harness_fingerprint;
-	printf "git-hash-object:%s\n" "$fingerprint_value";
+	printf "git-hash-object:%s\tgit-hash-object:%s\n" "$fingerprint_value" "$fingerprint_workload_value";
 };
 format_benchmark_definition() {
 	invocation_pkg="$1";
@@ -410,6 +423,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -442,21 +456,29 @@ func runHarness() error {
 		}
 		return nil
 	}
-	if len(os.Args) != 5 {
-		return fmt.Errorf("usage: benchharness <package-dir> <test|xtest> <normal-metadata> <import-path>")
+	if len(os.Args) != 5 && len(os.Args) != 6 {
+		return fmt.Errorf("usage: benchharness <package-dir> <test|xtest> <normal-metadata> <import-path> [benchmark-selection]")
+	}
+	var selection *regexp.Regexp
+	if len(os.Args) == 6 {
+		var err error
+		selection, err = regexp.Compile(os.Args[5])
+		if err != nil {
+			return fmt.Errorf("invalid workload selection: %w", err)
+		}
 	}
 	metadata, err := readHarnessPackage(os.Args[3], os.Args[1], os.Args[4])
 	if err != nil {
 		return err
 	}
-	rows, err := benchmarkHarnessManifest(os.Args[1], os.Args[2], os.Stdin, metadata)
+	rows, err := benchmarkHarnessManifest(os.Args[1], os.Args[2], os.Stdin, metadata, selection)
 	if err != nil {
 		return err
 	}
 	return writeHarnessEnvelope(os.Stdout, os.Args[2], rows)
 }
 
-func benchmarkHarnessManifest(dir, kind string, stdin *os.File, metadata harnessPackage) ([]string, error) {
+func benchmarkHarnessManifest(dir, kind string, stdin *os.File, metadata harnessPackage, selection *regexp.Regexp) ([]string, error) {
 	files, err := readFileList(stdin)
 	if err != nil {
 		return nil, err
@@ -498,8 +520,83 @@ func benchmarkHarnessManifest(dir, kind string, stdin *os.File, metadata harness
 		return nil, err
 	}
 	manifest = append(manifest, edges...)
+	if selection != nil {
+		workload, err := benchmarkWorkloadRows(dir, kind, files, parsed, filesets, sources, decls, roots, selection)
+		if err != nil {
+			return nil, err
+		}
+		manifest = append(manifest, workload...)
+	}
 	sort.Strings(manifest)
 	return manifest, nil
+}
+
+// The test-side workload is evidence for a future reviewed move. Production
+// implementation and general package initialization are outside this projection.
+func benchmarkWorkloadRows(dir, kind string, files []string, parsed map[string]*ast.File, filesets map[string]*token.FileSet, sources map[string][]byte, decls map[string][]harnessDecl, roots []harnessDecl, selection *regexp.Regexp) ([]string, error) {
+	roots = benchmarkWorkloadRoots(roots, selection)
+	selected, seenNames := selectedBenchmarkHarnessFiles(roots, workloadDeclarations(decls))
+	manifest, err := selectedHarnessRows(dir, kind+"-workload", files, parsed, filesets, sources, selected, seenNames)
+	if err != nil {
+		return nil, err
+	}
+	for _, root := range roots {
+		fn := root.decl.(*ast.FuncDecl)
+		hash := selectedDeclarationsSourceHash(sources[root.file], filesets[root.file], []ast.Decl{fn})
+		manifest = append(manifest, kind+"-workload-entry\t"+fn.Name.Name+"\t"+hash)
+	}
+	for file := range selected {
+		bindings := workloadImportBindings(parsed[file])
+		if len(bindings) != 0 {
+			hash := sha256.Sum256([]byte(harnessPayload(bindings)))
+			manifest = append(manifest, fmt.Sprintf("%s-workload-import\t%s\tsha256:%x", kind, file, hash))
+		}
+	}
+	return manifest, nil
+}
+
+func benchmarkWorkloadRoots(roots []harnessDecl, selection *regexp.Regexp) []harnessDecl {
+	workload := make([]harnessDecl, 0, len(roots))
+	for _, root := range roots {
+		fn, ok := root.decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		name := fn.Name.Name
+		if name == "TestMain" || (isGoTestEntrypoint(name, "Benchmark") && selection.MatchString(name)) {
+			workload = append(workload, root)
+		}
+	}
+	return workload
+}
+
+func workloadDeclarations(decls map[string][]harnessDecl) map[string][]harnessDecl {
+	workload := make(map[string][]harnessDecl, len(decls))
+	for name, entries := range decls {
+		for _, entry := range entries {
+			if !isImportDeclaration(entry.decl) {
+				workload[name] = append(workload[name], entry)
+			}
+		}
+	}
+	return workload
+}
+
+// Imports are file scoped. Retain scoped bindings for selected source files,
+// while leaving blank imports in the full initialization fingerprint.
+func workloadImportBindings(file *ast.File) []string {
+	bindings := make([]string, 0, len(file.Imports))
+	for _, spec := range file.Imports {
+		name := ""
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		if name != "_" {
+			bindings = append(bindings, name+"\t"+importPath(spec))
+		}
+	}
+	sort.Strings(bindings)
+	return bindings
 }
 
 func registerHarnessDeclarations(decls map[string][]harnessDecl, roots []harnessDecl, rel string, file *ast.File, modInfo moduleInfo) []harnessDecl {
@@ -749,7 +846,7 @@ func validateHarnessRows(rows []string, kind string) error {
 
 func validateHarnessRow(fields []string, kind string) error {
 	switch fields[0] {
-	case kind + "-embed":
+	case kind + "-embed", kind + "-workload-embed":
 		if fields[2] == "" && fs.ValidPath(fields[1]) {
 			return nil
 		}
@@ -757,14 +854,22 @@ func validateHarnessRow(fields []string, kind string) error {
 		if fields[2] == harnessInitializationHash(kind, fields[1]) {
 			return nil
 		}
-	case kind:
-		hash := strings.TrimPrefix(fields[2], "sha256:")
-		decoded, err := hex.DecodeString(hash)
-		if err == nil && len(decoded) == sha256.Size && fields[2] == "sha256:"+hex.EncodeToString(decoded) && fs.ValidPath(fields[1]) {
+	case kind, kind + "-workload", kind + "-workload-import":
+		if fs.ValidPath(fields[1]) && validHarnessSHA256(fields[2]) {
+			return nil
+		}
+	case kind + "-workload-entry":
+		if token.IsIdentifier(fields[1]) && (fields[1] == "TestMain" || isGoTestEntrypoint(fields[1], "Benchmark")) && validHarnessSHA256(fields[2]) {
 			return nil
 		}
 	}
 	return fmt.Errorf("invalid harness row kind, identity or hash")
+}
+
+func validHarnessSHA256(value string) bool {
+	hash := strings.TrimPrefix(value, "sha256:")
+	decoded, err := hex.DecodeString(hash)
+	return err == nil && len(decoded) == sha256.Size && value == "sha256:"+hex.EncodeToString(decoded)
 }
 
 // selectedDeclarationsSourceHash hashes only the source text of the
@@ -1548,27 +1653,30 @@ while IFS= read -r bench_pkg; do
 		rm -f "$pkg_bench_tmp" "$pkg_names_tmp";
 		fail_invalid_memory_gate "configured head benchmark package target '$bench_pkg' resolved zero selected benchmarks.";
 	fi;
-	if ! harness_fingerprint=$(benchmark_harness_fingerprint "$bench_pkg"); then
+	bench_selection=$(awk 'BEGIN { separator = "^(" } { printf "%s%s", separator, $1; separator = "|" } END { print ")$" }' "$pkg_names_tmp");
+	if ! fingerprints=$(benchmark_harness_fingerprint "$bench_pkg" "$bench_selection"); then
 		rm -f "$pkg_bench_tmp" "$pkg_names_tmp";
 		fail_invalid_memory_gate "head benchmark harness fingerprint could not be resolved from package '$bench_pkg'.";
 	fi;
-	bench_selection=$(awk 'BEGIN { separator = "^(" } { printf "%s%s", separator, $1; separator = "|" } END { print ")$" }' "$pkg_names_tmp");
-	printf "%s\t%s\t%s\n" "$bench_pkg" "$bench_selection" "$harness_fingerprint" >> "$bench_definitions_tmp";
+	printf "%s\t%s\t%s\n" "$bench_pkg" "$bench_selection" "$fingerprints" >> "$bench_definitions_tmp";
 	rm -f "$pkg_bench_tmp" "$pkg_names_tmp";
 done < "$bench_packages_tmp";
 LC_ALL=C sort -u "$bench_definitions_tmp" -o "$bench_definitions_tmp";
 echo "Resolved head benchmark definitions:";
-while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; do
+while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
 	printf "  %s\n" "$definition_metadata";
 done < "$bench_definitions_tmp";
 if ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit" >/dev/null); then
 	fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
 fi;
-while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; do
-	if ! base_harness_fingerprint=$(cd "$base_tree" && benchmark_harness_fingerprint "$bench_pkg"); then
+while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
+	if ! base_fingerprints=$(cd "$base_tree" && benchmark_harness_fingerprint "$bench_pkg" "$bench_selection"); then
 		fail_invalid_memory_gate "base benchmark harness fingerprint could not be resolved for package '$bench_pkg'.";
 	fi;
+	base_harness_fingerprint=$(printf '%s\n' "$base_fingerprints" | cut -f 1);
+	base_workload_fingerprint=$(printf '%s\n' "$base_fingerprints" | cut -f 2);
+	printf 'Benchmark workload evidence: package=%s selection=%s base=%s head=%s\n' "$bench_pkg" "$bench_selection" "$base_workload_fingerprint" "$workload_fingerprint";
 	if [ "$base_harness_fingerprint" != "$harness_fingerprint" ]; then
 		if [ "$MEMORY_BENCH_ENFORCE" = "0" ]; then
 			report_harness_change_requires_approval "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
@@ -1576,7 +1684,7 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; 
 		fail_invalid_memory_gate "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
 	fi;
 done < "$bench_definitions_tmp";
-while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; do
+while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
 	printf "Applied base benchmark definition: %s\n" "$definition_metadata";
 	printf "Applied base benchmark definition: %s\n" "$definition_metadata" >> "$base_output_tmp";
@@ -1591,7 +1699,7 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; 
 	rm -f "$bench_run_output_tmp";
 done < "$bench_definitions_tmp";
 cp "$base_output_tmp" "$BENCH_BASE_OUTPUT";
-while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; do
+while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
 	printf "Applied head benchmark definition: %s\n" "$definition_metadata";
 	printf "Applied head benchmark definition: %s\n" "$definition_metadata" >> "$head_output_tmp";
