@@ -1975,15 +1975,15 @@ jobs:
             snapshot="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.base.sha, .head.sha, .changed_files] | @tsv')" || return 1
             [[ "${snapshot}" == "${PR_BASE_SHA}"$'\t'"${PR_HEAD_SHA}"$'\t'"${changed_files}" ]]
           }
-          if [ "${patchless_count}" -gt 0 ]; then
-            if [ "${patchless_count}" -gt 16 ] ||
-               [[ ! "${PR_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ || ! "${PR_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
-               ! assert_patchless_snapshot ||
-               ! refreshed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')" ||
-               [ "${refreshed_files}" != "${pr_files_json}" ] || ! assert_patchless_snapshot; then
-              echo "::error::GitHub omitted source patches and the bounded exact pull request snapshot could not be verified." >&2
-              exit 1
-            fi
+          if [ "${patchless_count}" -gt 0 ] && {
+            [ "${patchless_count}" -gt 16 ] ||
+            [[ ! "${PR_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ || ! "${PR_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
+            ! assert_patchless_snapshot ||
+            ! refreshed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')" ||
+            [ "${refreshed_files}" != "${pr_files_json}" ] || ! assert_patchless_snapshot;
+          }; then
+            echo "::error::GitHub omitted source patches and the bounded exact pull request snapshot could not be verified." >&2
+            exit 1
           fi
           read_complete_patchless_source() {
             local filename="$1" sha="$2" destination="$3" encoded_path identity validate_source
