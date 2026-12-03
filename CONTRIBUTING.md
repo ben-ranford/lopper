@@ -55,8 +55,10 @@ legacy `.githooks` path, uninstall removes both managed values in one Git
 configuration write. It preserves other values. If a custom local path is
 selected, uninstall leaves the configuration as is. A failed write stops
 uninstall before snapshot cleanup. Uninstall removes the snapshot only after a
-complete reference check and an identity check. If a check fails, the snapshot
-remains for a later cleanup.
+complete reference check and an identity check on the entry it moves into a
+private directory. If the entry changed, cleanup restores a regular file only
+when it can do so without replacing another entry. Otherwise, it reports the
+recovery path and retains the file or directory there.
 
 Cleanup audits every durable `core.hooksPath` value, including values hidden by higher-precedence overrides. It conservatively retains snapshots when system or global configuration contains relative hook paths or conditional includes, since other repositories may resolve those settings to the snapshot. Local and worktree conditional includes are evaluated in each owning worktree's context.
 Staged whitespace validation requires Git 2.41 or newer, using native `--attr-source` with the tree produced by `git write-tree`. Unsupported Git fails closed rather than falling back to checkout attributes. Repository `.gitattributes` files, including nested overrides, come only from that staged tree; HEAD and unstaged working-tree attributes do not override it. Git's usual precedence remains: `info/attributes` overrides repository attributes, which override global and system attributes; `core.whitespace` supplies the default when no whitespace attribute overrides it. Local configuration and non-repository attributes remain trusted policy. The hook freezes a private index from the staged tree and reuses it for whitespace, formatting, and CI, preserving alternate-index and linked-worktree inputs without changing the caller's index or working files. Do not concurrently modify the committing index or policy configuration: the hook validates one captured tree, and cannot lock external changes through Git's eventual commit operation.

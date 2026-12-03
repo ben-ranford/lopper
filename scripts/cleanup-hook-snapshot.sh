@@ -45,9 +45,30 @@ case "$script" in /*) ;; *) script=$PWD/$script ;; esac
 inventory=
 alternate_inventory=
 references=
+claim_dir=
+restore_claimed_hook() {
+	[ -n "$claim_dir" ] || return 0
+	claimed_hook=$claim_dir/pre-commit
+	if [ -e "$claimed_hook" ] || [ -L "$claimed_hook" ]; then
+		# A hard link can restore a regular file without overwriting a new
+		# entry. Keep other file types and collisions for manual recovery.
+		if [ -f "$claimed_hook" ] && [ ! -L "$claimed_hook" ] &&
+			[ -d "$managed_dir" ] && [ ! -L "$managed_dir" ] &&
+			ln "$claimed_hook" "$managed_dir" 2>/dev/null &&
+			[ "$claimed_hook" -ef "$managed_hook" ]; then
+			rm -f "$claimed_hook" || :
+		fi
+		if [ -e "$claimed_hook" ] || [ -L "$claimed_hook" ]; then
+			printf 'Retaining hook entry for recovery: %s\n' "$claimed_hook" >&2
+			return 0
+		fi
+	fi
+	rmdir "$claim_dir" 2>/dev/null || :
+}
 cleanup_preflight_temps() {
 	trap - EXIT
 	cleanup_preflight_git
+	restore_claimed_hook
 	rm -f "$inventory" "$alternate_inventory" "$references"
 }
 trap cleanup_preflight_temps EXIT
@@ -254,5 +275,15 @@ if [ -L "$managed_dir" ] || [ -L "$managed_hook" ] || [ ! -f "$managed_hook" ] |
 	echo "Retaining managed hook snapshot: path changed during inspection" >&2
 	exit 0
 fi
-rm -f "$managed_hook"
-rmdir "$managed_dir" 2>/dev/null || :
+# Move one public entry into a private directory on the same filesystem.
+# Verify the moved entry before unlinking it. A rename at the public path
+# during inspection or cleanup cannot change the target of the unlink.
+claim_dir=$(preflight_mktemp -d "$managed_dir/pre-commit.cleanup.XXXXXX") || exit 0
+claimed_hook=$claim_dir/pre-commit
+mv -f "$managed_hook" "$claim_dir" || exit 0
+if [ -L "$claimed_hook" ] || [ ! -f "$claimed_hook" ] ||
+	[ "$(file_identity "$claimed_hook")" != "$hook_identity" ]; then
+	echo "Retaining managed hook snapshot: path changed during inspection" >&2
+	exit 0
+fi
+rm -f "$claimed_hook"
