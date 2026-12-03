@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import * as path from "node:path";
 
 export function canonicalizeExistingPath(targetPath: string): string | undefined {
@@ -10,7 +10,7 @@ export function canonicalizeExistingPath(targetPath: string): string | undefined
       const canonicalBasePath = realpathSync.native(currentPath);
       return pendingSegments.length === 0 ? canonicalBasePath : path.join(canonicalBasePath, ...pendingSegments);
     } catch (error) {
-      if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+      if (!canResolveThroughParent(currentPath, error)) {
         return undefined;
       }
       const parentPath = path.dirname(currentPath);
@@ -20,6 +20,18 @@ export function canonicalizeExistingPath(targetPath: string): string | undefined
       pendingSegments.unshift(path.basename(currentPath));
       currentPath = parentPath;
     }
+  }
+}
+
+function canResolveThroughParent(currentPath: string, error: unknown): boolean {
+  if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+    return false;
+  }
+  try {
+    // A dangling link has no real path, but its own directory entry still exists.
+    return lstatSync(currentPath, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
   }
 }
 
