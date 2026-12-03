@@ -118,12 +118,15 @@ def api_segments(segments):
     return [urllib.parse.quote(segment, safe="") for segment in decoded]
 
 
-def validate_created_filter(values, endpoint):
+def validate_created_filter(query, endpoint):
+    values = query["created"]
     if tuple(endpoint) != REUSE_RUNS_ENDPOINT or len(values) != 1:
         raise EventError("Created filter requires the fixed reuse workflow runs endpoint")
     bounds = values[0].split("..")
     if len(bounds) != 2 or producer_time(bounds[0]) > producer_time(bounds[1]):
         raise EventError("Invalid reuse workflow run window")
+    if "event" in query and query["event"] != ["schedule"]:
+        raise EventError("Protected reuse run filter only accepts scheduled producers")
 
 
 def api_query(raw, endpoint):
@@ -150,9 +153,7 @@ def api_query(raw, endpoint):
             raise EventError("Unsupported CI run query")
         policy.immutable_sha(query["head_sha"][0])
     if "created" in query:
-        validate_created_filter(query["created"], endpoint)
-        if "event" in query and query["event"] != ["schedule"]:
-            raise EventError("Protected reuse run filter only accepts scheduled producers")
+        validate_created_filter(query, endpoint)
     return urllib.parse.urlencode(query, doseq=True)
 
 
@@ -740,6 +741,16 @@ def certification(snapshot):
     return f"Reuse, suppression and policy review passed; base={snapshot['base']} policy={snapshot['policy_source']}"
 
 
+def collect_status_page(nodes, found):
+    for node in nodes:
+        commit = node["commits"]["nodes"][0]["commit"]
+        context = (commit["status"] or {}).get("context") or {}
+        pull = number(node["number"])
+        if pull in found:
+            raise EventError("Duplicate pull request in status inventory")
+        found[pull] = (commit["oid"], context.get("state"), context.get("description"))
+
+
 def current_statuses(api, repository, *, max_pages=100):
     """Map open PR numbers to their head and current reuse-check state, or None when incomplete."""
     owner, name = repository_name(repository).split("/")
@@ -750,13 +761,7 @@ def current_statuses(api, repository, *, max_pages=100):
             if document.get("errors"):
                 return None
             connection = document["data"]["repository"]["pullRequests"]
-            for node in connection["nodes"]:
-                commit = node["commits"]["nodes"][0]["commit"]
-                context = (commit["status"] or {}).get("context") or {}
-                pull = number(node["number"])
-                if pull in found:
-                    return None
-                found[pull] = (commit["oid"], context.get("state"), context.get("description"))
+            collect_status_page(connection["nodes"], found)
             if not connection["pageInfo"]["hasNextPage"]:
                 return found
             after = connection["pageInfo"]["endCursor"]

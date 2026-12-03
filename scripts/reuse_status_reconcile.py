@@ -119,6 +119,16 @@ def scheduled_attempt(api, repository, repository_id, workflow, row, attempt):
     return run
 
 
+def schedule_succeeded(run):
+    status, conclusion = run["status"], run["conclusion"]
+    if status == "completed" and conclusion == "success":
+        return True
+    if (status == "completed" and conclusion in controller.CI_BLOCKED
+            or status in controller.CI_NONTERMINAL and conclusion is None):
+        return False
+    raise controller.EventError("Scheduled cursor attempt has an unknown result")
+
+
 def latest_successful_schedule(api, repository, repository_id, workflow, rows, current):
     if any(row["run_id"] == current[0] and row["latest_attempt"] > current[1] for row in rows):
         raise controller.EventError("Current scheduler attempt was superseded")
@@ -132,13 +142,8 @@ def latest_successful_schedule(api, repository, repository_id, workflow, rows, c
                 raise controller.EventError("Scheduled cursor attempt search exceeded its safety bound")
             remaining -= 1
             run = scheduled_attempt(api, repository, repository_id, workflow, row, attempt)
-            status, conclusion = run["status"], run["conclusion"]
-            if status == "completed" and conclusion == "success":
+            if schedule_succeeded(run):
                 return row, attempt
-            if (status == "completed" and conclusion in controller.CI_BLOCKED
-                    or status in controller.CI_NONTERMINAL and conclusion is None):
-                continue
-            raise controller.EventError("Scheduled cursor attempt has an unknown result")
     raise controller.EventError("No successful protected scheduler in the retained cursor window")
 
 

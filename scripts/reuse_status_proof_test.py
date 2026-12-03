@@ -138,7 +138,7 @@ class DormantPositiveProducerTest(unittest.TestCase):
             producer.commit(api, REPO, REPO_ID, SOURCE, current, runner)
             result = producer.read_scratch(runner, proof.PROOF_FILE)
             self.assertEqual([row["snapshot"]["pull_number"] for row in result["proofs"]], [13])
-            self.assertEqual((result["run_id"], result["attempt"]), current)
+            self.assertEqual(current, (result["run_id"], result["attempt"]))
         self.assertEqual(api.appended, [])
 
 
