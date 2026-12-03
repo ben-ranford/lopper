@@ -98,3 +98,36 @@ func structTypeKey(typ *types.Struct) (string, error) {
 	}
 	return "struct{" + strings.Join(keys, ";") + "}", nil
 }
+
+// namedStorageLayouts records definitions reached through composite storage.
+// A qualified type name alone does not describe its backing Go type. Recording
+// each definition once also handles recursive slices and maps.
+func namedStorageLayouts(root types.Type) map[string]string {
+	layouts := make(map[string]string)
+	seen := make(map[types.Type]bool)
+	pending := []types.Type{root}
+	for len(pending) > 0 {
+		typ := types.Unalias(pending[len(pending)-1])
+		pending = pending[:len(pending)-1]
+		if seen[typ] {
+			continue
+		}
+		seen[typ] = true
+		if named, ok := typ.(*types.Named); ok {
+			layouts[types.TypeString(named, nil)] = types.TypeString(named.Underlying(), nil)
+		}
+		switch shape := typ.Underlying().(type) {
+		case *types.Array:
+			pending = append(pending, shape.Elem())
+		case *types.Slice:
+			pending = append(pending, shape.Elem())
+		case *types.Map:
+			pending = append(pending, shape.Key(), shape.Elem())
+		case *types.Struct:
+			for field := range shape.Fields() {
+				pending = append(pending, field.Type())
+			}
+		}
+	}
+	return layouts
+}

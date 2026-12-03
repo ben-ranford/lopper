@@ -106,18 +106,17 @@ func (e *evaluation) composite(expr *ast.CompositeLit) (form, error) {
 	if err != nil {
 		return form{}, err
 	}
-	result := form{Kind: "composite", Type: key}
-	switch shape := typ.Underlying().(type) {
-	case *types.Struct:
-		layout, err := structTypeKey(shape)
-		if err != nil {
-			return form{}, err
-		}
-		result.Value = layout
-	case *types.Slice, *types.Array, *types.Map:
+	shape := typ.Underlying()
+	switch shape.(type) {
+	case *types.Struct, *types.Slice, *types.Array, *types.Map:
 	default:
 		return form{}, fmt.Errorf("unsupported composite type %T", shape)
 	}
+	layout, err := typeKey(shape)
+	if err != nil {
+		return form{}, err
+	}
+	result := form{Kind: "composite", Type: key, Value: layout, Layouts: namedStorageLayouts(typ)}
 	for _, element := range expr.Elts {
 		item, err := e.compositeElement(element, typ)
 		if err != nil {

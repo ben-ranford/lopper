@@ -39,6 +39,7 @@ type form struct {
 	Value    string
 	Symbol   Symbol
 	Children []form
+	Layouts  map[string]string
 }
 
 type comparisonSide struct {
@@ -169,7 +170,7 @@ func (cs *comparisonSide) initializerForm(symbol Symbol) (form, Location, error)
 		return form{}, Location{}, err
 	}
 	value, err := (&evaluation{side: cs, pkg: pkg, ordinal: init.ordinal}).expression(init.value.Rhs)
-	return form{Kind: "initializer", Type: key, Children: []form{value}}, loc, err
+	return form{Kind: "initializer", Type: key, Layouts: namedStorageLayouts(init.value.Lhs[0].Type()), Children: []form{value}}, loc, err
 }
 
 func (cs *comparisonSide) logicalSymbol(symbol Symbol) Symbol {
