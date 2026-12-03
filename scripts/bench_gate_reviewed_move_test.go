@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ben-ranford/lopper/internal/benchinit"
 )
 
 const (
@@ -70,7 +68,7 @@ func BenchmarkValue(b *testing.B) {
 		Before: reviewedMoveSymbol{Package: reviewedMovePackage, Name: "Values"},
 		After:  reviewedMoveSymbol{Package: reviewedMoveTarget, Name: "Values"},
 	}
-	plan := reviewedMovePlan(t, mapping, benchmark, fixtureText)
+	plan := reviewedMovePlan(t, mapping)
 
 	fixture.git("switch", "--detach", unprotectedBase)
 	fixture.writeFile(policy, plan)
@@ -188,13 +186,12 @@ func copyReviewedMoveVerifier(t *testing.T, fixture *benchGateFixture) {
 	}
 }
 
-func reviewedMovePlan(t *testing.T, mapping reviewedMovePair, benchmark, fixtureText string) string {
+func reviewedMovePlan(t *testing.T, mapping reviewedMovePair) string {
 	t.Helper()
 	const externalBenchmarkVariant = reviewedMovePackage + "_test [" + reviewedMovePackage + ".test]"
-	harness := benchinit.HarnessSourcesDigest([]benchinit.HarnessSource{
-		{Variant: externalBenchmarkVariant, Kind: "test", Path: "bench_test.go", SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(benchmark)))},
-		{Variant: externalBenchmarkVariant, Kind: "embed", Path: "fixture.txt", SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fixtureText)))},
-	})
+	// Pin the digest of bench_test.go and fixture.txt so the regression test
+	// compiles on revisions before the reviewed-move verifier exists.
+	const harness = "sha256:1c7b8118755d8978c4ea1531b4b010be280122f45248bd4a3c3d11ae7c869b1b"
 	plan := struct {
 		Schema, Package, Selection string
 		BaseChanged, HeadChanged   []string
