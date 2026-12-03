@@ -13,6 +13,8 @@ type importScope struct {
 	bindings         scopeBindings
 	varScope         *importScope
 	bareVars         map[string]struct{}
+	hoistedFunctions map[string]struct{}
+	varImportEnds    map[string]uint32
 	catchParameter   *catchParameter
 	namespaces       map[string]*importScope
 	namespaceExports *importScope
@@ -170,7 +172,7 @@ func namespaceDeclarationScope(node *sitter.Node, scope *importScope) *importSco
 }
 
 func (ix *importScopeIndex) recordScope(id uintptr, scope *importScope) {
-	ix.finishBareVars(scope)
+	ix.finishVarDeclarations(scope)
 	if len(scope.bindings) > 0 {
 		ix.scopes[id] = scope.bindings
 	}
@@ -186,7 +188,7 @@ func (ix *importScopeIndex) recordNamespaceScopes() {
 		// Dotted declarations look up names from the innermost namespace first.
 		bindings := make(scopeBindings)
 		for _, scope := range path {
-			ix.finishBareVars(scope)
+			ix.finishVarDeclarations(scope)
 			maps.Copy(bindings, scope.bindings)
 		}
 		if len(bindings) > 0 {
@@ -195,7 +197,21 @@ func (ix *importScopeIndex) recordNamespaceScopes() {
 	}
 }
 
-func (ix *importScopeIndex) finishBareVars(scope *importScope) {
+func (ix *importScopeIndex) finishVarDeclarations(scope *importScope) {
+	for name := range scope.hoistedFunctions {
+		binding := scope.bindings[name]
+		initializerEnd := scope.varImportEnds[name]
+		if binding == nil || initializerEnd == 0 {
+			ix.declare(scope, name, nil)
+			continue
+		}
+		// The initializer overwrites the hoisted function in this binding.
+		activated := *binding
+		activated.initializerEnd = initializerEnd
+		scope.bindings[name] = &activated
+	}
+	scope.hoistedFunctions = nil
+	scope.varImportEnds = nil
 	for name := range scope.bareVars {
 		if _, declared := scope.bindings[name]; !declared {
 			ix.declare(scope, name, nil)
@@ -287,7 +303,7 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 	case "variable_declarator":
 		ix.declareVariable(node, scope)
 	case "function_declaration", "generator_function_declaration":
-		ix.declarePattern(namespaceDeclarationScope(node, outer), node.ChildByFieldName("name"), nil)
+		ix.declareFunction(node, outer)
 	case "class_declaration", "abstract_class_declaration", "enum_declaration":
 		ix.declarePattern(namespaceDeclarationScope(node, scope), node.ChildByFieldName("name"), nil)
 	case "function_expression", "generator_function", "class":
@@ -309,6 +325,40 @@ func (ix *importScopeIndex) declareNodeBindings(node *sitter.Node, scope, outer 
 				ix.declarePattern(scope, left, nil)
 			}
 		}
+	}
+}
+
+func (ix *importScopeIndex) declareFunction(node *sitter.Node, outer *importScope) {
+	name := node.ChildByFieldName("name")
+	if !isDirectVarScopeFunction(node.Parent()) {
+		ix.declarePattern(namespaceDeclarationScope(node, outer), name, nil)
+		return
+	}
+	if name == nil {
+		return
+	}
+	local := nodeText(name, ix.content)
+	if _, relevant := ix.names[local]; !relevant {
+		return
+	}
+	if outer.hoistedFunctions == nil {
+		outer.hoistedFunctions = make(map[string]struct{})
+	}
+	outer.hoistedFunctions[local] = struct{}{}
+}
+
+func isDirectVarScopeFunction(parent *sitter.Node) bool {
+	if parent == nil {
+		return false
+	}
+	switch parent.Type() {
+	case "program":
+		return true
+	case "statement_block":
+		owner := parent.Parent()
+		return owner != nil && isFunctionScope(owner.Type())
+	default:
+		return false
 	}
 }
 
@@ -342,8 +392,15 @@ func (ix *importScopeIndex) declareVarPattern(scope *importScope, node *sitter.N
 		if _, relevant := ix.names[name]; !relevant {
 			return
 		}
-		if writes && !scope.assignCatchParameter(name, imports[name]) {
-			ix.declare(varScope, name, imports[name])
+		binding := imports[name]
+		if writes && !scope.assignCatchParameter(name, binding) {
+			ix.declare(varScope, name, binding)
+			if binding != nil {
+				if varScope.varImportEnds == nil {
+					varScope.varImportEnds = make(map[string]uint32)
+				}
+				varScope.varImportEnds[name] = node.Parent().EndByte()
+			}
 			return
 		}
 		// The var still hoists when its initializer writes to a catch parameter.
@@ -408,12 +465,16 @@ func (ix *importScopeIndex) declare(scope *importScope, name string, binding *Im
 
 type activeImportBindings map[string][]*ImportBinding
 
-func (b activeImportBindings) lookup(name string) *ImportBinding {
+func (b activeImportBindings) lookup(name string, offset uint32) *ImportBinding {
 	stack := b[name]
 	if len(stack) == 0 {
 		return nil
 	}
-	return stack[len(stack)-1]
+	binding := stack[len(stack)-1]
+	if binding == nil || offset < binding.initializerEnd {
+		return nil
+	}
+	return binding
 }
 
 // Walk scopes in syntax order with a stack for each imported name. References

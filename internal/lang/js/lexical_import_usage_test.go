@@ -249,6 +249,66 @@ api.fetch();`, map[string]int{"fetch": 1}, 0},
 	}
 }
 
+func TestJSImportUsagePreservesVarOverwriteOfHoistedFunction(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		counts map[string]int
+		unused int
+	}{
+		{"program declaration first", `function api() {}
+api.call(null);
+var api = require("library");
+api.fetch();`, map[string]int{"fetch": 1}, 0},
+		{"program declaration last", `var api = require("library");
+api.fetch();
+function api() {}`, map[string]int{"fetch": 1}, 0},
+		{"function body declaration first", `function run() {
+  function api() {}
+  api.call(null);
+  var api = require("library");
+  api.fetch();
+}`, map[string]int{"fetch": 1}, 0},
+		{"function body declaration last", `function run() {
+  var api = require("library");
+  api.fetch();
+  function api() {}
+}`, map[string]int{"fetch": 1}, 0},
+		{"destructured initializer", `function read() {}
+read();
+var {fetch: read} = require("library");
+read();`, map[string]int{"fetch": 1}, 0},
+		{"only reads before initializer", `function api() {}
+api.call(null);
+var api = require("library");`, nil, 1},
+		{"competing initializer", `function api() {}
+var api = require("library");
+if (ready) { var api = other; }
+api.fetch();`, nil, 1},
+		{"function shadow", `var api = require("library");
+function run() {
+  function api() {}
+  api.call(null);
+}
+api.fetch();`, map[string]int{"fetch": 1}, 0},
+		{"lexical block function", `const api = require("library");
+{
+  function api() {}
+  api.call(null);
+}
+api.fetch();`, map[string]int{"fetch": 1}, 0},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			usage := collectDependencyImportUsageFromSource(t, "library", test.source)
+			if !maps.Equal(usage.Counts, test.counts) || len(usage.UnusedImports) != test.unused {
+				t.Errorf("usage counts = %#v and unused imports = %d, want %#v and %d", usage.Counts, len(usage.UnusedImports), test.counts, test.unused)
+			}
+		})
+	}
+}
+
 func TestJSImportUsagePreservesCatchVarBindings(t *testing.T) {
 	cases := []struct {
 		name   string
