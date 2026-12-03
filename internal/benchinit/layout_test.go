@@ -44,6 +44,24 @@ func TestInitializerComparesNamedScalarStorage(t *testing.T) {
 	}
 }
 
+func TestBoxedConstantIncludesNamedStorageLayout(t *testing.T) {
+	const source = `package fixture
+type Reading interface{}
+type Units int32
+const DefaultUnits Units = 12
+var DefaultReading Reading = DefaultUnits
+`
+	pkg := checked(t, "fixture", source, nil)
+	side := comparisonSide{packages: map[string]*Package{"fixture": pkg}}
+	initializer, _, err := side.initializerForm(Symbol{Package: "fixture", Name: "DefaultReading"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := initializer.Children[0].Layouts["fixture.Units[]"]; got != "int32" {
+		t.Fatalf("boxed Units layout = %q, want int32", got)
+	}
+}
+
 func TestNamedStorageLayoutsRespectTypeAliasesInGenericArguments(t *testing.T) {
 	const common = "package fixture; type Item struct{N int}; type Alias = Item; type Box[T any] struct{ Use func(T) }; "
 	before := checked(t, "fixture", common+"var Values = Box[Alias]{}", nil)

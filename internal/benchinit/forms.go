@@ -40,7 +40,12 @@ func (e *evaluation) constant(expr ast.Expr) (form, error) {
 		return form{}, fmt.Errorf("expected a Go constant")
 	}
 	key, err := typeKey(typed.Type)
-	return form{Kind: "constant", Type: key, Value: typed.Value.ExactString()}, err
+	if err != nil {
+		return form{}, err
+	}
+	// An interface can store a named constant whose layout is absent
+	// from the initializer's declared storage.
+	return form{Kind: "constant", Type: key, Value: typed.Value.ExactString(), Layouts: namedStorageLayouts(typed.Type)}, nil
 }
 
 func (e *evaluation) variable(variable *types.Var) (form, error) {
