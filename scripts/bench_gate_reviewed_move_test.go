@@ -119,12 +119,15 @@ func BenchmarkValue(b *testing.B) {
 
 	for _, tc := range []struct {
 		name, file, content, diagnostic string
-		sameWorkload, checksInitializer bool
+		sameWorkload                    bool
+		reportStatus                    string
 	}{
-		{"changed fixture", "benchpkg/fixture.txt", "changed benchmark input\n", reviewedMoveMismatch, false, false},
-		{"changed workload", "benchpkg/bench_test.go", strings.Replace(benchmark, "sink +=", "sink -=", 1), reviewedMoveMismatch, false, false},
-		{"changed initializer value", "benchpkg/values/values.go", strings.Replace(moved, "{3, 5}", "{3, 7}", 1), "typed initializer forms differ", true, true},
-		{"unmapped explicit initializer", "benchpkg/values/values.go", moved + "func init() { _ = Values }\n", "has explicit init functions", true, true},
+		{"changed fixture", "benchpkg/fixture.txt", "changed benchmark input\n", reviewedMoveMismatch, false, ""},
+		{"changed workload", "benchpkg/bench_test.go", strings.Replace(benchmark, "sink +=", "sink -=", 1), reviewedMoveMismatch, false, ""},
+		{"changed initializer value", "benchpkg/values/values.go", strings.Replace(moved, "{3, 5}", "{3, 7}", 1), "typed initializer forms differ", true, "1"},
+		{"unmapped explicit initializer", "benchpkg/values/values.go", moved + "func init() { _ = Values }\n", "has explicit init functions", true, "1"},
+		{"incomplete initializer mapping", "benchpkg/values/values.go", moved + "var Extra = 7\n", "uncovered symbols", true, "2"},
+		{"unverified implicit storage", "benchpkg/values/values.go", moved + "var Extra int\n", "unsupported implicit zero initialization", true, "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := fixture
@@ -134,8 +137,8 @@ func BenchmarkValue(b *testing.B) {
 			fixture.writeFile(tc.file, tc.content)
 			fixture.commit(tc.name)
 			output := rejectedReviewedBenchmarkMove(t, fixture, tc.diagnostic)
-			if tc.checksInitializer {
-				assertInitializerRejection(t, fixture, output, tc.diagnostic)
+			if tc.reportStatus != "" {
+				assertInitializerRejection(t, fixture, output, tc.diagnostic, tc.reportStatus)
 			}
 			if got := reviewedMoveWorkload(t, output, tc.sameWorkload); got != workload {
 				t.Fatalf("base workload = %s, want %s", got, workload)
@@ -144,12 +147,16 @@ func BenchmarkValue(b *testing.B) {
 	}
 }
 
-func assertInitializerRejection(t *testing.T, fixture benchGateFixture, output, diagnostic string) {
+func assertInitializerRejection(t *testing.T, fixture benchGateFixture, output, diagnostic, status string) {
 	t.Helper()
 	if !strings.Contains(output, reviewedMoveProofError) {
 		t.Fatalf("did not reach the protected initializer verifier:\n%s", output)
 	}
-	assertReportOnlyMove(t, fixture, 0, "1", diagnostic)
+	exitCode := 2
+	if status == "1" {
+		exitCode = 0
+	}
+	assertReportOnlyMove(t, fixture, exitCode, status, diagnostic)
 }
 
 func assertReportOnlyMove(t *testing.T, fixture benchGateFixture, wantExit int, wantStatus, diagnostic string) {

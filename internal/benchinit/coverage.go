@@ -41,7 +41,7 @@ func VerifyCoverageWithStorage(packages []*Package, covered []Symbol, storage ma
 		missing = append(missing, symbol.String())
 	}
 	sort.Strings(missing)
-	return fmt.Errorf("%w: changed initializer inventory has uncovered symbols: %v", ErrHarnessChanged, missing)
+	return fmt.Errorf("changed initializer inventory has uncovered symbols: %v", missing)
 }
 
 func inventoryInitializers(pkg *Package, expected map[Symbol]bool, storage map[Symbol]string) error {
@@ -57,7 +57,7 @@ func inventoryInitializers(pkg *Package, expected map[Symbol]bool, storage map[S
 			if storage[symbol] != "" {
 				continue
 			}
-			return fmt.Errorf("%w: changed package %s has unsupported implicit zero initialization for %s", ErrHarnessChanged, pkg.path, name)
+			return fmt.Errorf("changed package %s has unsupported implicit zero initialization for %s", pkg.path, name)
 		}
 		expected[symbol] = true
 	}
