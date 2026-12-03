@@ -33,6 +33,7 @@ MAX_CHECKPOINT_ARCHIVE = 2 * 1024 * 1024
 SCHEDULED_VERSIONS = (2, 3, 4)
 CHECKPOINT_VERSIONS = (3, 4)
 MANIFEST = "manifest"
+BACKUP = "backup"
 RECEIPT = "receipt"
 WRITER_JOB = ownership.WRITER_JOB
 STAGE_STEP = ownership.STAGE_STEP
@@ -46,7 +47,7 @@ def encode(document):
 
 
 def artifact_name(kind, run_id, attempt):
-    if kind not in (MANIFEST, RECEIPT):
+    if kind not in (MANIFEST, RECEIPT, BACKUP):
         raise controller.EventError("Unknown status journal type")
     return f"reuse-status-drain-{kind}-{controller.number(run_id)}-{controller.number(attempt)}"
 
@@ -97,6 +98,27 @@ def read_journal(api, repository, repository_id, item, kind, source_is_protected
     run, archive = artifacts.read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_id,
                                              artifact_name(kind, run_id, attempt), archive_limit=archive_limit)
     document = artifacts.load_document(archive, filename(kind), size_limit, archive_limit=archive_limit)
+    return validate_journal(document, run, repository, repository_id, run_id, attempt, kind, source_is_protected)
+
+
+def read_backup(api, repository, repository_id, item, checker):
+    run_id, attempt, artifact_id = item
+    run, archive = artifacts.read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_id,
+                                             artifact_name(BACKUP, run_id, attempt), archive_limit=MAX_CHECKPOINT_ARCHIVE)
+    backup = artifacts.load_document(archive, filename(BACKUP), MAX_CHECKPOINT_SIZE + 1024,
+                                     archive_limit=MAX_CHECKPOINT_ARCHIVE)
+    if not isinstance(backup, dict) or set(backup) != {"version", "kind", "manifest", "original"}:
+        raise controller.EventError("Malformed protected status recovery copy")
+    if type(backup["version"]) is not int or backup["version"] != 1 or backup["kind"] != BACKUP:
+        raise controller.EventError("Unsupported protected status recovery copy")
+    original = locator(backup["original"])
+    if original[:2] != item[:2] or original[2] == artifact_id:
+        raise controller.EventError("Protected recovery copy does not identify its original manifest")
+    manifest = validate_journal(backup["manifest"], run, repository, repository_id, run_id, attempt, MANIFEST, checker)
+    return original, manifest
+
+
+def validate_journal(document, run, repository, repository_id, run_id, attempt, kind, source_is_protected):
     expected = {"repository": repository, "repository_id": repository_id, "run_id": run_id,
                 "attempt": attempt, "kind": kind}
     fields = set(expected) | {"version", "source"}
@@ -140,26 +162,32 @@ def inspect_attempt(api, repository, repository_id, run_id, attempt, checker):
     path = f"{prefix}/runs/{run_id}/attempts/{attempt}"
     run = api.request(path)
     artifacts.validate_run(run, workflow, run_id, attempt, repository_id)
-    names = {
-        MANIFEST: artifact_name(MANIFEST, run_id, attempt),
-        RECEIPT: artifact_name(RECEIPT, run_id, attempt),
-    }
-    selected = artifacts.attempt_artifacts(api, repository, run_id, set(names.values()))
-    located, missing, journals = {}, [], {}
-    for kind, name in names.items():
-        if name not in selected:
-            missing.append(kind)
-            continue
-        item = (run_id, attempt, selected[name])
-        journals[kind] = read_journal(api, repository, repository_id, item, kind, checker)
-        located[kind] = item
-    if RECEIPT in journals and locator(journals[RECEIPT]["manifest"]) != located.get(MANIFEST):
-        raise controller.EventError("Status receipt lacks its authenticated attempt manifest")
-    if MANIFEST in journals:
-        manifest_key = located[MANIFEST]
-        receipts = {manifest_key: journals[RECEIPT]} if RECEIPT in journals else {}
-        replay_history({manifest_key: journals[MANIFEST]}, receipts)
-    if (artifacts.attempt_artifacts(api, repository, run_id, set(names.values())) != selected
+    names = {kind: artifact_name(kind, run_id, attempt) for kind in (MANIFEST, BACKUP, RECEIPT)}
+    expected = set(names.values())
+    selected = artifacts.attempt_artifacts(api, repository, run_id, expected, skip_expired=True)
+    missing = [kind for kind, name in names.items() if name not in selected]
+    located = {kind: (run_id, attempt, selected[name]) for kind, name in names.items() if name in selected}
+    manifest_key, manifest = custody.retained_manifest(
+        api, repository, repository_id, (run_id, attempt), run["head_sha"],
+        selected.get(names[MANIFEST]), selected.get(names[BACKUP]), checker,
+        read_journal, read_backup, backup_committed,
+    )
+    if MANIFEST in located and BACKUP in located:
+        recovered = custody.retained_manifest(
+            api, repository, repository_id, (run_id, attempt), run["head_sha"],
+            None, selected[names[BACKUP]], checker, read_journal, read_backup, backup_committed,
+        )
+        if recovered != (manifest_key, manifest):
+            raise controller.EventError("Protected recovery copy does not match its original manifest")
+    receipts = {}
+    if RECEIPT in located:
+        receipt = read_journal(api, repository, repository_id, located[RECEIPT], RECEIPT, checker)
+        if locator(receipt["manifest"]) != manifest_key:
+            raise controller.EventError("Status receipt lacks its authenticated attempt manifest")
+        receipts[manifest_key] = receipt
+    if manifest is not None:
+        replay_history({manifest_key: manifest}, receipts)
+    if (artifacts.attempt_artifacts(api, repository, run_id, expected, skip_expired=True) != selected
             or api.request(path) != run):
         raise controller.EventError("Selected status producer or artifacts moved during inspection")
     return {"run_id": run_id, "attempt": attempt, "status": run["status"], "artifacts": located, "missing": missing}
@@ -421,8 +449,8 @@ def protected_environment(*, read_only=False):
 
 def write_document(root, document):
     contents = (encode(document) + "\n").encode()
-    limit = MAX_CHECKPOINT_SIZE if document["kind"] == MANIFEST else MAX_JOURNAL_SIZE
-    if len(contents) > limit:
+    limits = {MANIFEST: MAX_CHECKPOINT_SIZE, BACKUP: MAX_CHECKPOINT_SIZE + 1024, RECEIPT: MAX_JOURNAL_SIZE}
+    if len(contents) > limits[document["kind"]]:
         raise controller.EventError("Status journal exceeded its safety bound")
     with (root / filename(document["kind"])).open("xb") as stream:
         stream.write(contents)
@@ -468,6 +496,7 @@ def scheduled_writer(api, repository, repository_id, current, source, checker):
         api, repository, repository_id, current, activation, source, checker,
         read_journal=read_journal, names=artifact_name, never_applied=apply_was_skipped,
         writer_committed=writer_committed, seed_committed=seed_committed,
+        read_backup=read_backup, backup_committed=backup_committed,
     )
     origins = {}
     history = replay_history(manifests, receipts, unstarted, origins=origins, checker=checker)
@@ -482,15 +511,25 @@ def held_heads(checkpoint):
 def compact_operations(api, repository, unresolved, origins):
     """Carry uncertain operations until authenticated status history confirms them."""
     checkpoint = []
-    for head, pending in sorted(unresolved.items()):
-        try:
-            statuses = status_history(api, repository, head)
-        except OSError:
-            # A temporarily unavailable history gives no reason to release this head.
-            statuses = []
-        for plan in sorted(pending, key=lambda record: record.target_url):
-            if reconcile(plan, statuses, write_may_have_started=True) is Disposition.APPLIED:
-                continue
+    ordered = list(unresolved)
+    probe = frozenset(ordered[:BATCH_SIZE])
+    # Retain the order in the durable checkpoint. Probed heads move to the tail
+    # so a later attempt can handle another bounded group without losing custody.
+    for head in ordered[BATCH_SIZE:] + ordered[:BATCH_SIZE]:
+        statuses = []
+        if head in probe:
+            try:
+                statuses = status_history(api, repository, head)
+            except positive_proof.EVIDENCE_ERRORS:
+                # A temporarily unavailable history gives no reason to release this head.
+                pass
+        for plan in sorted(unresolved[head], key=lambda record: record.target_url):
+            try:
+                if reconcile(plan, statuses, write_may_have_started=True) is Disposition.APPLIED:
+                    continue
+            except positive_proof.EVIDENCE_ERRORS:
+                # Conflicting evidence holds this head while the rest of the journal advances.
+                pass
             item, source, binding = origins[plan.target_url]
             row = [list(item), source, head, plan.expected_status_id]
             if binding is not None:
@@ -522,8 +561,14 @@ def successful_steps(writer, *names):
 def writer_committed(api, repository, item, source):
     writer = writer_job(api, repository, source, *item)
     return writer["status"] == "completed" and successful_steps(
-        writer, STAGE_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP, APPLY_STEP, ownership.RECEIPT_STEP,
+        writer, STAGE_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP, ownership.BACKUP_STEP,
+        APPLY_STEP, ownership.RECEIPT_STEP,
     )
+
+
+def backup_committed(api, repository, item, source):
+    writer = writer_job(api, repository, source, *item)
+    return successful_steps(writer, ownership.MANIFEST_STEP, ownership.COPY_STEP, ownership.BACKUP_STEP)
 
 
 def seed_committed(api, repository, item, source):
@@ -532,7 +577,8 @@ def seed_committed(api, repository, item, source):
     writer = writer_job(api, repository, source, *item)
     apply = ownership.step_named(writer, APPLY_STEP)
     return (writer["status"] == "completed" and successful_steps(
-                writer, ownership.SEED_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP)
+                writer, ownership.SEED_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP,
+                ownership.COPY_STEP, ownership.BACKUP_STEP)
             and (apply["status"], apply["conclusion"], apply["started_at"]) == ("completed", "skipped", None))
 
 
@@ -540,8 +586,26 @@ def require_live_writer_step(api, repository, source, run_id, attempt, step_name
     writer = writer_job(api, repository, source, run_id, attempt)
     if writer["status"] != "in_progress" or ownership.step_named(writer, step_name)["status"] != "in_progress":
         raise controller.EventError("Protected scheduled writer step is not active")
-    if step_name == APPLY_STEP and not successful_steps(writer, STAGE_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP):
-        raise controller.EventError("Protected status manifest and cursor were not staged and retained by this writer")
+    if step_name in (ownership.COPY_STEP, APPLY_STEP):
+        required = (ownership.MANIFEST_STEP, ownership.CURSOR_STEP)
+        if step_name == APPLY_STEP:
+            required += (STAGE_STEP, ownership.BACKUP_STEP)
+        if not successful_steps(writer, *required):
+            raise controller.EventError("Protected status writer did not retain the inputs for its active step")
+
+
+def copy_manifest(api, repository, repository_id, run_id, attempt, source, checker, root, artifact_id):
+    if os.environ.get("GITHUB_EVENT_NAME") != "schedule" or attempt != 1:
+        raise controller.EventError("Status recovery copy requires a first protected scheduled attempt")
+    checkout = Path(__file__).resolve().parents[1]
+    writer, _ = ownership.scheduled_job(ownership.protected_workflow(source, checkout))
+    ownership.verify_journal_steps(writer)
+    require_live_writer_step(api, repository, source, run_id, attempt, ownership.COPY_STEP)
+    item = (run_id, attempt, controller.number(artifact_id))
+    manifest = read_journal(api, repository, repository_id, item, MANIFEST, checker)
+    if manifest["source"] != source:
+        raise controller.EventError("Protected source changed before copying the status manifest")
+    write_document(root, {"version": 1, "kind": BACKUP, "manifest": manifest, "original": list(item)})
 
 
 def stage_seed(api, repository, repository_id, run_id, attempt, source, checker, root):
@@ -618,6 +682,8 @@ def main(argv=None):
     commands.add_parser("commit-positive-proof", help="Commit read-only analysis and suppression evidence for upload")
     apply_desired = commands.add_parser("apply-desired", help="Apply an authenticated scheduled status manifest")
     apply_desired.add_argument("--manifest-artifact-id", required=True, type=int)
+    copy_desired = commands.add_parser("copy-desired", help="Retain a recovery copy of the authenticated manifest")
+    copy_desired.add_argument("--manifest-artifact-id", required=True, type=int)
     discover = commands.add_parser("discover", help="Read a closed window of protected workflow runs")
     discover.add_argument("--from", dest="start", required=True, help="First UTC second, inclusive")
     discover.add_argument("--through", required=True, help="Last UTC second, inclusive")
@@ -648,6 +714,9 @@ def main(argv=None):
         root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
         run_id = controller.number(int(os.environ["GITHUB_RUN_ID"]))
         attempt = controller.number(int(os.environ["GITHUB_RUN_ATTEMPT"]))
+        if args.command == "copy-desired":
+            copy_manifest(api, repository, repository_id, run_id, attempt, source, checker, root, args.manifest_artifact_id)
+            return 0
         if args.command == "seed-desired":
             stage_seed(api, repository, repository_id, run_id, attempt, source, checker, root)
             return 0

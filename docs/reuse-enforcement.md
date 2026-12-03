@@ -237,13 +237,57 @@ substitutes. Live group proof remains an explicit future adoption prerequisite.
 
 ## Scheduled status writer preparation
 
-Phase 1 of #2080 defines a dormant scheduled job and a separate read-only proof producer. The event-driven controller remains active. The new job has read-only status permissions, a blank activation ID, and no schedule trigger. It retains a manifest and a pull request cursor before applying the exact uploaded manifest, then retains the result receipt. Phase 1 leaves #2080 open.
+Phase 1 of #2080 stages a scheduled job and a read-only proof producer. The
+event-driven controller remains active. The new jobs have no schedule trigger,
+the activation ID is blank, and both jobs have read-only status permissions.
+Phase 1 leaves #2080 open.
 
-Before any write-authority handoff, run a reviewed read-only rehearsal on protected `main`. Record the actual scheduled run and attempt, the immutable workflow revision, the manifest and cursor artifact IDs, and the terminal step record showing that apply never ran. Verify that the retained artifacts can be read from a later protected attempt. A local fixture, missing artifact, or unconfirmed writer outcome cannot establish activation.
+### Read-only rehearsal
 
-The cutover must pin that reviewed run ID in the protected workflow and move status write authority to the serialized job. Check that no already-issued legacy attempt can still write. Workflow edits leave those older attempts with their original permissions. Keep the current required contexts and verify that admission rechecks the exact pull request evidence and holds when the journal has an unresolved write.
+On a reviewed protected revision, add the schedule while keeping the activation
+ID blank and both jobs read-only. The writer runs its seed step, uploads an empty
+manifest and a cursor at zero, and uploads a recovery copy of that exact manifest.
+The apply step is explicitly skipped. Record the scheduled run and attempt,
+the immutable workflow revision, the artifact IDs and expiry dates, and
+the terminal job metadata showing that apply was skipped and had no start time.
+Use the read-only `inspect-attempt` command for the selected attempt from protected
+source to verify the primary and recovery artifacts against provider evidence.
+Confirm a later protected attempt can read the retained evidence. Select the
+seed run to pin before enabling any status writes.
 
-Verify the actual scheduled behavior, including a displaced job and a later successful cursor advance. If GitHub reports a terminal attempt without enough step evidence to prove that apply did not run, the next writer must hold. The native commit status API has no atomic previous-status precondition. The protected journal can quarantine an unresolved write, while GitHub branch protection still sees the latest status on the commit.
+### Journal custody
+
+The active writer records its exact batch before it can send a status. It keeps
+the primary manifest for two days and a recovery copy for 30 days, subject to
+repository retention policy. The copy keeps the original artifact ID so a
+retained receipt still binds to that write. An authenticated terminal writer
+receipt advances the cursor even when the separate proof job fails. Failure
+before sending leaves the item eligible for another attempt. An uncertain send
+holds its head until authenticated status history confirms the exact operation.
+
+Each plan checks a bounded, rotating set of held heads. Those heads do not use
+any slots in the unrelated pull request selection. An unavailable or inconclusive
+history keeps the affected head on hold. An exhausted journal bound or loss of
+all retained copies for an attempt that may have applied stops the writer. A
+missing artifact alone cannot prove that no request was sent.
+
+### Admission and writer cutover
+
+Review admission separately before granting the job write permission. Keep the
+required status context and demonstrate that its admission consumers recheck the
+exact pull request evidence and hold while the journal has an unresolved write
+for that head. The native status API has no conditional write using the previous
+status ID. Branch protection sees the latest commit status. The protected
+admission path also needs the journal evidence.
+
+Cutover must pin the authenticated seed run ID in the protected workflow and
+move status write authority from the event controller to the serialized job.
+Existing runs keep their original permissions. Check that all older write-capable
+attempts are terminal before giving the new job write permission. Verify actual
+scheduled displacement, cursor advance after a terminal writer, and recovery from
+the retained copy in hosted evidence. If the provider does not give enough step
+evidence to prove that a displaced attempt never applied, hold pending review of
+the protected journal.
 
 ## Trusted suppression caller
 

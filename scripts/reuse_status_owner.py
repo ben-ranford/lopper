@@ -16,6 +16,8 @@ SEED_STEP = "Stage read-only status seed"
 STAGE_STEP = "Stage protected status manifest"
 MANIFEST_STEP = "Retain protected status manifest"
 CURSOR_STEP = "Retain protected pull request cursor"
+COPY_STEP = "Prepare protected status recovery copy"
+BACKUP_STEP = "Retain protected status recovery copy"
 APPLY_STEP = "Apply authenticated status manifest"
 RECEIPT_STEP = "Retain protected status receipt"
 MANIFEST_UPLOAD_ID = "status-manifest"
@@ -60,12 +62,13 @@ def step_named(job, name):
     return matches[0]
 
 
-def verify_upload(step, name, file, *, guard=None):
+def verify_upload(step, name, file, *, guard=None, retention=None):
     options = step.get("with", {})
     if (step.get("uses") != UPLOAD_ACTION or step.get("continue-on-error") or step.get("if") != guard
             or options.get("name") != name + "-${{ github.run_id }}-${{ github.run_attempt }}"
             or options.get("path") != "${{ runner.temp }}/" + file
-            or options.get("if-no-files-found") != "error" or options.get("overwrite", False) is not False):
+            or options.get("if-no-files-found") != "error" or options.get("overwrite", False) is not False
+            or (retention is not None and options.get("retention-days") != retention)):
         raise controller.EventError("Protected status upload must retain the fixed immutable artifact")
 
 
@@ -117,25 +120,28 @@ def verify_workflow(document):
 
 
 def verify_journal_steps(writer):
-    seed, stage, manifest, cursor, apply, receipt = (
-        step_named(writer, name) for name in (SEED_STEP, STAGE_STEP, MANIFEST_STEP, CURSOR_STEP, APPLY_STEP, RECEIPT_STEP)
-    )
-    order = list(map(writer["steps"].index, (seed, stage, manifest, cursor, apply, receipt)))
+    names = (SEED_STEP, STAGE_STEP, MANIFEST_STEP, CURSOR_STEP, COPY_STEP, BACKUP_STEP, APPLY_STEP, RECEIPT_STEP)
+    steps = [step_named(writer, name) for name in names]
+    seed, stage, manifest, cursor, copy, backup, apply, receipt = steps
+    order = list(map(writer["steps"].index, steps))
     if order != sorted(order):
-        raise controller.EventError("Protected writer must retain the manifest and cursor before applying it")
+        raise controller.EventError("Protected writer must retain the manifest, cursor, and recovery copy before applying it")
     command = "python3 -E -S -B scripts/reuse_status_drain.py "
-    apply_args = f'apply-desired --manifest-artifact-id "${{{MANIFEST_ID_ENV}}}"'
-    for step, args, guard in ((seed, "seed-desired", SEED_ONLY),
-                              (stage, "plan-desired", ACTIVATED_ONLY), (apply, apply_args, ACTIVATED_ONLY)):
+    artifact_argument = f'--manifest-artifact-id "${{{MANIFEST_ID_ENV}}}"'
+    for step, args, guard in ((seed, "seed-desired", SEED_ONLY), (stage, "plan-desired", ACTIVATED_ONLY),
+                              (copy, "copy-desired " + artifact_argument, None),
+                              (apply, "apply-desired " + artifact_argument, ACTIVATED_ONLY)):
         if step.get("run") != command + args or step.get("continue-on-error") or step.get("if") != guard:
             raise controller.EventError("Protected status writer step does not use its scheduled drain entry")
-    if (manifest.get("id") != MANIFEST_UPLOAD_ID or apply.get("env", {}).get(MANIFEST_ID_ENV)
-            != "${{ steps." + MANIFEST_UPLOAD_ID + ".outputs.artifact-id }}"):
-        raise controller.EventError("Protected writer must apply the exact retained manifest")
+    manifest_output = "${{ steps." + MANIFEST_UPLOAD_ID + ".outputs.artifact-id }}"
+    if manifest.get("id") != MANIFEST_UPLOAD_ID or any(
+            step.get("env", {}).get(MANIFEST_ID_ENV) != manifest_output for step in (copy, apply)):
+        raise controller.EventError("Protected writer must copy and apply the exact retained manifest")
     verify_upload(manifest, "reuse-status-drain-manifest", "reuse-status-drain-manifest.json")
-    verify_upload(cursor, "reuse-status-pr-cursor", "reuse-status-pr-cursor.json")
+    verify_upload(cursor, "reuse-status-pr-cursor", "reuse-status-pr-cursor.json", retention=31)
+    verify_upload(backup, "reuse-status-drain-backup", "reuse-status-drain-backup.json", retention=30)
     verify_upload(receipt, "reuse-status-drain-receipt", "reuse-status-drain-receipt.json",
-                  guard=ACTIVATED_ONLY)
+                  guard=ACTIVATED_ONLY, retention=30)
 
 
 def verify_proof_producer(document):

@@ -66,10 +66,10 @@ def validate_artifact(artifact, run, repository_id, expected_name, archive_limit
         raise controller.EventError("Protected status artifact is outside the selected producer attempt")
 
 
-def attempt_artifacts(api, repository, run_id, expected_names):
+def attempt_artifacts(api, repository, run_id, expected_names, *, skip_expired=False):
     """List the selected artifact names and retain their immutable IDs."""
     prefix = f"/repos/{controller.repository_name(repository)}/actions/runs/{controller.number(run_id)}"
-    matches, seen = {}, set()
+    matches, seen, selected_names = {}, set(), set()
     total = None
     for page in range(1, 101):
         result = api.request(f"{prefix}/artifacts?per_page=100&page={page}")
@@ -87,9 +87,13 @@ def attempt_artifacts(api, repository, run_id, expected_names):
             seen.add(identifier)
             name = row["name"]
             if name in expected_names:
-                if name in matches or row["expired"] is not False:
-                    raise controller.EventError("Selected run attempt has no unique unexpired status artifact")
-                matches[name] = identifier
+                if name in selected_names or type(row["expired"]) is not bool:
+                    raise controller.EventError("Selected run attempt has an ambiguous status artifact")
+                selected_names.add(name)
+                if not row["expired"]:
+                    matches[name] = identifier
+                elif not skip_expired:
+                    raise controller.EventError("Selected run attempt has no unexpired status artifact")
         if len(seen) == total:
             return matches
     raise controller.EventError("Status artifact inventory exceeded its page bound")

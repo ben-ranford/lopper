@@ -76,8 +76,10 @@ class WriterAPI(CursorAPI):
             run_id, attempt = int(coordinates[0]), int(coordinates[2])
             if self.attempts[run_id, attempt]["status"] == "in_progress":
                 steps = [{"name": self.live_step, "status": "in_progress"}]
-                if self.live_step == drain.APPLY_STEP:
+                if self.live_step in (drain.ownership.COPY_STEP, drain.APPLY_STEP):
                     names = (drain.STAGE_STEP, drain.ownership.MANIFEST_STEP, drain.ownership.CURSOR_STEP)
+                    if self.live_step == drain.APPLY_STEP:
+                        names += (drain.ownership.BACKUP_STEP,)
                     steps = [{"name": name, "status": "completed", "conclusion": "success"} for name in names] + steps
                 return {"total_count": 1, "jobs": [{
                     "name": drain.WRITER_JOB, "status": "in_progress", "head_sha": self.writer_source,
@@ -86,7 +88,8 @@ class WriterAPI(CursorAPI):
                 }]}
             skipped = (run_id, attempt) in self.skipped
             stage = drain.ownership.SEED_STEP if run_id == ACTIVATION else drain.STAGE_STEP
-            names = (stage, drain.ownership.MANIFEST_STEP, drain.ownership.CURSOR_STEP)
+            names = (stage, drain.ownership.MANIFEST_STEP, drain.ownership.CURSOR_STEP,
+                     drain.ownership.COPY_STEP, drain.ownership.BACKUP_STEP)
             if not skipped:
                 names += (drain.ownership.RECEIPT_STEP,)
             steps = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
@@ -116,8 +119,9 @@ class WriterAPI(CursorAPI):
         }}}}
 
     def publish(self, document, artifact_id):
-        item = (document["run_id"], document["attempt"])
         kind = document["kind"]
+        producer = document["manifest"] if kind == drain.BACKUP else document
+        item = (producer["run_id"], producer["attempt"])
         run = self.attempts[item]
         archive = encoded(document, drain.filename(kind))
         self.archives[artifact_id] = archive
@@ -153,7 +157,8 @@ class RetainedWriterTest(unittest.TestCase):
         self.seed_workflow = drain.ownership.parse_workflow(workflow.read_text(encoding="utf-8"))
 
     def invoke(self, root, run_id, *arguments, attempt=1, origin=ACTIVATION, through=END):
-        self.api.live_step = drain.STAGE_STEP if arguments[0] == "plan-desired" else drain.APPLY_STEP
+        self.api.live_step = {"plan-desired": drain.STAGE_STEP, "apply-desired": drain.APPLY_STEP,
+                              "copy-desired": drain.ownership.COPY_STEP}[arguments[0]]
         env = {"RUNNER_TEMP": str(root), "GITHUB_EVENT_NAME": "schedule",
                "GITHUB_RUN_ID": str(run_id), "GITHUB_RUN_ATTEMPT": str(attempt),
                "REUSE_WRITER_ACTIVATION_RUN_ID": str(origin)}
@@ -203,6 +208,19 @@ class RetainedWriterTest(unittest.TestCase):
         self.assertEqual(progress["next_pr"], 13)
         self.assertEqual(self.api.appended, [])
 
+    def test_history_checks_rotate_without_dropping_uncertain_heads(self):
+        held = [format(index + 500, "040x") for index in range(70)]
+        manifest = {"checkpoint": [[[18, 1, 850], SOURCE, head, 701 + index]
+                                   for index, head in enumerate(held)],
+                    "repository": REPO, "run_id": FIRST_ACTIVE, "version": 4, "plans": []}
+        rows = list(drain.checkpoint_entries(manifest, eligible_source))
+        unresolved = {plan.head: [plan] for plan, _, _, _ in rows}
+        origins = {plan.target_url: (item, source, binding) for plan, item, source, binding in rows}
+        with patch.object(drain, "status_history", return_value=[]) as history:
+            retained = drain.compact_operations(self.api, REPO, unresolved, origins)
+        self.assertEqual([args.args[-1] for args in history.call_args_list], held[:drain.BATCH_SIZE])
+        self.assertEqual([row[2] for row in retained], held[drain.BATCH_SIZE:] + held[:drain.BATCH_SIZE])
+
     def test_provider_capacity_is_a_no_send_result_and_other_heads_continue(self):
         self.api.set_shared_head(SECOND, [14, 15])
         for _ in range(999):
@@ -214,6 +232,37 @@ class RetainedWriterTest(unittest.TestCase):
             receipt = read(root, drain.filename(drain.RECEIPT))
         self.assertCountEqual(receipt["outcomes"].values(), ["not-sent", "applied"])
         self.assertEqual([head for head, _ in self.api.appended], [SECOND])
+
+    def test_expired_primary_recovers_from_the_retained_original_manifest_copy(self):
+        with tempfile.TemporaryDirectory() as first:
+            root = Path(first)
+            _, progress = self.prepare(root, FIRST_ACTIVE, 800)
+            self.assertEqual(self.invoke(root, FIRST_ACTIVE, "copy-desired", "--manifest-artifact-id", "800"), (0, ""))
+            backup = read(root, drain.filename(drain.BACKUP))
+            self.api.publish(backup, 804)
+            self.assertEqual(self.invoke(root, FIRST_ACTIVE, "apply-desired", "--manifest-artifact-id", "800"), (0, ""))
+            self.api.publish(read(root, drain.filename(drain.RECEIPT)), 801)
+            self.api.attach(FIRST_ACTIVE, 1, 802, progress["next_pr"])
+        self.api.scheduler(FIRST_ACTIVE, 3, status="completed", conclusion="success")
+        self.api.artifacts[800]["expired"] = True
+        inspected = drain.inspect_attempt(self.api, REPO, REPO_ID, FIRST_ACTIVE, 1, eligible_source)
+        self.assertEqual(inspected["missing"], [drain.MANIFEST])
+        self.assertEqual(inspected["artifacts"][drain.BACKUP], (FIRST_ACTIVE, 1, 804))
+        self.api.scheduler(30, 5)
+        self.api.artifacts[804]["expired"] = True
+        with tempfile.TemporaryDirectory() as next_run:
+            root = Path(next_run)
+            code, error = self.invoke(root, 30, "plan-desired")
+            self.assertEqual(code, 2)
+            self.assertIn("lacks its protected status manifest and recovery copy", error)
+            self.assertFalse((root / drain.filename(drain.MANIFEST)).exists())
+        self.api.artifacts[804]["expired"] = False
+        with tempfile.TemporaryDirectory() as next_run:
+            manifest, _ = self.prepare(Path(next_run), 30, 805)
+        self.assertEqual(backup["original"], [FIRST_ACTIVE, 1, 800])
+        self.assertEqual(manifest["selection_cursor"], progress["next_pr"])
+        self.assertEqual(manifest["plans"], [])
+        self.assertEqual([head for head, _ in self.api.appended], [FIRST])
 
     def test_writer_receipt_advances_cursor_despite_failed_proof_and_unstarted_next_writer(self):
         with tempfile.TemporaryDirectory() as first:
