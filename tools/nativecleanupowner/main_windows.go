@@ -40,7 +40,7 @@ const commandAllowance = 5 * time.Second
 const cleanupReserve = 4 * time.Minute
 const ownerBudget = 15 * time.Minute
 const captureLimit = 64 << 20
-const setupDiagnosticLimit = 512
+const helperDiagnosticLimit = 512
 
 type configuration struct {
 	Root, Manifest, ManifestSHA, Verifier, VerifierSHA, SourceSHA, PolicySHA string
@@ -350,6 +350,9 @@ func (d *driver) launchBudget() (time.Duration, error) {
 }
 func (d *driver) ownedCommand(ctx context.Context, label, tool string, args ...string) commandResult {
 	r := d.execute(ctx, label, d.cfg.Root, d.env, tool, args...)
+	if r.Err != nil {
+		r.Err = fmt.Errorf("%s: %w", label, r.Err)
+	}
 	// The fixed setup/finally helper has no semantic failure class. A collected
 	// nonzero exit proves joining, not that its custody or inspection was safe.
 	if (label == "setup" || label == "finally") && (r.Err != nil || !r.Joined || r.Status != 0) {
@@ -434,9 +437,8 @@ func (d *driver) execute(ctx context.Context, label, dir string, env []string, t
 	r.Joined = launchErr == nil && err == nil && cleanupErr == nil && drainErr == nil && writerCloseErr == nil && d.remaining() > 0
 	r.CollectedExit = r.Joined && r.Err == nil && waitErr != nil
 	r.Err = errors.Join(r.Err, waitErr, err, cleanupErr, drainErr, writerCloseErr)
-	// Report setup-only evidence from the completed drain. It stays on
-	// owner stderr and cannot supply original control or subject evidence.
-	if label == "setup" && r.CollectedExit && len(streams[1].capture.prefix) != 0 {
+	// Quote helper diagnostics only after observing the exit and joining the drains.
+	if r.CollectedExit && len(streams[1].capture.prefix) != 0 {
 		r.Err = fmt.Errorf("%w (helper stderr prefix %q)", r.Err, streams[1].capture.prefix)
 	}
 	if !r.Joined {
@@ -504,6 +506,7 @@ func (s *stream) drain() {
 func (d *driver) openStreams(label string, cmd *exec.Cmd) ([]*stream, error) {
 	var streams []*stream
 	d.sequence++
+	captureHelperDiagnostic := label == "setup" || label == "verify" || label == "audit" || label == "finally"
 	if label != "subject" && label != "setup" {
 		label = fmt.Sprintf("%s-%d", label, d.sequence)
 	}
@@ -520,8 +523,8 @@ func (d *driver) openStreams(label string, cmd *exec.Cmd) ([]*stream, error) {
 			return nil, errors.Join(err, f.Close(), closeUnstarted(streams))
 		}
 		output := &capture{file: f}
-		if label == "setup" && suffix == "stderr" {
-			output.prefix = make([]byte, 0, setupDiagnosticLimit)
+		if captureHelperDiagnostic && suffix == "stderr" {
+			output.prefix = make([]byte, 0, helperDiagnosticLimit)
 		}
 		streams = append(streams, &stream{reader: rd, writer: wr, capture: output, done: make(chan error, 1)})
 	}
