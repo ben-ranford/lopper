@@ -103,6 +103,11 @@ func TestProveFunctionStorageRejectsPossibleStartupInvocation(t *testing.T) {
 			err:   "nonconstant package assignment",
 		},
 		{
+			name:  "ordinary statement in explicit init",
+			local: "func init() { if false {} }",
+			err:   "unverified startup statement",
+		},
+		{
 			name:   "call through importing package",
 			runner: `package runner; import "fixture/owner"; var invoked = owner.Later()`,
 			err:    "may invoke a callback",
@@ -152,6 +157,12 @@ func TestProveFunctionStorageRejectsUnverifiedGraphOrSource(t *testing.T) {
 		{"wrong typed owner", "unrelated checked source", func(graph *StartupGraph) {
 			graph.Packages[1].Checked = owner
 		}},
+		{"duplicate package", "missing or duplicate startup package", func(graph *StartupGraph) {
+			graph.Packages = append(graph.Packages, graph.Packages[0])
+		}},
+		{"cycle", "cycle in startup imports", func(graph *StartupGraph) {
+			graph.Packages[0].Imports = []string{graph.Root}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := StartupGraph{Root: withRunner.Root, Packages: append([]StartupPackage(nil), withRunner.Packages...)}
@@ -184,8 +195,76 @@ var replace = strings.NewReplacer("a", "b")
 	}
 	withStrings := withoutStrings
 	withStrings.Packages[1].Imports = append(withStrings.Packages[1].Imports, "strings")
+	withStrings.Packages[0].Imports = []string{"strings"}
 	withStrings.Packages = append(withStrings.Packages, StartupPackage{Path: "strings"})
 	if _, err := ProveFunctionStorage(comparison, withStrings, withStrings); err != nil {
 		t.Fatalf("constructor-only import is not callback-reachable: %v", err)
 	}
+}
+
+func TestStartupProofDoesNotAdmitAbsentOrUnstoredCallback(t *testing.T) {
+	owner := checked(t, "fixture/owner", ownerSource, importer.Default())
+	comparison := ownerComparison(t, owner, owner)
+	graph := startupGraph(owner, nil)
+	_, err := ProveFunctionStorage(Comparison{}, graph, graph)
+	wantError(t, err, "no compared function values")
+
+	missing := StartupGraph{Root: "fixture/other", Packages: []StartupPackage{{Path: "fixture/other"}}}
+	_, err = ProveFunctionStorage(comparison, graph, missing)
+	wantError(t, err, "no verified startup declaration")
+
+	duplicate := comparison
+	duplicate.FunctionBodies = append(append([]SourcePair(nil), duplicate.FunctionBodies...), duplicate.FunctionBodies[0])
+	_, err = ProveFunctionStorage(duplicate, graph, graph)
+	wantError(t, err, "duplicate stored function")
+
+	withoutStorage := `package owner; func mapper(value int) int { return value + 2 }`
+	newOwner := checked(t, "fixture/owner", withoutStorage, importer.Default())
+	location, err := newOwner.location(newOwner.functions["mapper"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	comparison.FunctionBodies[0].After = location
+	_, err = ProveFunctionStorage(comparison, graph, startupGraph(newOwner, nil))
+	wantError(t, err, "startup does not store")
+}
+
+func TestStartupProofChecksCandidateFunctionTypes(t *testing.T) {
+	const path = "fixture/owner"
+	left := checked(t, path, "package owner; var Store = mapper; func mapper(int) {}", importer.Default())
+	right := checked(t, path, "package owner; var Store = mapper; func mapper(string) {}", importer.Default())
+	leftLocation, err := left.location(left.functions["mapper"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightLocation, err := right.location(right.functions["mapper"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	compared := Comparison{FunctionBodies: []SourcePair{{Symbols: pair(path, "mapper", path, "mapper"), Before: leftLocation, After: rightLocation}}}
+	_, err = ProveFunctionStorage(compared, startupGraph(left, nil), startupGraph(right, nil))
+	wantError(t, err, "startup function signatures differ")
+}
+
+func TestStartupProofChecksImportedStorageBindings(t *testing.T) {
+	const source = `package owner
+var Config = Callback
+func Callback(value int) int { return value }
+`
+	const consumer = `package runner; import "fixture/owner"; var Stored = []any{owner.Callback, owner.Callback}`
+	const ownerPath = "fixture/owner"
+	owner := checked(t, ownerPath, source, importer.Default())
+	comparison, err := CompareForms([]*Package{owner}, []*Package{owner}, []Pair{pair(ownerPath, "Config", ownerPath, "Config")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := startupGraph(owner, runnerSource(t, source, consumer))
+	wrongType := strings.Replace(source, "Callback(value int) int", "Callback(value string) string", 1)
+	_, err = ProveFunctionStorage(comparison, valid, startupGraph(owner, runnerSource(t, wrongType, consumer)))
+	wantError(t, err, "startup reference signature differs")
+
+	unbound := runnerSource(t, source, consumer)
+	delete(unbound.sources, "source.go")
+	_, err = ProveFunctionStorage(comparison, valid, startupGraph(owner, unbound))
+	wantError(t, err, "invalid compiler source span")
 }

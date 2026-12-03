@@ -36,6 +36,11 @@ func init() { deps.ModulePath = "example" }
 		{`"example"`, `"other"`, "explicit init bytes differ"},
 		{"[]testing.InternalExample{}", "make([]testing.InternalExample, 0)", "not a noncalling composite"},
 		{"func init()", "var extra = 1; func init()", "unsupported generated test-main variable inventory"},
+		{"var examples =", "var unexpected =", "missing generated registry examples"},
+		{"[]testing.InternalExample{}", "[1]testing.InternalExample{}", "is not a slice"},
+		{"[]testing.InternalExample{}", "[]testing.InternalTest{}", "is not the expected standard testing type"},
+		{"func init() { deps.ModulePath = \"example\" }", "func helper() { deps.ModulePath = \"example\" }", "explicit init inventory differs"},
+		{"deps.ModulePath = \"example\"", "println(deps.ModulePath)", "explicit init contains an unverified startup statement"},
 	} {
 		after := checked(t, "fixture.test", strings.Replace(original, c.from, c.to, 1), imports)
 		result, err := VerifyGeneratedStartup(before, after)
@@ -47,6 +52,12 @@ func init() { deps.ModulePath = "example" }
 			t.Fatalf("expected %q rejection: %#v %v", c.want, result, err)
 		}
 	}
+	_, err = VerifyGeneratedStartup(nil, before)
+	wantError(t, err, "base generated test main: unsupported generated test-main variable inventory")
+	unbound := checked(t, "fixture.test", original, imports)
+	delete(unbound.sources, "source.go")
+	_, err = VerifyGeneratedStartup(before, unbound)
+	wantError(t, err, "invalid compiler source span")
 }
 
 func TestVerifyGeneratedStartupBindsTypedAssignmentEffects(t *testing.T) {
