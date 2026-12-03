@@ -38,6 +38,7 @@ fi
 if [ "${MEMORY_BENCH_STATUS+x}" != x ]; then
 	MEMORY_BENCH_STATUS=".artifacts/memory-bench-status.txt"
 fi
+: "${MEMORY_BENCH_INIT_EVIDENCE_DIR:=}"
 if [ "${MEMORY_BENCH_ENFORCE+x}" != x ]; then
 	MEMORY_BENCH_ENFORCE="1"
 fi
@@ -351,6 +352,24 @@ benchmark_harness_fingerprint() {
 	cleanup_harness_fingerprint;
 	printf "git-hash-object:%s\tgit-hash-object:%s\n" "$fingerprint_value" "$fingerprint_workload_value";
 };
+write_benchmark_initialization_inventory() {
+	init_role="$1";
+	init_pkg="$2";
+	init_selection="$3";
+	init_revision=$(git rev-parse --verify HEAD) || return 1;
+	init_key=$(printf '%s\n' "$init_pkg" | git hash-object --stdin) || return 1;
+	init_environment="$bench_dir/initialization-environment.json";
+	init_graph="$bench_dir/initialization-graph.json";
+	init_inventory="$bench_dir/initialization-inventory.json";
+	if ! GOFLAGS=-buildvcs=false run_validated_go "benchmark $init_role initialization environment for '$init_pkg'" env -json GOVERSION GOHOSTOS GOOS GOARCH GOAMD64 GOARM64 GOEXPERIMENT GOTOOLDIR CGO_ENABLED CGO_CFLAGS CGO_CPPFLAGS CGO_CXXFLAGS CGO_LDFLAGS > "$init_environment" ||
+		! GOFLAGS=-buildvcs=false run_validated_go "benchmark $init_role initialization inputs for '$init_pkg'" list -deps -test -compiled -export -json "$init_pkg" > "$init_graph" ||
+		! "$benchmark_harness_selector_bin" init-inventory "$init_environment" "$init_pkg" "$init_revision" "$init_selection" "$GO_TEST_LDFLAGS" "$expected_go_bin_fingerprint" < "$init_graph" > "$init_inventory"; then
+		return 1;
+	fi;
+	init_destination="$init_evidence_dir/$init_role-$init_revision-$init_key.json";
+	mv -f "$init_inventory" "$init_destination" || return 1;
+	printf 'Benchmark initialization evidence: %s\n' "$init_destination";
+};
 format_benchmark_definition() {
 	invocation_pkg="$1";
 	invocation_selection="$2";
@@ -410,14 +429,18 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/format"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io"
 	"io/fs"
 	"os"
@@ -444,6 +467,9 @@ func main() {
 }
 
 func runHarness() error {
+	if len(os.Args) > 1 && os.Args[1] == "init-inventory" {
+		return runInitializationInventory(os.Args[2:], os.Stdin, os.Stdout)
+	}
 	if len(os.Args) == 3 && os.Args[1] == "validate" {
 		rows, err := validateHarnessEnvelope(os.Stdin, os.Args[2])
 		if err != nil {
@@ -476,6 +502,435 @@ func runHarness() error {
 		return err
 	}
 	return writeHarnessEnvelope(os.Stdout, os.Args[2], rows)
+}
+
+// The initialization inventory is diagnostic, never an admission input. It
+// records the selected compiler inputs and a source-level schedule, including
+// packages whose compiler- or native-generated behavior is opaque.
+type initGraphPackage struct {
+	ImportPath, Name, Dir, ForTest, Export string
+	Standard, Incomplete                   bool
+	Error                                  *struct{ Err string }
+	Module                                 *struct{ GoVersion string }
+	Imports                                []string
+	ImportMap                              map[string]string
+	GoFiles, CompiledGoFiles, CgoFiles, CFiles, CXXFiles, MFiles, HFiles, FFiles,
+	SFiles, SwigFiles, SwigCXXFiles, SysoFiles, EmbedFiles []string
+}
+
+type initEnvironment struct {
+	GOVERSION, GOHOSTOS, GOOS, GOARCH, GOAMD64, GOARM64, GOEXPERIMENT, GOTOOLDIR string
+	CGO_ENABLED, CGO_CFLAGS, CGO_CPPFLAGS, CGO_CXXFLAGS, CGO_LDFLAGS             string
+}
+
+type initInventory struct {
+	Schema              string
+	Package             string
+	Revision            string
+	Selection           string
+	LinkerFlags         string
+	GoBinaryFingerprint string
+	CompilerSHA256      string
+	LinkerSHA256        string
+	Environment         initEnvironment
+	Packages            []initPackageEvidence
+}
+
+type initPackageEvidence struct {
+	Variant      string
+	CompilerPath string
+	Name         string
+	ForTest      string
+	Imports      []string
+	Inputs       []initInputEvidence
+	ExportSHA256 string
+	Opaque       []string
+	Initializers []initStepEvidence
+}
+
+type initInputEvidence struct {
+	Kind, Path, SHA256 string
+}
+
+type initStepEvidence struct {
+	Kind       string
+	Targets    []string
+	File       string
+	Line       int
+	Source     string
+	References []initTypedReference
+}
+
+type initTypedReference struct {
+	Identifier  string
+	Package     string
+	Declaration string
+}
+
+func runInitializationInventory(args []string, graph io.Reader, output io.Writer) error {
+	if len(args) != 6 {
+		return fmt.Errorf("usage: benchharness init-inventory <go-env-json> <tested-package> <revision> <selection> <linker-flags> <go-bin-fingerprint>")
+	}
+	data, err := os.ReadFile(args[0])
+	if err != nil {
+		return err
+	}
+	inventory := initInventory{
+		Schema: "go-test-initialization-v1", Package: args[1], Revision: args[2],
+		Selection: args[3], LinkerFlags: args[4], GoBinaryFingerprint: args[5],
+	}
+	if err := json.Unmarshal(data, &inventory.Environment); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(inventory.Environment.GOVERSION, "go") || inventory.Environment.GOOS == "" ||
+		(inventory.Environment.CGO_ENABLED != "0" && inventory.Environment.CGO_ENABLED != "1") {
+		return fmt.Errorf("missing initialization toolchain identity")
+	}
+	sizes := types.SizesFor("gc", inventory.Environment.GOARCH)
+	if sizes == nil {
+		return fmt.Errorf("unsupported initialization architecture %q", inventory.Environment.GOARCH)
+	}
+	inventory.CompilerSHA256, inventory.LinkerSHA256, err = initToolchainHashes(inventory.Environment)
+	if err != nil {
+		return err
+	}
+	packages, err := readInitGraph(graph)
+	if err != nil {
+		return err
+	}
+	order, reachable, err := initPackageSchedule(packages, inventory.Package+".test")
+	if err != nil {
+		return err
+	}
+	for _, pkg := range order {
+		evidence, err := packageInitializationEvidence(pkg, reachable, sizes)
+		if err != nil {
+			return fmt.Errorf("package initialization %s: %w", pkg.ImportPath, err)
+		}
+		inventory.Packages = append(inventory.Packages, evidence)
+	}
+	encoder := json.NewEncoder(output)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(inventory)
+}
+
+func initToolchainHashes(environment initEnvironment) (string, string, error) {
+	if !filepath.IsAbs(environment.GOTOOLDIR) || environment.GOHOSTOS == "" {
+		return "", "", fmt.Errorf("missing initialization tool directory or host identity")
+	}
+	suffix := ""
+	if environment.GOHOSTOS == "windows" {
+		suffix = ".exe"
+	}
+	compiler, err := initFileSHA256(filepath.Join(environment.GOTOOLDIR, "compile"+suffix))
+	if err != nil {
+		return "", "", fmt.Errorf("read initialization compiler: %w", err)
+	}
+	linker, err := initFileSHA256(filepath.Join(environment.GOTOOLDIR, "link"+suffix))
+	if err != nil {
+		return "", "", fmt.Errorf("read initialization linker: %w", err)
+	}
+	return compiler, linker, nil
+}
+
+func initCompilerPath(variant string) string {
+	path, _, _ := strings.Cut(variant, " [")
+	return path
+}
+
+func readInitGraph(input io.Reader) (map[string]*initGraphPackage, error) {
+	decoder := json.NewDecoder(input)
+	packages := make(map[string]*initGraphPackage)
+	for {
+		var pkg initGraphPackage
+		err := decoder.Decode(&pkg)
+		if err == io.EOF {
+			return packages, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if pkg.ImportPath == "" || packages[pkg.ImportPath] != nil {
+			return nil, fmt.Errorf("missing or duplicate Go test package variant %q", pkg.ImportPath)
+		}
+		packages[pkg.ImportPath] = &pkg
+	}
+}
+
+func initPackageSchedule(packages map[string]*initGraphPackage, testMain string) ([]*initGraphPackage, map[string]*initGraphPackage, error) {
+	main := packages[testMain]
+	if main == nil || main.Name != "main" || main.ForTest != "" {
+		return nil, nil, fmt.Errorf("generated test main %q missing", testMain)
+	}
+	reachable := make(map[string]*initGraphPackage)
+	queue := []string{testMain}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		pkg := packages[id]
+		if pkg == nil || pkg.Incomplete || pkg.Error != nil {
+			return nil, nil, fmt.Errorf("missing or incomplete test dependency variant %q", id)
+		}
+		path := initCompilerPath(id)
+		if seen := reachable[path]; seen != nil {
+			if seen == pkg {
+				continue
+			}
+			return nil, nil, fmt.Errorf("ambiguous linked variants of %q", path)
+		}
+		reachable[path] = pkg
+		queue = append(queue, pkg.Imports...)
+	}
+	sorted := make([]*initGraphPackage, 0, len(reachable))
+	for _, pkg := range reachable {
+		sorted = append(sorted, pkg)
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		return initCompilerPath(sorted[i].ImportPath) < initCompilerPath(sorted[j].ImportPath)
+	})
+	order := make([]*initGraphPackage, 0, len(sorted))
+	initialized := make(map[string]bool, len(sorted))
+	for len(order) < len(sorted) {
+		previous := len(order)
+		for _, pkg := range sorted {
+			if initialized[pkg.ImportPath] || !initDependenciesReady(pkg, initialized) {
+				continue
+			}
+			order = append(order, pkg)
+			initialized[pkg.ImportPath] = true
+			break
+		}
+		if len(order) == previous {
+			return nil, nil, fmt.Errorf("cyclic linked initialization graph")
+		}
+	}
+	return order, reachable, nil
+}
+
+func initDependenciesReady(pkg *initGraphPackage, initialized map[string]bool) bool {
+	for _, id := range pkg.Imports {
+		if !initialized[id] {
+			return false
+		}
+	}
+	return true
+}
+
+type initInputGroup struct {
+	kind  string
+	files []string
+}
+
+func initInputGroups(pkg *initGraphPackage) []initInputGroup {
+	return []initInputGroup{
+		{"compiled-go", pkg.CompiledGoFiles}, {"go", pkg.GoFiles}, {"cgo", pkg.CgoFiles},
+		{"c", pkg.CFiles}, {"cxx", pkg.CXXFiles}, {"m", pkg.MFiles}, {"header", pkg.HFiles},
+		{"fortran", pkg.FFiles}, {"assembly", pkg.SFiles}, {"swig", pkg.SwigFiles},
+		{"swig-cxx", pkg.SwigCXXFiles}, {"system-object", pkg.SysoFiles}, {"embed", pkg.EmbedFiles},
+	}
+}
+
+func initSourcePath(pkg *initGraphPackage, kind, name string, index int) (string, string, error) {
+	if !filepath.IsAbs(name) {
+		if !fs.ValidPath(filepath.ToSlash(name)) || name == "." {
+			return "", "", fmt.Errorf("invalid compiler input path %q", name)
+		}
+		return filepath.Join(pkg.Dir, name), filepath.ToSlash(name), nil
+	}
+	rel, err := filepath.Rel(pkg.Dir, name)
+	if err == nil && filepath.IsLocal(rel) && rel != "." {
+		return name, filepath.ToSlash(rel), nil
+	}
+	// go list supplies content-addressed paths for generated test/cgo source.
+	// Name those files by compiler input position and bind the actual bytes.
+	if kind != "compiled-go" && kind != "go" {
+		return "", "", fmt.Errorf("unexpected absolute compiler input %q", name)
+	}
+	return name, fmt.Sprintf("@generated/%s/%04d", kind, index), nil
+}
+
+func initFileSHA256(name string) (_ string, err error) {
+	file, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("non-regular compiler input %q", name)
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func packageInitializationEvidence(pkg *initGraphPackage, reachable map[string]*initGraphPackage, sizes types.Sizes) (initPackageEvidence, error) {
+	evidence := initPackageEvidence{
+		Variant: pkg.ImportPath, CompilerPath: initCompilerPath(pkg.ImportPath), Name: pkg.Name,
+		ForTest: pkg.ForTest, Imports: uniqueInitImports(pkg.Imports),
+	}
+	files, names, err := collectInitInputs(pkg, &evidence)
+	if err != nil {
+		return evidence, err
+	}
+	if pkg.Export != "" {
+		evidence.ExportSHA256, err = initFileSHA256(pkg.Export)
+		if err != nil {
+			return evidence, err
+		}
+	}
+	if pkg.Standard {
+		evidence.Opaque = append(evidence.Opaque, "toolchain package: compiler/runtime implementation outside source-level inventory")
+		return evidence, nil
+	}
+	if len(pkg.CgoFiles) > 0 || len(pkg.SwigFiles)+len(pkg.SwigCXXFiles) > 0 {
+		evidence.Opaque = append(evidence.Opaque, "cgo or generated native initialization outside source-level inventory")
+		return evidence, nil
+	}
+	if len(pkg.SFiles)+len(pkg.SysoFiles) > 0 {
+		evidence.Opaque = append(evidence.Opaque, "assembly or system object behavior outside source-level inventory")
+	}
+	evidence.Initializers, err = typedPackageInitializers(pkg, reachable, sizes, files, names)
+	return evidence, err
+}
+
+func uniqueInitImports(imports []string) []string {
+	unique := make(map[string]bool, len(imports))
+	for _, path := range imports {
+		unique[path] = true
+	}
+	ordered := make([]string, 0, len(unique))
+	for path := range unique {
+		ordered = append(ordered, path)
+	}
+	sort.Strings(ordered)
+	return ordered
+}
+
+func collectInitInputs(pkg *initGraphPackage, evidence *initPackageEvidence) ([]string, map[string]string, error) {
+	files := make([]string, 0, len(pkg.CompiledGoFiles))
+	names := make(map[string]string)
+	hashes := make(map[string]string)
+	for _, group := range initInputGroups(pkg) {
+		for index, name := range group.files {
+			absolute, label, err := initSourcePath(pkg, group.kind, name, index)
+			if err != nil {
+				return nil, nil, err
+			}
+			hash := hashes[absolute]
+			if hash == "" {
+				hash, err = initFileSHA256(absolute)
+				if err != nil {
+					return nil, nil, err
+				}
+				hashes[absolute] = hash
+			}
+			evidence.Inputs = append(evidence.Inputs, initInputEvidence{group.kind, label, hash})
+			if group.kind == "compiled-go" || (group.kind == "go" && len(pkg.CompiledGoFiles) == 0) {
+				files = append(files, absolute)
+				names[absolute] = label
+			}
+		}
+	}
+	return files, names, nil
+}
+
+func typedPackageInitializers(pkg *initGraphPackage, reachable map[string]*initGraphPackage, sizes types.Sizes, files []string, names map[string]string) ([]initStepEvidence, error) {
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no selected Go compiler inputs")
+	}
+	positions := token.NewFileSet()
+	parsed := make([]*ast.File, 0, len(files))
+	for _, name := range files {
+		node, err := parser.ParseFile(positions, name, nil, parser.ParseComments)
+		if err != nil {
+			return nil, err
+		}
+		parsed = append(parsed, node)
+	}
+	importer := importer.ForCompiler(positions, "gc", func(path string) (io.ReadCloser, error) {
+		if variant := pkg.ImportMap[path]; variant != "" {
+			path = initCompilerPath(variant)
+		}
+		dependency := reachable[path]
+		if dependency == nil || dependency.Export == "" {
+			return nil, fmt.Errorf("missing export data for linked import %q", path)
+		}
+		return os.Open(dependency.Export)
+	})
+	config := types.Config{Importer: importer, Sizes: sizes}
+	if pkg.Module != nil && pkg.Module.GoVersion != "" {
+		config.GoVersion = "go" + pkg.Module.GoVersion
+	}
+	info := types.Info{Uses: make(map[*ast.Ident]types.Object)}
+	if _, err := config.Check(initCompilerPath(pkg.ImportPath), positions, parsed, &info); err != nil {
+		return nil, err
+	}
+	return orderedInitSteps(positions, parsed, names, &info)
+}
+
+func orderedInitSteps(positions *token.FileSet, parsed []*ast.File, names map[string]string, info *types.Info) ([]initStepEvidence, error) {
+	steps := make([]initStepEvidence, 0, len(info.InitOrder))
+	for _, initializer := range info.InitOrder {
+		targets := make([]string, 0, len(initializer.Lhs))
+		for _, lhs := range initializer.Lhs {
+			targets = append(targets, lhs.Name())
+		}
+		step, err := newInitStep("variable", targets, initializer.Rhs, positions, names, info)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, step)
+	}
+	for _, file := range parsed {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Name.Name != "init" {
+				continue
+			}
+			step, err := newInitStep("init-function", []string{"init"}, fn, positions, names, info)
+			if err != nil {
+				return nil, err
+			}
+			steps = append(steps, step)
+		}
+	}
+	return steps, nil
+}
+
+func newInitStep(kind string, targets []string, node ast.Node, positions *token.FileSet, names map[string]string, info *types.Info) (initStepEvidence, error) {
+	var source bytes.Buffer
+	if err := format.Node(&source, positions, node); err != nil {
+		return initStepEvidence{}, err
+	}
+	// Ignore //line directives for file identity and order. The actual
+	// compiler input names and bytes are already bound in Inputs.
+	position := positions.PositionFor(node.Pos(), false)
+	label := names[position.Filename]
+	if label == "" {
+		return initStepEvidence{}, fmt.Errorf("initializer position is outside the selected inputs")
+	}
+	step := initStepEvidence{Kind: kind, Targets: targets, File: label, Line: position.Line, Source: source.String()}
+	ast.Inspect(node, func(node ast.Node) bool {
+		id, ok := node.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		object := info.Uses[id]
+		if object != nil && object.Pkg() != nil {
+			step.References = append(step.References, initTypedReference{
+				Identifier: id.Name, Package: object.Pkg().Path(),
+				Declaration: types.ObjectString(object, (*types.Package).Path),
+			})
+		}
+		return true
+	})
+	return step, nil
 }
 
 func benchmarkHarnessManifest(dir, kind string, stdin *os.File, metadata harnessPackage, selection *regexp.Regexp) ([]string, error) {
@@ -1670,6 +2125,13 @@ done < "$bench_definitions_tmp";
 if ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit" >/dev/null); then
 	fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
 fi;
+init_evidence_dir="";
+if [ -n "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ]; then
+	if ! mkdir -p "$MEMORY_BENCH_INIT_EVIDENCE_DIR" ||
+		! init_evidence_dir=$(cd "$MEMORY_BENCH_INIT_EVIDENCE_DIR" && pwd -P); then
+		fail_invalid_memory_gate "benchmark initialization evidence directory could not be prepared.";
+	fi;
+fi;
 while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint workload_fingerprint; do
 	if ! base_fingerprints=$(cd "$base_tree" && benchmark_harness_fingerprint "$bench_pkg" "$bench_selection"); then
 		fail_invalid_memory_gate "base benchmark harness fingerprint could not be resolved for package '$bench_pkg'.";
@@ -1677,6 +2139,12 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint w
 	base_harness_fingerprint=$(printf '%s\n' "$base_fingerprints" | cut -f 1);
 	base_workload_fingerprint=$(printf '%s\n' "$base_fingerprints" | cut -f 2);
 	printf 'Benchmark workload evidence: package=%s selection=%s base=%s head=%s\n' "$bench_pkg" "$bench_selection" "$base_workload_fingerprint" "$workload_fingerprint";
+	if [ -n "$init_evidence_dir" ]; then
+		if ! write_benchmark_initialization_inventory head "$bench_pkg" "$bench_selection" ||
+			! (cd "$base_tree" && write_benchmark_initialization_inventory base "$bench_pkg" "$bench_selection"); then
+			fail_invalid_memory_gate "ordered benchmark initialization evidence could not be resolved for package '$bench_pkg'.";
+		fi;
+	fi;
 	if [ "$base_harness_fingerprint" != "$harness_fingerprint" ]; then
 		if [ "$MEMORY_BENCH_ENFORCE" = "0" ]; then
 			report_harness_change_requires_approval "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
