@@ -56,11 +56,51 @@ run_preflight_git sh -c 'printf "%s\n" "$PPID" >"$CUSTODY_ANCHOR"; exec sleep 60
 	go func() { done <- errors.Join(command.Wait(), output.Close()) }()
 	waitForHookPreflightWitness(t, ready, "outer wait", done, command, probe)
 	waitForHookPreflightWitness(t, anchor, "reader startup", done, command, probe)
-	killPreflightTestProcessGroup(t, command.Process.Pid, syscall.SIGTERM)
+	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("cancel outer supervisor: %v", err)
+	}
 	awaitHookPreflightCancellation(t, done, command)
 	assertHookPreflightStateRemoved(t, state)
 	assertHookPreflightAnchorStopped(t, anchor)
 	if _, err := os.Stat(reentered); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancellation reentered the active supervisor wait: %v", err)
 	}
+}
+
+func TestHookPreflightCancellationDoesNotSignalReapedSupervisor(t *testing.T) {
+	state := t.TempDir()
+	command := exec.CommandContext(t.Context(), "sh", "-c", `. ./hook-config-preflight.sh
+cleanup_preflight_temps() { cleanup_preflight_git; }
+trap cleanup_preflight_git EXIT
+bash() { return 143; }
+wait() {
+	test_status=0
+	command wait "$@" || test_status=$?
+	if [ "${1-}" = "$preflight_runner_pid" ] && [ "$preflight_defer_signals" -eq 1 ]; then
+		[ "$test_status" -eq 143 ] || exit 99
+		# Deliver the deferred signal after the real wait consumed the status.
+		preflight_signal_status=143
+		preflight_handle_signal
+	fi
+	return "$test_status"
+}
+kill() {
+	if [ "$1" = -TERM ] && [ "$2" = "$preflight_runner_pid" ]; then
+		printf x >"$TMPDIR/signalled-runner"
+		return 0
+	fi
+	command kill "$@"
+}
+run_preflight_git true
+`, "sh")
+	command.Env = append(os.Environ(), "TMPDIR="+state)
+	output, err := command.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 143 {
+		t.Fatalf("want cancellation status 143, got %v\n%s", err, output)
+	}
+	if _, err := os.Stat(filepath.Join(state, "signalled-runner")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cleanup did not skip the reaped supervisor: %v", err)
+	}
+	assertHookPreflightStateRemoved(t, state)
 }

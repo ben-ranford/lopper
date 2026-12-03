@@ -36,17 +36,29 @@ wait_preflight_child() {
 		fi
 		preflight_wait_status=0
 		wait "$preflight_wait_pid" || preflight_wait_status=$?
-		if [ "${1-}" = defer ] && [ -n "$preflight_pending_signal" ]; then
-			break
-		fi
-		# A missing child is already reaped. Do not mistake a reused PID for
-		# ownership of the process that wait was asked to reap.
-		[ "$preflight_wait_status" -ne 127 ] || break
+		[ "${1-}" != defer ] || break
+		[ "$preflight_wait_status" -gt 128 ] || break
 		# A trapped signal can interrupt wait without reaping a live child.
 		# Keep ownership until it exits so cleanup cannot strand its temp state.
 		kill -0 "$preflight_wait_pid" 2>/dev/null || break
 	done
 	return "$preflight_wait_status"
+}
+
+preflight_runner_is_active() {
+	# Use the current shell's job table. A PID probe cannot establish ownership,
+	# and jobs -p can include a reaped child on some shells.
+	LC_ALL=C jobs -l >"$preflight_state_dir/supervisor-jobs" || return 1
+	while read -r preflight_job preflight_marker preflight_job_pid preflight_job_state _; do
+		case "$preflight_job" in '['*[0-9]']'*) ;; *) continue ;; esac
+		case "$preflight_marker" in
+			+|-) : ;;
+			*) preflight_job_state=$preflight_job_pid; preflight_job_pid=$preflight_marker ;;
+		esac
+		[ "$preflight_job_pid" = "$preflight_runner_pid" ] || continue
+		case "$preflight_job_state" in Running|Stopped) return 0 ;; esac
+	done <"$preflight_state_dir/supervisor-jobs"
+	return 1
 }
 
 cleanup_preflight_git() {
@@ -326,7 +338,9 @@ exit "$status"
 	# A trap running inside the wait must not start a second wait for the same
 	# child. Handle cancellation after the interrupted wait returns.
 	wait_preflight_child defer || status=$?
-	if [ "$status" -le 128 ]; then
+	# A signal status can also be the outcome of a completed wait. Enter
+	# cancellation with the runner PID only if the shell still owns a live job.
+	if [ "$status" -le 128 ] || [ -z "$preflight_pending_signal" ] || ! preflight_runner_is_active; then
 		preflight_runner_pid=
 	fi
 	preflight_defer_signals=0
