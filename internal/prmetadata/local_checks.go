@@ -80,6 +80,7 @@ type markdownBlock struct {
 	preformatted    []int
 	rawHTMLEnd      string
 	ordinaryHTML    bool
+	table           bool
 	referenceLines  int
 	references      map[string]struct{}
 	linkLabels      int
@@ -100,6 +101,9 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 	if b.ordinaryHTML {
 		return b.skipRawHTMLLine(content, following) || preformatted
 	}
+	if b.continueTable(content) {
+		return preformatted || b.danglingComment
+	}
 	if !b.comment {
 		content = b.startContainers(content)
 	}
@@ -110,12 +114,22 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 		b.paragraph = false
 		return true
 	}
-	startsComment := markdownCommentBlock.MatchString(content)
-	b.paragraph = !b.rawComment && !startsComment && !markdownBlankLine(content) && !markdownParagraphBreak(content)
-	if markdownATXHeading.MatchString(content) {
+	return b.skipInlineParagraph(content, following) || preformatted
+}
+
+func (b *markdownBlock) skipInlineParagraph(line string, following []string) bool {
+	if !b.comment && b.startsTable(line, following) {
+		// The declaration must occupy its own source line. Inline markup
+		// in a table cell cannot affect that declaration on another row.
+		b.table, b.paragraph = true, false
+		return b.danglingComment
+	}
+	startsComment := markdownCommentBlock.MatchString(line)
+	b.paragraph = !b.rawComment && !startsComment && !markdownBlankLine(line) && !markdownParagraphBreak(line)
+	if markdownATXHeading.MatchString(line) {
 		following = nil
 	}
-	return b.skipComments(content, following, startsComment) || preformatted
+	return b.skipComments(line, following, startsComment)
 }
 
 func (b *markdownBlock) skipContinuingBlock(line, content string, following []string) bool {
@@ -308,8 +322,8 @@ func hasInlineCommentEnd(line string, following []string) bool {
 	if strings.Contains(line, "-->") {
 		return true
 	}
-	for _, next := range following {
-		if breaksMarkdownParagraph(strings.TrimSuffix(next, "\r")) {
+	for i, next := range following {
+		if endsInlineParagraph(strings.TrimSuffix(next, "\r"), following[i+1:]) {
 			break
 		}
 		if strings.Contains(next, "-->") {
@@ -333,9 +347,9 @@ func markdownParagraphBreak(line string) bool {
 func markdownParagraphSource(line string, following []string) string {
 	var source strings.Builder
 	source.WriteString(line)
-	for _, next := range following {
+	for i, next := range following {
 		next = strings.TrimSuffix(next, "\r")
-		if breaksMarkdownParagraph(next) {
+		if endsInlineParagraph(next, following[i+1:]) {
 			break
 		}
 		source.WriteByte('\n')
@@ -361,7 +375,7 @@ func closingCodeSpan(line string, following []string) inlineEnd {
 	}
 	for i, next := range following {
 		next = strings.TrimSuffix(next, "\r")
-		if breaksMarkdownParagraph(next) {
+		if endsInlineParagraph(next, following[i+1:]) {
 			break
 		}
 		if column := matchingBackticks(next, width); column >= 0 {

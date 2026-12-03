@@ -67,6 +67,11 @@ func (h htmlLookahead) content(index int) string {
 	return line
 }
 
+func (h htmlLookahead) endsParagraph(line string, index int) bool {
+	return breaksMarkdownParagraph(line) ||
+		index+1 < len(h.lines) && startsMarkdownTable(line, h.content(index+1))
+}
+
 func (b *markdownBlock) closingInlineHTML(line string, following []string) (inlineEnd, bool) {
 	view := htmlLookahead{lines: following, block: b}
 	if end, found := closingSpecialHTML(line, view, false); found {
@@ -88,7 +93,7 @@ func closingHTMLTag(line string, following htmlLookahead, raw bool) (inlineEnd, 
 	}
 	for i := range following.lines {
 		next := following.content(i)
-		if !raw && breaksMarkdownParagraph(next) {
+		if !raw && following.endsParagraph(next, i) {
 			break
 		}
 		column, stopped := search.endColumn(next)
@@ -161,7 +166,7 @@ func closingSpecialHTML(line string, following htmlLookahead, raw bool) (inlineE
 	}
 	for i := range following.lines {
 		next := following.content(i)
-		if markdownBlankLine(next) || !raw && breaksMarkdownParagraph(next) {
+		if markdownBlankLine(next) || !raw && following.endsParagraph(next, i) {
 			break
 		}
 		if at := strings.Index(next, delimiter); at >= 0 {
