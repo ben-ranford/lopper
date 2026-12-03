@@ -26,38 +26,38 @@ const (
 	maxCompilerExport = 64 << 20
 )
 
-func (side *compilerSide) loadPackage(ctx context.Context, variant string) (*benchinit.Package, error) {
-	entry, ok := side.variants[variant]
+func (cs *compilerSide) loadPackage(ctx context.Context, variant string) (*benchinit.Package, error) {
+	entry, ok := cs.variants[variant]
 	if !ok || len(entry.Opaque) > 0 {
 		return nil, fmt.Errorf("no supported Go source inventory for %s", variant)
 	}
-	if checked := side.checked[entry.CompilerPath]; checked != nil {
+	if checked := cs.checked[entry.CompilerPath]; checked != nil {
 		return checked, nil
 	}
-	pkg := side.graph[variant]
-	files, err := side.readSources(ctx, pkg, entry)
+	pkg := cs.graph[variant]
+	files, err := cs.readSources(ctx, pkg, entry)
 	if err != nil {
 		return nil, err
 	}
 	config := types.Config{
-		Sizes:     types.SizesFor("gc", side.inventory.Environment["GOARCH"]),
-		GoVersion: side.inventory.Environment["GOVERSION"],
+		Sizes:     types.SizesFor("gc", cs.inventory.Environment["GOARCH"]),
+		GoVersion: cs.inventory.Environment["GOVERSION"],
 	}
 	if pkg.Module != nil && pkg.Module.GoVersion != "" {
 		config.GoVersion = "go" + pkg.Module.GoVersion
 	}
 	config.Importer = importer.ForCompiler(token.NewFileSet(), "gc", func(importPath string) (io.ReadCloser, error) {
-		return side.readExport(pkg, importPath)
+		return cs.readExport(pkg, importPath)
 	})
 	checked, err := benchinit.CheckPackage(entry.CompilerPath, files, config)
 	if err != nil {
 		return nil, err
 	}
-	side.checked[entry.CompilerPath] = checked
+	cs.checked[entry.CompilerPath] = checked
 	return checked, nil
 }
 
-func (side *compilerSide) readSources(ctx context.Context, pkg compilerPackage, entry packageRecord) ([]benchinit.Source, error) {
+func (cs *compilerSide) readSources(ctx context.Context, pkg compilerPackage, entry packageRecord) ([]benchinit.Source, error) {
 	kind, names := "compiled-go", pkg.CompiledGoFiles
 	if len(names) == 0 {
 		kind, names = "go", pkg.GoFiles
@@ -73,7 +73,7 @@ func (side *compilerSide) readSources(ctx context.Context, pkg compilerPackage, 
 	}
 	files := make([]benchinit.Source, 0, len(names))
 	for index, name := range names {
-		next, err := side.readSource(ctx, pkg, name, records[index], kind, index)
+		next, err := cs.readSource(ctx, pkg, name, records[index], kind, index)
 		if err != nil {
 			return nil, fmt.Errorf("source %s in %s: %w", records[index].Path, entry.Variant, err)
 		}
@@ -82,7 +82,7 @@ func (side *compilerSide) readSources(ctx context.Context, pkg compilerPackage, 
 	return files, nil
 }
 
-func (side *compilerSide) readSource(ctx context.Context, pkg compilerPackage, name string, record inputRecord, kind string, index int) (benchinit.Source, error) {
+func (cs *compilerSide) readSource(ctx context.Context, pkg compilerPackage, name string, record inputRecord, kind string, index int) (benchinit.Source, error) {
 	generated := false
 	relative := filepath.ToSlash(name)
 	if filepath.IsAbs(name) {
@@ -100,13 +100,13 @@ func (side *compilerSide) readSource(ctx context.Context, pkg compilerPackage, n
 	var data []byte
 	var err error
 	if generated {
-		if pkg.ImportPath != side.inventory.Package+".test" || pkg.Name != "main" {
+		if pkg.ImportPath != cs.inventory.Package+".test" || pkg.Name != "main" {
 			return benchinit.Source{}, fmt.Errorf("unsupported generated source outside the test main")
 		}
 		data, err = safeio.ReadRegularFileLimit(name, maxCompilerSource)
 		relative += ".go"
 	} else {
-		data, err = side.readGitSource(ctx, pkg.Dir, relative)
+		data, err = cs.readGitSource(ctx, pkg.Dir, relative)
 	}
 	if err != nil {
 		return benchinit.Source{}, err
@@ -118,8 +118,8 @@ func (side *compilerSide) readSource(ctx context.Context, pkg compilerPackage, n
 	return benchinit.Source{Name: relative, Bytes: data, SHA256: digest}, nil
 }
 
-func (side *compilerSide) readGitSource(ctx context.Context, dir, file string) ([]byte, error) {
-	tree, err := filepath.Abs(side.input.tree)
+func (cs *compilerSide) readGitSource(ctx context.Context, dir, file string) ([]byte, error) {
+	tree, err := filepath.Abs(cs.input.tree)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func (side *compilerSide) readGitSource(ctx context.Context, dir, file string) (
 	if err != nil || !filepath.IsLocal(relative) {
 		return nil, fmt.Errorf("selected compiler source is outside the requested Git checkout")
 	}
-	object := side.input.revision + ":" + path.Join(filepath.ToSlash(relative), file)
+	object := cs.input.revision + ":" + path.Join(filepath.ToSlash(relative), file)
 	info, err := gitObjectOutput(ctx, tree, "cat-file", "-s", object)
 	if err != nil {
 		return nil, fmt.Errorf("missing Git source object: %w", err)
@@ -153,13 +153,13 @@ func (side *compilerSide) readGitSource(ctx context.Context, dir, file string) (
 	return data, nil
 }
 
-func (side *compilerSide) readExport(pkg compilerPackage, importPath string) (io.ReadCloser, error) {
+func (cs *compilerSide) readExport(pkg compilerPackage, importPath string) (io.ReadCloser, error) {
 	variant := importPath
 	if mapped := pkg.ImportMap[importPath]; mapped != "" {
 		variant = mapped
 	}
-	dependency, ok := side.variants[variant]
-	compiler := side.graph[variant]
+	dependency, ok := cs.variants[variant]
+	compiler := cs.graph[variant]
 	if !ok || !slices.Contains(pkg.Imports, variant) || compiler.Export == "" || !digestID.MatchString(dependency.ExportSHA256) {
 		return nil, fmt.Errorf("no bound export data for %s", importPath)
 	}

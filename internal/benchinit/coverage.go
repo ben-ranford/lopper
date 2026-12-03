@@ -23,7 +23,7 @@ func VerifyCoverage(packages []*Package, covered []Symbol) error {
 	}
 	for _, symbol := range covered {
 		if !expected[symbol] {
-			return fmt.Errorf("duplicate or unexpected initializer %s", symbol)
+			return fmt.Errorf("duplicate or unexpected initializer %s", symbol.String())
 		}
 		delete(expected, symbol)
 	}

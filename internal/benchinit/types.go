@@ -91,7 +91,8 @@ func structTypeKey(typ *types.Struct) (string, error) {
 		}
 		name := field.Name()
 		if !field.Exported() {
-			name = objectSymbol(field).String()
+			symbol := objectSymbol(field)
+			name = symbol.String()
 		}
 		keys[i] = fmt.Sprintf("%q:%s:%q:%t", name, key, typ.Tag(i), field.Embedded())
 	}

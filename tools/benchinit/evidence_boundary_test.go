@@ -153,7 +153,7 @@ func TestLoadPackageHonorsSelectedSourceOrderAndIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			side := base
 			packageGraph := base.graph[variant]
-			if tc.files != nil {
+			if len(tc.files) != 0 {
 				packageGraph.CompiledGoFiles = tc.files
 			}
 			side.graph = map[string]compilerPackage{variant: packageGraph}

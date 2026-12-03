@@ -126,9 +126,9 @@ type fixtureImporter struct {
 	*types.Package
 }
 
-func (imports fixtureImporter) Import(path string) (*types.Package, error) {
-	if path == imports.Path() {
-		return imports.Package, nil
+func (fi *fixtureImporter) Import(path string) (*types.Package, error) {
+	if path == fi.Path() {
+		return fi.Package, nil
 	}
 	return importer.Default().Import(path)
 }
@@ -155,7 +155,7 @@ func TestVerifyDirectAliasAndRejectLookalike(t *testing.T) {
 	} {
 		facade := checked(t, "fixture/facade",
 			`package facade; import src "fixture/source"; var Missing = `+tc.expression+`; func identity(err error) error { return err }`,
-			fixtureImporter{dependency})
+			&fixtureImporter{dependency})
 		from, to := Symbol{"fixture/facade", "Missing"}, Symbol{"fixture/source", "Missing"}
 		result, err := VerifyAlias([]*Package{facade, target}, from, to)
 		if (err != nil) != tc.wantError {

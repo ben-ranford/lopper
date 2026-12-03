@@ -61,7 +61,11 @@ func BenchmarkRead(b *testing.B) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = binary.Close() })
+	t.Cleanup(func() {
+		if err := binary.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	digest := sha256.New()
 	if _, err := io.Copy(digest, binary); err != nil {
 		t.Fatal(err)

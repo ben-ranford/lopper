@@ -21,7 +21,7 @@ func TestVerifyGeneratedStartupChecksAssignmentsWithoutRequiringTestRegistryEqua
 	if err != nil {
 		t.Fatal(err)
 	}
-	imports := fixtureImporter{dep}
+	imports := &fixtureImporter{dep}
 	const original = `package main
 import ("testing"; "fixture/deps")
 var tests = []testing.InternalTest{{"TestFirst", func(*testing.T){}}}
@@ -69,7 +69,7 @@ var fuzzTargets = []testing.InternalFuzzTarget{}
 var examples = []testing.InternalExample{}
 func init() { deps.Setting = deps.Default }
 `
-	imports := func(path, constant string) fixtureImporter {
+	imports := func(path, constant string) *fixtureImporter {
 		t.Helper()
 		position := token.NewFileSet()
 		const definition = "package deps; type Value interface{}; var Setting Value; const Default = "
@@ -82,7 +82,7 @@ func init() { deps.Setting = deps.Default }
 		if err != nil {
 			t.Fatal(err)
 		}
-		return fixtureImporter{dep}
+		return &fixtureImporter{dep}
 	}
 	before := checked(t, "fixture.test", testMain, imports("fixture/deps", "int8(1)"))
 	for _, c := range []struct{ name, source, importPath, constant string }{

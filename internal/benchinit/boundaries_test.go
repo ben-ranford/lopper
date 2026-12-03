@@ -116,7 +116,7 @@ func Parse(s string) string { return s }
 func Format(s string) string { return s }
 `
 	owner := checked(t, ownerPath, ownerSource, importer.Default())
-	imports := fixtureImporter{fixtureDependency(t, ownerPath, ownerSource)}
+	imports := &fixtureImporter{fixtureDependency(t, ownerPath, ownerSource)}
 	consumer := checked(t, consumerPath, `package consumer
 import "fixture/owner"
 var Text = owner.Text
@@ -212,7 +212,7 @@ func TestChangedInitializerProofRequiresBothSelectedSourceSpans(t *testing.T) {
 	dep := "package dep; var Value = 1"
 	dependency := checked(t, "fixture/dep", dep, importer.Default())
 	consumer := checked(t, "fixture/facade", `package facade; import "fixture/dep"; var Value = dep.Value`,
-		fixtureImporter{fixtureDependency(t, "fixture/dep", dep)})
+		&fixtureImporter{fixtureDependency(t, "fixture/dep", dep)})
 	from, to := Symbol{"fixture/facade", "Value"}, Symbol{"fixture/dep", "Value"}
 	backup := maps.Clone(consumer.sources)
 	delete(consumer.sources, "source.go")
@@ -246,7 +246,7 @@ func TestCertifiedConstructorRequiresSupportedArguments(t *testing.T) {
 		t.Run(tc.path, func(t *testing.T) {
 			const path = "fixture"
 			pkg := checked(t, path, "package fixture; import \""+tc.path+"\"; var result = "+tc.initializer,
-				fixtureImporter{fixtureDependency(t, tc.path, tc.declaration)})
+				&fixtureImporter{fixtureDependency(t, tc.path, tc.declaration)})
 			_, err := CompareForms([]*Package{pkg}, []*Package{pkg}, []Pair{pair(path, "result", path, "result")}, nil)
 			wantError(t, err, tc.want)
 		})

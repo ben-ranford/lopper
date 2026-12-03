@@ -134,13 +134,13 @@ func compilerPath(variant string) string {
 	return name
 }
 
-func (side *compilerSide) bindLinkedPackages() error {
-	for _, entry := range side.inventory.Packages {
-		if err := side.bindPackage(entry); err != nil {
+func (cs *compilerSide) bindLinkedPackages() error {
+	for _, entry := range cs.inventory.Packages {
+		if err := cs.bindPackage(entry); err != nil {
 			return err
 		}
 	}
-	root := side.inventory.Package + ".test"
+	root := cs.inventory.Package + ".test"
 	paths := []string{root}
 	seen := make(map[string]bool)
 	for len(paths) > 0 {
@@ -149,21 +149,21 @@ func (side *compilerSide) bindLinkedPackages() error {
 		if seen[path] {
 			continue
 		}
-		record, ok := side.variants[path]
+		record, ok := cs.variants[path]
 		if !ok {
 			return fmt.Errorf("linked graph is missing package %s", path)
 		}
 		seen[path] = true
 		paths = append(paths, record.Imports...)
 	}
-	if len(seen) != len(side.variants) {
+	if len(seen) != len(cs.variants) {
 		return fmt.Errorf("inventory includes packages outside the linked test graph")
 	}
 	return nil
 }
 
-func (side *compilerSide) bindPackage(entry packageRecord) error {
-	pkg, ok := side.graph[entry.Variant]
+func (cs *compilerSide) bindPackage(entry packageRecord) error {
+	pkg, ok := cs.graph[entry.Variant]
 	if !ok || pkg.Incomplete || pkg.Error != nil || entry.CompilerPath != compilerPath(entry.Variant) ||
 		pkg.Name != entry.Name || pkg.ForTest != entry.ForTest || !sameSet(uniqueGraphImports(pkg.Imports), entry.Imports) {
 		return fmt.Errorf("compiler graph and inventory disagree about %q", entry.Variant)
@@ -171,14 +171,14 @@ func (side *compilerSide) bindPackage(entry packageRecord) error {
 	if (pkg.Standard || hasNativeInputs(pkg)) && len(entry.Opaque) == 0 {
 		return fmt.Errorf("unmarked toolchain or native inputs for %s", entry.Variant)
 	}
-	if _, duplicate := side.byCompiler[entry.CompilerPath]; duplicate {
+	if _, duplicate := cs.byCompiler[entry.CompilerPath]; duplicate {
 		return fmt.Errorf("ambiguous compiler package path %s", entry.CompilerPath)
 	}
 	if err := checkInputRecords(entry); err != nil {
 		return err
 	}
-	side.byCompiler[entry.CompilerPath] = entry.Variant
-	side.variants[entry.Variant] = entry
+	cs.byCompiler[entry.CompilerPath] = entry.Variant
+	cs.variants[entry.Variant] = entry
 	return nil
 }
 

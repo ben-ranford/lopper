@@ -27,7 +27,7 @@ type Symbol struct {
 	Name    string
 }
 
-func (s Symbol) String() string { return s.Package + "." + s.Name }
+func (s *Symbol) String() string { return s.Package + "." + s.Name }
 
 // Location binds both the selected file and the exact source span.
 type Location struct {
@@ -101,38 +101,38 @@ func CheckPackage(packagePath string, sources []Source, config types.Config) (*P
 	return pkg, nil
 }
 
-func (pkg *Package) recordFunctions(file *ast.File) {
+func (p *Package) recordFunctions(file *ast.File) {
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil || fn.Body == nil {
 			continue
 		}
 		if fn.Name.Name == "init" {
-			pkg.initFunctions = append(pkg.initFunctions, fn)
+			p.initFunctions = append(p.initFunctions, fn)
 		} else {
-			pkg.functions[fn.Name.Name] = fn
+			p.functions[fn.Name.Name] = fn
 		}
 	}
 }
 
-func (pkg *Package) parseSource(input Source) (*ast.File, error) {
+func (p *Package) parseSource(input Source) (*ast.File, error) {
 	name := input.Name
 	if !strings.HasSuffix(name, ".go") || path.IsAbs(name) || path.Clean(name) != name ||
 		name == ".." || strings.HasPrefix(name, "../") || strings.Contains(name, "\\") {
 		return nil, fmt.Errorf("invalid compiler input name %q", name)
 	}
 	input.Bytes = append([]byte(nil), input.Bytes...)
-	if _, present := pkg.sources[name]; present || sha256.Sum256(input.Bytes) != input.SHA256 {
+	if _, present := p.sources[name]; present || sha256.Sum256(input.Bytes) != input.SHA256 {
 		return nil, fmt.Errorf("unknown or mismatched source identity for %s", name)
 	}
-	pkg.sources[name] = input
-	return parser.ParseFile(pkg.positions, name, input.Bytes, parser.SkipObjectResolution)
+	p.sources[name] = input
+	return parser.ParseFile(p.positions, name, input.Bytes, parser.SkipObjectResolution)
 }
 
-func (pkg *Package) location(node ast.Node) (Location, error) {
-	first := pkg.positions.PositionFor(node.Pos(), false)
-	last := pkg.positions.PositionFor(node.End(), false)
-	source, ok := pkg.sources[first.Filename]
+func (p *Package) location(node ast.Node) (Location, error) {
+	first := p.positions.PositionFor(node.Pos(), false)
+	last := p.positions.PositionFor(node.End(), false)
+	source, ok := p.sources[first.Filename]
 	if !ok || first.Filename != last.Filename || first.Offset < 0 ||
 		last.Offset <= first.Offset || last.Offset > len(source.Bytes) {
 		return Location{}, fmt.Errorf("invalid compiler source span at %s", first)

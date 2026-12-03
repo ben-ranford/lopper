@@ -88,7 +88,7 @@ func CompareForms(before, after []*Package, initializers, moves []Pair) (Compari
 	for _, pair := range initializers {
 		source, err := comparePair(left, right, pair)
 		if err != nil {
-			return Comparison{}, fmt.Errorf("%s -> %s: %w", pair.Before, pair.After, err)
+			return Comparison{}, fmt.Errorf("%s -> %s: %w", pair.Before.String(), pair.After.String(), err)
 		}
 		result.Initializers = append(result.Initializers, source)
 	}
@@ -107,10 +107,10 @@ func moveIdentities(initializers, moves []Pair) (map[Symbol]Symbol, error) {
 			return nil, fmt.Errorf("missing namespace or name in symbol move")
 		}
 		if old, found := logical[pair.After]; found && old != pair.Before {
-			return nil, fmt.Errorf("ambiguous previous symbol for %s", pair.After)
+			return nil, fmt.Errorf("ambiguous previous symbol for %s", pair.After.String())
 		}
 		if destination, found := targets[pair.Before]; found && destination != pair.After {
-			return nil, fmt.Errorf("ambiguous destination symbol for %s", pair.Before)
+			return nil, fmt.Errorf("ambiguous destination symbol for %s", pair.Before.String())
 		}
 		logical[pair.After], targets[pair.Before] = pair.Before, pair.After
 	}
@@ -143,20 +143,20 @@ func comparePair(left, right *comparisonSide, pair Pair) (SourcePair, error) {
 	return SourcePair{Symbols: pair, Before: oldLocation, After: newLocation}, nil
 }
 
-func (side *comparisonSide) lookup(symbol Symbol) (*Package, initializer, error) {
-	pkg := side.packages[symbol.Package]
+func (cs *comparisonSide) lookup(symbol Symbol) (*Package, initializer, error) {
+	pkg := cs.packages[symbol.Package]
 	if pkg == nil {
-		return nil, initializer{}, fmt.Errorf("no verified package input for %s", symbol)
+		return nil, initializer{}, fmt.Errorf("no verified package input for %s", symbol.String())
 	}
 	init, ok := pkg.initializers[symbol.Name]
 	if !ok {
-		return nil, initializer{}, fmt.Errorf("no single-target initializer for %s", symbol)
+		return nil, initializer{}, fmt.Errorf("no single-target initializer for %s", symbol.String())
 	}
 	return pkg, init, nil
 }
 
-func (side *comparisonSide) initializerForm(symbol Symbol) (form, Location, error) {
-	pkg, init, err := side.lookup(symbol)
+func (cs *comparisonSide) initializerForm(symbol Symbol) (form, Location, error) {
+	pkg, init, err := cs.lookup(symbol)
 	if err != nil {
 		return form{}, Location{}, err
 	}
@@ -168,12 +168,12 @@ func (side *comparisonSide) initializerForm(symbol Symbol) (form, Location, erro
 	if err != nil {
 		return form{}, Location{}, err
 	}
-	value, err := (&evaluation{side: side, pkg: pkg, ordinal: init.ordinal}).expression(init.value.Rhs)
+	value, err := (&evaluation{side: cs, pkg: pkg, ordinal: init.ordinal}).expression(init.value.Rhs)
 	return form{Kind: "initializer", Type: key, Children: []form{value}}, loc, err
 }
 
-func (side *comparisonSide) logicalSymbol(symbol Symbol) Symbol {
-	if old, ok := side.logical[symbol]; ok {
+func (cs *comparisonSide) logicalSymbol(symbol Symbol) Symbol {
+	if old, ok := cs.logical[symbol]; ok {
 		return old
 	}
 	return symbol
@@ -187,7 +187,7 @@ func compareFunctionBindings(before, after *comparisonSide) ([]SourcePair, error
 	for logical, left := range before.funcs {
 		right, ok := after.funcs[logical]
 		if !ok {
-			return nil, fmt.Errorf("missing counterpart for referenced function %s", logical)
+			return nil, fmt.Errorf("missing counterpart for referenced function %s", logical.String())
 		}
 		result = append(result, SourcePair{
 			Symbols: Pair{Before: left.symbol, After: right.symbol}, Before: left.location, After: right.location,
@@ -215,7 +215,7 @@ func VerifyAlias(packages []*Package, alias, target Symbol) (SourcePair, error) 
 	eval := evaluation{side: side, pkg: pkg, ordinal: from.ordinal}
 	variable, ok := eval.object(from.value.Rhs).(*types.Var)
 	if !ok || objectSymbol(variable) != target {
-		return SourcePair{}, fmt.Errorf("%s is not a direct alias of %s", alias, target)
+		return SourcePair{}, fmt.Errorf("%s is not a direct alias of %s", alias.String(), target.String())
 	}
 	if err := eval.checkVariable(variable, destination, to); err != nil {
 		return SourcePair{}, err
@@ -239,23 +239,23 @@ func VerifyAlias(packages []*Package, alias, target Symbol) (SourcePair, error) 
 	return SourcePair{Symbols: Pair{Before: alias, After: target}, Before: first, After: second}, nil
 }
 
-func (eval *evaluation) object(expr ast.Expr) types.Object {
+func (e *evaluation) object(expr ast.Expr) types.Object {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		return eval.pkg.info.Uses[expr]
+		return e.pkg.info.Uses[expr]
 	case *ast.SelectorExpr:
-		if eval.pkg.info.Selections[expr] == nil {
-			return eval.pkg.info.Uses[expr.Sel]
+		if e.pkg.info.Selections[expr] == nil {
+			return e.pkg.info.Uses[expr.Sel]
 		}
 	}
 	return nil
 }
 
-func (eval *evaluation) checkVariable(variable *types.Var, pkg *Package, init initializer) error {
+func (e *evaluation) checkVariable(variable *types.Var, pkg *Package, init initializer) error {
 	if variable.IsField() || variable.Pkg() == nil || variable.Parent() != variable.Pkg().Scope() {
 		return fmt.Errorf("reference is not to a package variable")
 	}
-	if pkg == eval.pkg && init.ordinal >= eval.ordinal {
+	if pkg == e.pkg && init.ordinal >= e.ordinal {
 		return fmt.Errorf("referenced variable is not initialized before the current expression")
 	}
 	key, err := typeKey(variable.Type())

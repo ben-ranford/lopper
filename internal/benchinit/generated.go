@@ -84,20 +84,20 @@ func inspectGeneratedStartup(pkg *Package) (generatedStartup, error) {
 	return result, nil
 }
 
-func (eval *evaluation) inspectGeneratedAssignments(body *ast.BlockStmt) ([]GeneratedAssignment, error) {
-	if err := eval.checkConstantInit(body); err != nil {
+func (e *evaluation) inspectGeneratedAssignments(body *ast.BlockStmt) ([]GeneratedAssignment, error) {
+	if err := e.checkConstantInit(body); err != nil {
 		return nil, err
 	}
 	var result []GeneratedAssignment
 	for _, statement := range body.List {
 		assign := statement.(*ast.AssignStmt)
 		for i, dst := range assign.Lhs {
-			target := eval.object(dst)
+			target := e.object(dst)
 			dstType, err := typeKey(target.Type())
 			if err != nil {
 				return nil, err
 			}
-			constant := eval.pkg.info.Types[ast.Unparen(assign.Rhs[i])]
+			constant := e.pkg.info.Types[ast.Unparen(assign.Rhs[i])]
 			srcType, err := typeKey(constant.Type)
 			if err != nil {
 				return nil, err
@@ -110,17 +110,17 @@ func (eval *evaluation) inspectGeneratedAssignments(body *ast.BlockStmt) ([]Gene
 	return result, nil
 }
 
-func (eval *evaluation) verifyGeneratedRegistry(name, expectedType string) error {
-	item, ok := eval.pkg.initializers[name]
+func (e *evaluation) verifyGeneratedRegistry(name, expectedType string) error {
+	item, ok := e.pkg.initializers[name]
 	if !ok {
 		return fmt.Errorf("missing generated registry %s", name)
 	}
 	expr := ast.Unparen(item.value.Rhs)
 	literal, ok := expr.(*ast.CompositeLit)
-	if !ok || !eval.readOnlyInitializer(literal) {
+	if !ok || !e.readOnlyInitializer(literal) {
 		return fmt.Errorf("registry %s is not a noncalling composite", name)
 	}
-	list, ok := eval.pkg.info.TypeOf(literal).(*types.Slice)
+	list, ok := e.pkg.info.TypeOf(literal).(*types.Slice)
 	if !ok {
 		return fmt.Errorf("registry %s is not a slice", name)
 	}

@@ -49,7 +49,7 @@ func runnerSource(t *testing.T, source, runner string) *Package {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return checked(t, "fixture/runner", runner, fixtureImporter{owner})
+	return checked(t, "fixture/runner", runner, &fixtureImporter{owner})
 }
 
 func TestProveFunctionStorageDoesNotRequireRuntimeBodyEquality(t *testing.T) {

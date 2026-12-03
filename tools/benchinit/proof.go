@@ -125,7 +125,7 @@ func prepareSide(ctx context.Context, side *compilerSide, changed []string, pair
 		}
 		variant, ok := side.byCompiler[id.Package]
 		if !ok {
-			return nil, fmt.Errorf("reviewed reference move %s has no linked package", id)
+			return nil, fmt.Errorf("reviewed reference move %s has no linked package", id.String())
 		}
 		loaded, err := side.loadPackage(ctx, variant)
 		if err != nil {
@@ -153,7 +153,7 @@ func coveredSymbols(pairs []benchinit.Pair, aliases []alias, base bool) ([]bench
 	}
 	for _, alias := range aliases {
 		if !compared[alias.Target] {
-			return nil, fmt.Errorf("alias target %s lacks a paired initializer", alias.Target)
+			return nil, fmt.Errorf("alias target %s lacks a paired initializer", alias.Target.String())
 		}
 		covered = append(covered, alias.Alias)
 	}
@@ -167,7 +167,7 @@ func verifySymbolMoves(moves []benchinit.Pair, callbacks []benchinit.SourcePair)
 	}
 	for _, move := range moves {
 		if !proven[move] {
-			return fmt.Errorf("duplicate or unused reviewed callback mapping %s -> %s", move.Before, move.After)
+			return fmt.Errorf("duplicate or unused reviewed callback mapping %s -> %s", move.Before.String(), move.After.String())
 		}
 		delete(proven, move)
 	}
@@ -217,13 +217,13 @@ func verifyFunctionStorage(ctx context.Context, forms benchinit.Comparison, root
 	return &evidence, nil
 }
 
-func (side *compilerSide) startupGraph(ctx context.Context, root string, forms benchinit.Comparison, base bool) (benchinit.StartupGraph, error) {
+func (cs *compilerSide) startupGraph(ctx context.Context, root string, forms benchinit.Comparison, base bool) (benchinit.StartupGraph, error) {
 	reverse := make(map[string][]string)
 	var todo []string
 	for _, row := range forms.FunctionBodies {
-		todo = append(todo, side.byCompiler[sideSymbol(row.Symbols, base).Package])
+		todo = append(todo, cs.byCompiler[sideSymbol(row.Symbols, base).Package])
 	}
-	for id, pkg := range side.variants {
+	for id, pkg := range cs.variants {
 		for _, imported := range pkg.Imports {
 			reverse[imported] = append(reverse[imported], id)
 		}
@@ -236,14 +236,14 @@ func (side *compilerSide) startupGraph(ctx context.Context, root string, forms b
 			continue
 		}
 		seen[id] = true
-		if _, err := side.loadPackage(ctx, id); err != nil {
+		if _, err := cs.loadPackage(ctx, id); err != nil {
 			return benchinit.StartupGraph{}, err
 		}
 		todo = append(todo, reverse[id]...)
 	}
 	graph := benchinit.StartupGraph{Root: root}
-	for _, pkg := range side.inventory.Packages {
-		entry := benchinit.StartupPackage{Path: pkg.CompilerPath, Checked: side.checked[pkg.CompilerPath]}
+	for _, pkg := range cs.inventory.Packages {
+		entry := benchinit.StartupPackage{Path: pkg.CompilerPath, Checked: cs.checked[pkg.CompilerPath]}
 		for _, imported := range pkg.Imports {
 			entry.Imports = append(entry.Imports, compilerPath(imported))
 		}

@@ -151,7 +151,7 @@ func proveStartup(graph StartupGraph, functions []StoredFunction) (StartupProof,
 	for i := range functions {
 		fn := &functions[i]
 		if bySymbol[fn.Symbol] != nil {
-			return StartupProof{}, fmt.Errorf("duplicate stored function %s", fn.Symbol)
+			return StartupProof{}, fmt.Errorf("duplicate stored function %s", fn.Symbol.String())
 		}
 		if err := bindStartupFunction(nodes[fn.Symbol.Package].Checked, fn); err != nil {
 			return StartupProof{}, err
@@ -170,7 +170,7 @@ func proveStartup(graph StartupGraph, functions []StoredFunction) (StartupProof,
 	}
 	for _, fn := range proof.Functions {
 		if len(fn.StoredAt) == 0 {
-			return StartupProof{}, fmt.Errorf("startup does not store %s", fn.Symbol)
+			return StartupProof{}, fmt.Errorf("startup does not store %s", fn.Symbol.String())
 		}
 	}
 	return proof, nil
@@ -178,18 +178,18 @@ func proveStartup(graph StartupGraph, functions []StoredFunction) (StartupProof,
 
 func bindStartupFunction(pkg *Package, fn *StoredFunction) error {
 	if pkg == nil || pkg.functions[fn.Symbol.Name] == nil {
-		return fmt.Errorf("no verified startup declaration for %s", fn.Symbol)
+		return fmt.Errorf("no verified startup declaration for %s", fn.Symbol.String())
 	}
 	decl := pkg.functions[fn.Symbol.Name]
 	loc, err := pkg.location(decl)
 	if err != nil || loc != fn.Declaration {
-		return fmt.Errorf("startup function source differs for %s", fn.Symbol)
+		return fmt.Errorf("startup function source differs for %s", fn.Symbol.String())
 	}
 	fn.Signature, err = typeKey(pkg.info.Defs[decl.Name].Type())
 	return err
 }
 
-func (proof *StartupProof) checkStartupPackage(node StartupPackage, functions map[Symbol]*StoredFunction) error {
+func (sp *StartupProof) checkStartupPackage(node StartupPackage, functions map[Symbol]*StoredFunction) error {
 	pkg := node.Checked
 	if pkg == nil {
 		return fmt.Errorf("callback-reachable package has no checked startup source")
@@ -211,18 +211,18 @@ func (proof *StartupProof) checkStartupPackage(node StartupPackage, functions ma
 		if err := pkg.recordStoredFunctions(init.Rhs, functions); err != nil {
 			return err
 		}
-		proof.Initializers++
+		sp.Initializers++
 	}
 	for _, init := range pkg.initFunctions {
 		if err := eval.checkConstantInit(init.Body); err != nil {
 			return err
 		}
-		proof.InitFunctions++
+		sp.InitFunctions++
 	}
 	return nil
 }
 
-func (pkg *Package) recordStoredFunctions(expr ast.Expr, functions map[Symbol]*StoredFunction) error {
+func (p *Package) recordStoredFunctions(expr ast.Expr, functions map[Symbol]*StoredFunction) error {
 	var err error
 	ast.Inspect(expr, func(node ast.Node) bool {
 		if err != nil {
@@ -232,10 +232,10 @@ func (pkg *Package) recordStoredFunctions(expr ast.Expr, functions map[Symbol]*S
 		case *ast.FuncLit:
 			return false
 		case *ast.Ident:
-			fn, ok := pkg.info.Uses[node].(*types.Func)
+			fn, ok := p.info.Uses[node].(*types.Func)
 			if ok {
 				if binding := functions[objectSymbol(fn)]; binding != nil {
-					err = pkg.recordStoredFunction(node, fn, binding)
+					err = p.recordStoredFunction(node, fn, binding)
 				}
 			}
 		}
@@ -244,12 +244,12 @@ func (pkg *Package) recordStoredFunctions(expr ast.Expr, functions map[Symbol]*S
 	return err
 }
 
-func (pkg *Package) recordStoredFunction(node *ast.Ident, fn *types.Func, binding *StoredFunction) error {
+func (p *Package) recordStoredFunction(node *ast.Ident, fn *types.Func, binding *StoredFunction) error {
 	key, err := typeKey(fn.Type())
 	if err != nil || key != binding.Signature {
-		return fmt.Errorf("startup reference signature differs for %s", binding.Symbol)
+		return fmt.Errorf("startup reference signature differs for %s", binding.Symbol.String())
 	}
-	loc, err := pkg.location(node)
+	loc, err := p.location(node)
 	if err != nil {
 		return err
 	}
@@ -257,16 +257,16 @@ func (pkg *Package) recordStoredFunction(node *ast.Ident, fn *types.Func, bindin
 	return nil
 }
 
-func (eval *evaluation) checkConstantInit(body *ast.BlockStmt) error {
+func (e *evaluation) checkConstantInit(body *ast.BlockStmt) error {
 	for _, statement := range body.List {
 		assign, ok := statement.(*ast.AssignStmt)
 		if !ok || assign.Tok != token.ASSIGN || len(assign.Lhs) != len(assign.Rhs) {
 			return fmt.Errorf("explicit init contains an unverified startup statement")
 		}
 		for i, dst := range assign.Lhs {
-			variable, ok := eval.object(dst).(*types.Var)
+			variable, ok := e.object(dst).(*types.Var)
 			if !ok || variable.Pkg() == nil || variable.Parent() != variable.Pkg().Scope() ||
-				eval.pkg.info.Types[ast.Unparen(assign.Rhs[i])].Value == nil {
+				e.pkg.info.Types[ast.Unparen(assign.Rhs[i])].Value == nil {
 				return fmt.Errorf("explicit init contains a nonconstant package assignment")
 			}
 		}
