@@ -142,7 +142,8 @@ historical_zero_metrics() {
   encoded_date=$(jq -rn --arg date "$date" '$date | @uri')
   # search_history treats `to` as exclusive, so include the exact analysis
   # timestamp with a one-second-later bound and filter on the exact date below.
-  after_date=$(jq -rn --arg date "$date" '$date | sub("\\+0000$"; "Z") | fromdateiso8601 + 1 | gmtime | strftime("%Y-%m-%dT%H:%M:%SZ")')
+  # SonarCloud requires a numeric UTC offset for this timestamp.
+  after_date=$(jq -rn --arg date "$date" '$date | sub("\\+0000$"; "Z") | fromdateiso8601 + 1 | gmtime | strftime("%Y-%m-%dT%H:%M:%S+0000")')
   encoded_after_date=$(jq -rn --arg date "$after_date" '$date | @uri')
   # The issue and hotspot inventories are branch-current. Historical metrics
   # must separately prove an older source was clean; missing history fails closed.
