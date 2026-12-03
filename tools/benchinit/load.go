@@ -140,7 +140,7 @@ func (side *compilerSide) readGitSource(ctx context.Context, dir, file string) (
 	object := side.input.revision + ":" + path.Join(filepath.ToSlash(relative), file)
 	info, err := gitObjectOutput(ctx, tree, "cat-file", "-s", object)
 	if err != nil {
-		return nil, fmt.Errorf("Git source object is missing: %w", err)
+		return nil, fmt.Errorf("missing Git source object: %w", err)
 	}
 	size, err := strconv.ParseInt(strings.TrimSpace(string(info)), 10, 64)
 	if err != nil || size <= 0 || size > maxCompilerSource {

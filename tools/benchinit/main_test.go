@@ -24,6 +24,13 @@ func fixture(t *testing.T, name, data string) boundFile {
 }
 
 func TestComparisonStatusSeparatesMismatchFromInvalidEvidence(t *testing.T) {
+	reader, writer := io.Pipe()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code := comparisonStatus(benchinit.ErrHarnessChanged, writer); code != 2 {
+		t.Fatalf("unreportable mismatch returned status %d", code)
+	}
 	for _, tc := range []struct {
 		err  error
 		code int

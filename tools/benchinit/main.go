@@ -61,7 +61,9 @@ func comparisonStatus(err error, diagnostics io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(diagnostics, err)
+	if _, writeErr := fmt.Fprintln(diagnostics, err); writeErr != nil {
+		return 2
+	}
 	if errors.Is(err, benchinit.ErrHarnessChanged) {
 		return 3
 	}

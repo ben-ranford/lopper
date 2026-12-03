@@ -181,7 +181,7 @@ func TestCompilerSourcesRejectNonCheckoutAndNonFileInputs(t *testing.T) {
 	for _, tc := range []struct{ dir, file, want string }{
 		{outside, "file.go", "outside the requested Git checkout"},
 		{filepath.Join(tree, "missing"), "file.go", "no such file"},
-		{tree, "missing.go", "Git source object is missing"},
+		{tree, "missing.go", "missing Git source object"},
 		{tree, "empty.go", "invalid Git source size"},
 		{tree, "another", "could not read an exact Git source blob"},
 	} {

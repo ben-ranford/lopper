@@ -69,7 +69,7 @@ func BenchmarkRead(b *testing.B) {
 	fingerprint := fmt.Sprintf("sha256:%x", digest.Sum(nil))
 	oldInput, baseFlags := fixtureSideFlags(t, selector, fingerprint, outputDir, "base", base)
 	newInput, headFlags := fixtureSideFlags(t, selector, fingerprint, outputDir, "head", head)
-	flags := append(baseFlags, headFlags...)
+	flags := slices.Concat(baseFlags, headFlags)
 	variant := fixturePackage + " [" + fixturePackage + ".test]"
 	old := benchinit.Symbol{Package: fixturePackage, Name: "Values"}
 	moved := benchinit.Symbol{Package: "example.org/reviewed/values", Name: "Values"}
