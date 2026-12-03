@@ -189,7 +189,19 @@ jobs:
           name: reuse-status-pr-cursor-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/reuse-status-pr-cursor.json
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 31
+      - name: Prepare protected status recovery copy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_MANIFEST_ARTIFACT_ID: ${{ steps.status-manifest.outputs.artifact-id }}
+        run: python3 -E -S -B scripts/reuse_status_drain.py copy-desired --manifest-artifact-id "${REUSE_MANIFEST_ARTIFACT_ID}"
+      - name: Retain protected status recovery copy
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: reuse-status-drain-backup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reuse-status-drain-backup.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Apply authenticated status manifest
         if: ${{ env.REUSE_WRITER_ACTIVATION_RUN_ID != '' }}
         env:
@@ -203,7 +215,7 @@ jobs:
           name: reuse-status-drain-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/reuse-status-drain-receipt.json
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 30
 
   invalidate-base:
     if: ${{ github.event_name == 'push' || github.event_name == 'delete' || (github.event_name == 'workflow_run' && github.event.action == 'requested') }}

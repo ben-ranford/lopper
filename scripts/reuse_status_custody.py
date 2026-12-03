@@ -48,29 +48,41 @@ def prior_attempts(rows, origin, current, start):
             for number in range(row["latest_attempt"], 0, -1) if (row["run_id"], number) != current)
 
 
+def retained_manifest(api, repository, repository_id, item, source, manifest_id, backup_id, checker,
+                      read_journal, read_backup, backup_committed):
+    if manifest_id is not None:
+        locator = (*item, manifest_id)
+        return locator, read_journal(api, repository, repository_id, locator, "manifest", checker)
+    if backup_id is not None:
+        if not backup_committed(api, repository, item, source):
+            raise controller.EventError("Protected recovery copy lacks its committed writer step")
+        return read_backup(api, repository, repository_id, (*item, backup_id), checker)
+    return None, None
+
+
 def read_prior(api, repository, repository_id, workflow, item, row, checker, activation,
-               read_journal, names, never_applied, writer_committed):
+               read_journal, names, never_applied, writer_committed, read_backup, backup_committed):
     run_id, attempt = item
     producer = protected_attempt(api, repository, repository_id, workflow, item, checker)
     if (controller.number(producer["run_number"]) != row["run_number"] or producer["head_sha"] != row["head_sha"]
             or attempt == row["latest_attempt"]
             and (producer["status"], producer["conclusion"]) != (row["status"], row["conclusion"])):
         raise controller.EventError("Scheduled status writer moved from its listed identity")
-    expected = {kind: names(kind, run_id, attempt) for kind in ("manifest", "receipt")}
+    expected = {kind: names(kind, run_id, attempt) for kind in ("manifest", "backup", "receipt")}
     expected["cursor"] = desired.cursor_artifact_name(run_id, attempt)
-    located = artifacts.attempt_artifacts(api, repository, run_id, set(expected.values()))
-    manifest_id, receipt_id = (located.get(expected[kind]) for kind in ("manifest", "receipt"))
+    located = artifacts.attempt_artifacts(api, repository, run_id, set(expected.values()), skip_expired=True)
+    manifest_id, backup_id, receipt_id = (located.get(expected[kind]) for kind in ("manifest", "backup", "receipt"))
+    locator, manifest = retained_manifest(api, repository, repository_id, item, producer["head_sha"],
+                                          manifest_id, backup_id, checker, read_journal, read_backup, backup_committed)
     next_pr = None
     if receipt_id is None and (producer["status"] != "completed"
                                or producer["conclusion"] not in ("success", *controller.CI_BLOCKED)):
         raise controller.EventError("Another protected scheduler attempt lacks a terminal writer outcome")
-    if manifest_id is None:
+    if manifest is None:
         if receipt_id is not None or not never_applied(api, repository, (*item, 0)):
-            raise controller.EventError("Previously activated scheduler lacks its protected status manifest")
+            raise controller.EventError("Previously activated scheduler lacks its protected status manifest and recovery copy")
         result = (None, None, None, False, None)
     else:
-        locator = (*item, manifest_id)
-        manifest = read_journal(api, repository, repository_id, locator, "manifest", checker)
         if manifest["version"] not in (2, 3, 4) or manifest["activation_run_id"] != activation:
             raise controller.EventError("Status journal belongs to a different scheduler activation")
         if item == (activation, 1) and (receipt_id is not None or manifest["selection_cursor"] != 0
@@ -90,7 +102,7 @@ def read_prior(api, repository, repository_id, workflow, item, row, checker, act
         else:
             unstarted = never_applied(api, repository, locator)
         result = (locator, manifest, receipt, unstarted, next_pr)
-    if (artifacts.attempt_artifacts(api, repository, run_id, set(expected.values())) != located
+    if (artifacts.attempt_artifacts(api, repository, run_id, set(expected.values()), skip_expired=True) != located
             or protected_attempt(api, repository, repository_id, workflow, item, checker) != producer):
         raise controller.EventError("Protected writer evidence moved during journal reconstruction")
     return result
@@ -127,7 +139,7 @@ def find_suffix(api, repository, repository_id, origin, active, current, through
 
 
 def retained(api, repository, repository_id, current, activation, source, checker, *,
-             read_journal, names, never_applied, writer_committed, seed_committed, through=None):
+             read_journal, names, never_applied, writer_committed, seed_committed, read_backup, backup_committed, through=None):
     """Resolve the retained checkpoint and every later scheduled attempt before writing."""
     activation = controller.number(activation)
     current = tuple(map(controller.number, current))
@@ -147,7 +159,7 @@ def retained(api, repository, repository_id, current, activation, source, checke
         through = inventory.utc_stamp(now - inventory.SECOND)
     def read_attempt(item, row):
         return read_prior(api, repository, repository_id, workflow, item, row, checker, activation,
-                          read_journal, names, never_applied, writer_committed)
+                          read_journal, names, never_applied, writer_committed, read_backup, backup_committed)
 
     _, scanned_from, rows, attempts = find_suffix(
         api, repository, repository_id, origin, active, current, through, workflow_id, read_attempt)
