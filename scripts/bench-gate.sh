@@ -374,15 +374,17 @@ write_benchmark_initialization_inventory() {
 };
 # A plan can authorize only the workload whose digest names the protected blob.
 # Read the policy and build the verifier from the exact comparison base.
+# Return 1 only when Git confirms that the policy path is absent.
 load_benchmark_move_plan() {
 	move_policy=".github/benchmark-moves/${workload_fingerprint#git-hash-object:}.json";
-	move_entry=$(git --no-replace-objects ls-tree "$base_commit" -- "$move_policy") || return 1;
+	move_entry=$(git --no-replace-objects ls-tree "$base_commit" -- "$move_policy") || return 2;
 	case "$move_entry" in
+		"") return 1 ;;
 		"100644 blob "*) ;;
-		*) return 1 ;;
+		*) return 2 ;;
 	esac;
-	move_blob=$(git --no-replace-objects rev-parse --verify "$base_commit:$move_policy") || return 1;
-	git --no-replace-objects cat-file blob "$move_blob" > "$bench_dir/move-plan.json" || return 1;
+	move_blob=$(git --no-replace-objects rev-parse --verify "$base_commit:$move_policy") || return 2;
+	git --no-replace-objects cat-file blob "$move_blob" > "$bench_dir/move-plan.json" || return 2;
 };
 
 verify_benchmark_move() {
@@ -2214,8 +2216,14 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint w
 	printf 'Benchmark workload evidence: package=%s selection=%s base=%s head=%s\n' "$bench_pkg" "$bench_selection" "$base_workload_fingerprint" "$workload_fingerprint";
 	move_plan_available=0;
 	if [ "$base_harness_fingerprint" != "$harness_fingerprint" ] &&
-		[ "$base_workload_fingerprint" = "$workload_fingerprint" ] && load_benchmark_move_plan; then
-		move_plan_available=1;
+		[ "$base_workload_fingerprint" = "$workload_fingerprint" ]; then
+		move_plan_status=0;
+		load_benchmark_move_plan || move_plan_status=$?;
+		case "$move_plan_status" in
+			0) move_plan_available=1 ;;
+			1) ;;
+			*) fail_invalid_memory_gate "protected benchmark move policy for package '$bench_pkg' could not be read." ;;
+		esac;
 	fi;
 	if [ "$move_plan_available" = 1 ] && {
 		! write_benchmark_initialization_inventory head "$bench_pkg" "$bench_selection" ||

@@ -19,6 +19,7 @@ const (
 	reviewedMoveSelection  = "^(BenchmarkValue)$"
 	reviewedMoveMismatch   = "does not match the resolved head harness fingerprint"
 	reviewedMoveProofError = "protected benchmark move for package '" + reviewedMovePackage + "' could not be verified"
+	reviewedMoveReadError  = "protected benchmark move policy for package '" + reviewedMovePackage + "' could not be read"
 )
 
 func TestBenchGateRequiresProtectedBenchmarkMoveEvidence(t *testing.T) {
@@ -104,6 +105,18 @@ func BenchmarkValue(b *testing.B) {
 		if got := reviewedMoveWorkload(t, output, true); got != workload {
 			t.Fatalf("head-only policy changed the workload identity: %s", got)
 		}
+		assertReportOnlyMove(t, fixture, 0, "1", reviewedMoveMismatch)
+	})
+
+	t.Run("unexpected protected policy entry", func(t *testing.T) {
+		fixture := fixture
+		fixture.t = t
+		fixture.git("switch", "--detach", unprotectedBase)
+		fixture.writeFile(policy+"/README", "The policy must be a file.\n")
+		fixture.commit("record a directory at the protected policy path")
+		writeMove(fixture)
+		fixture.commit("apply move against the unexpected policy entry")
+		assertReportOnlyMove(t, fixture, 2, "2", reviewedMoveReadError)
 	})
 
 	t.Run("invalid protected policy in report-only mode", func(t *testing.T) {
