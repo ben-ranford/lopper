@@ -16,11 +16,14 @@ func TestHooksConcurrentRefreshKeepsCompleteGenerations(t *testing.T) {
 	selected := func() string {
 		return testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
 	}
+	source := filepath.Join(repo, ".githooks", "pre-commit")
+	const original = "#!/bin/sh\necho previous-generation\n"
+	const revised = "#!/bin/sh\necho current-generation\n"
+	writeFileMode(t, source, original, 0o755)
+	runCommand(t, repo, "make", "hooks-install")
 	previous := selected()
 	previousHook := filepath.Join(previous, "pre-commit")
-	original := readFile(t, previousHook)
-	revised := original + "\n# updated installation\n"
-	writeFileMode(t, filepath.Join(repo, ".githooks", "pre-commit"), revised, 0o755)
+	writeFileMode(t, source, revised, 0o755)
 
 	type result struct {
 		output string
@@ -41,6 +44,13 @@ func TestHooksConcurrentRefreshKeepsCompleteGenerations(t *testing.T) {
 	}
 	if len(failures) == 2 {
 		t.Fatalf("neither refresh completed:\n%s", strings.Join(failures, "\n"))
+	}
+	// A reader that saved the original selection can still invoke it through Git.
+	if got := strings.TrimSpace(runCommand(t, repo, "git", "-c", "core.hooksPath="+previous, "hook", "run", "pre-commit")); got != "previous-generation" {
+		t.Fatalf("previously selected hook ran %q", got)
+	}
+	if got := strings.TrimSpace(runCommand(t, repo, "git", "hook", "run", "pre-commit")); got != "current-generation" {
+		t.Fatalf("current hook ran %q", got)
 	}
 	current := selected()
 	if current == previous {
