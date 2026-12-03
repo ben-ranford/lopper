@@ -63,7 +63,10 @@ directory under the shared `lopper-hooks` directory. Python 3 is required.
 The installer changes the local Git configuration under Git's config lock
 after it verifies the previous selection. A Git process that already selected
 the previous directory can still run its hook. An unchanged refresh keeps the
-current path. On POSIX, a completed generation preserves traversal for users of
+current path. Refresh writes its selection after any shared config includes.
+If a worktree setting overrides the shared selection, refresh reports the
+conflict and preserves the shared config. On POSIX, a completed generation
+preserves traversal for users of
 the shared hook directory and retains the previous hook's read and execute
 permissions.
 
