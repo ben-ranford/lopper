@@ -1,0 +1,196 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ben-ranford/lopper/internal/benchinit"
+)
+
+func fixture(t *testing.T, name, data string) boundFile {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return boundFile{file, sha256Digest([]byte(data))}
+}
+
+func TestReadPlanRejectsUnapprovedOrAmbiguousInput(t *testing.T) {
+	const valid = `{"Schema":"benchmark-initializer-move-v1","Package":"fixture","Selection":"^BenchmarkExample$",
+	"Initializers":[{"Before":{"Package":"fixture","Name":"old"},"After":{"Package":"fixture","Name":"new"}}]}`
+	for _, c := range []struct {
+		name, contents, digest, want string
+	}{
+		{"valid", valid, "", ""},
+		{"wrong digest", valid, sha256Digest([]byte("different")), "does not match"},
+		{"unknown input", strings.Replace(valid, `"Package":"fixture",`, `"Revision":"mutable","Package":"fixture",`, 1), "", "unknown field"},
+		{"duplicate top-level key", strings.Replace(valid, `"Package":"fixture",`, `"Package":"fixture","package":"other",`, 1), "", "duplicate movement plan key"},
+		{"duplicate nested key", strings.Replace(valid, `"Name":"old"`, `"Name":"old","Name":"new"`, 1), "", "duplicate movement plan key"},
+		{"non-ASCII folded key", strings.Replace(valid, `"Schema":`, `"ſchema":`, 1), "", "invalid or duplicate movement plan key"},
+		{"invalid selector", strings.Replace(valid, `"^BenchmarkExample$"`, `"["`, 1), "", "invalid benchmark selection"},
+		{"trailing document", valid + "{} ", "", "trailing JSON data"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			input := fixture(t, "plan.json", c.contents)
+			if c.digest != "" {
+				input.digest = c.digest
+			}
+			_, err := readPlan(input)
+			if c.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("wanted %q, got %v", c.want, err)
+			}
+		})
+	}
+}
+
+func TestRunDoesNotEmitProofForInvalidPlan(t *testing.T) {
+	file := fixture(t, "plan.json", "{}")
+	var output bytes.Buffer
+	if err := run([]string{"-plan", file.path, "-plan-sha256", file.digest}, &output, io.Discard); err == nil {
+		t.Fatal("invalid plan produced no diagnostic")
+	}
+	if output.Len() != 0 {
+		t.Fatalf("invalid plan emitted a proof: %s", &output)
+	}
+}
+
+func TestReadExportBindsExactCompilerArchive(t *testing.T) {
+	file := fixture(t, "package.a", "archive bytes")
+	side := &compilerSide{
+		graph:    map[string]compilerPackage{"dep": {Export: file.path}},
+		variants: map[string]packageRecord{"dep": {ExportSHA256: file.digest}},
+	}
+	consumer := compilerPackage{ImportMap: map[string]string{"old/dep": "dep"}, Imports: []string{"dep"}}
+	archive, err := side.readExport(consumer, "old/dep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(archive)
+	if err != nil || string(data) != "archive bytes" {
+		t.Fatalf("unexpected compiler archive: %q %v", data, err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file.path, []byte("another archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := side.readExport(consumer, "old/dep"); err == nil || !strings.Contains(err.Error(), "export data changed") {
+		t.Fatalf("expected changed export rejection, got %v", err)
+	}
+}
+
+func TestReadSourceBindsGitObjectAndNotDirtyWorktree(t *testing.T) {
+	ctx := context.Background()
+	tree := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", tree}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %s", args, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	file := filepath.Join(tree, "fixture.go")
+	const committed = "package fixture; var Number = 1\n"
+	const dirty = "package fixture; var Number = 2\n"
+	if err := os.WriteFile(file, []byte(committed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "fixture.go")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+	revision := git("rev-parse", "HEAD")
+	if err := os.WriteFile(file, []byte(dirty), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCheckout(ctx, tree, revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCheckout(ctx, tree, strings.Repeat("1", len(revision))); err == nil {
+		t.Fatal("accepted an incorrect live checkout revision")
+	}
+	side := compilerSide{input: sideInput{tree: tree, revision: revision}}
+	record := inputRecord{Kind: "go", Path: "fixture.go", SHA256: sha256Digest([]byte(committed))}
+	got, err := side.readSource(ctx, compilerPackage{Dir: tree}, "fixture.go", record, "go", 0)
+	if err != nil || string(got.Bytes) != committed {
+		t.Fatalf("did not bind committed Go source: %q %v", got.Bytes, err)
+	}
+	record.SHA256 = sha256Digest([]byte(dirty))
+	if _, err := side.readSource(ctx, compilerPackage{Dir: tree}, "fixture.go", record, "go", 0); err == nil ||
+		!strings.Contains(err.Error(), "do not match") {
+		t.Fatalf("dirty worktree source digest should fail: %v", err)
+	}
+}
+
+func TestChangedPackageCoverageCannotOmitInitialization(t *testing.T) {
+	before := &compilerSide{variants: map[string]packageRecord{
+		"example": {Variant: "example", Inputs: []inputRecord{{Kind: "compiled-go", Path: "old.go"}}},
+	}}
+	after := &compilerSide{variants: map[string]packageRecord{
+		"example":       {Variant: "example", Inputs: []inputRecord{{Kind: "compiled-go", Path: "new.go"}}},
+		"example/moved": {Variant: "example/moved", Inputs: []inputRecord{{Kind: "compiled-go", Path: "new.go"}}},
+	}}
+	plan := movePlan{BaseChanged: []string{"example"}, HeadChanged: []string{"example"}}
+	if _, _, err := changedPackages(before, after, "example.test", plan); err == nil ||
+		!strings.Contains(err.Error(), "example/moved") {
+		t.Fatalf("omitted changed package should fail: %v", err)
+	}
+	plan.HeadChanged = append(plan.HeadChanged, "example/moved")
+	if _, _, err := changedPackages(before, after, "example.test", plan); err != nil {
+		t.Fatal(err)
+	}
+	after.variants["foreign"] = packageRecord{Variant: "foreign", Opaque: []string{"native"}}
+	if _, _, err := changedPackages(before, after, "example.test", plan); err == nil ||
+		!strings.Contains(err.Error(), "changed opaque") {
+		t.Fatalf("unverified opaque move should fail: %v", err)
+	}
+}
+
+func TestAliasTargetsMustBeCompared(t *testing.T) {
+	before, after := benchinit.Symbol{Package: "fixture", Name: "left"}, benchinit.Symbol{Package: "fixture", Name: "right"}
+	pairs := []benchinit.Pair{{Before: before, After: after}}
+	sample := alias{Alias: benchinit.Symbol{Package: "fixture", Name: "facade"}, Target: before}
+	if _, err := coveredSymbols(pairs, []alias{sample}, false); err == nil {
+		t.Fatal("accepted a target absent from the head initializer mapping")
+	}
+	if got, err := coveredSymbols(pairs, []alias{sample}, true); err != nil || len(got) != 2 {
+		t.Fatalf("lost coverage of paired initializer and alias: %v %v", got, err)
+	}
+}
+
+func TestCallbackMappingsMustBeUsedOnce(t *testing.T) {
+	move := benchinit.Pair{
+		Before: benchinit.Symbol{Package: "fixture", Name: "old"},
+		After:  benchinit.Symbol{Package: "fixture", Name: "new"},
+	}
+	callbacks := []benchinit.SourcePair{{Symbols: move}}
+	if err := verifySymbolMoves([]benchinit.Pair{move}, callbacks); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name      string
+		moves     []benchinit.Pair
+		callbacks []benchinit.SourcePair
+	}{
+		{"unused", []benchinit.Pair{move}, nil},
+		{"duplicate", []benchinit.Pair{move, move}, callbacks},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := verifySymbolMoves(c.moves, c.callbacks); err == nil {
+				t.Fatal("accepted unverifiable callback movement")
+			}
+		})
+	}
+}

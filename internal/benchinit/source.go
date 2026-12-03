@@ -51,6 +51,7 @@ type Package struct {
 	initializers  map[string]initializer
 	functions     map[string]*ast.FuncDecl
 	initFunctions []*ast.FuncDecl
+	variables     []string
 	imports       []string
 }
 
@@ -80,6 +81,12 @@ func CheckPackage(packagePath string, sources []Source, config types.Config) (*P
 	if err != nil {
 		return nil, fmt.Errorf("type-check %s: %w", packagePath, err)
 	}
+	for _, name := range checked.Scope().Names() {
+		if _, isVar := checked.Scope().Lookup(name).(*types.Var); isVar {
+			pkg.variables = append(pkg.variables, name)
+		}
+	}
+
 	for _, dependency := range checked.Imports() {
 		pkg.imports = append(pkg.imports, dependency.Path())
 	}
