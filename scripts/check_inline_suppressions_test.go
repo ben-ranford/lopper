@@ -1510,11 +1510,24 @@ func newInlineSuppressionRepo(t *testing.T) string {
 		t.Fatalf("read script: %v", err)
 	}
 	writeFileMode(t, filepath.Join(scriptDir, "check-inline-suppressions.sh"), string(scriptData), 0o755)
+	modules := []string{"inline_suppression_tracker.js"}
+	const diffScanner = "scan_inline_suppression_diff.mjs"
+	// The regression proof also runs this fixture against older shell checkers.
+	if strings.Contains(string(scriptData), diffScanner) {
+		modules = append(modules, diffScanner)
+	}
+	for _, name := range modules {
+		data, readErr := os.ReadFile(filepath.Join(cwd, name))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", name, readErr)
+		}
+		writeFile(t, filepath.Join(scriptDir, name), string(data))
+	}
 
 	testutil.RunGit(t, repoDir, "init", "-b", "main")
 	testutil.RunGit(t, repoDir, "config", "user.name", "Test User")
 	testutil.RunGit(t, repoDir, "config", "user.email", "test@example.com")
-	testutil.RunGit(t, repoDir, "add", "scripts/check-inline-suppressions.sh")
+	testutil.RunGit(t, repoDir, "add", "scripts")
 	testutil.RunGit(t, repoDir, "commit", "-m", "baseline")
 
 	return repoDir

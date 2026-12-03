@@ -6,6 +6,1231 @@ const test = require('node:test');
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
 const { testables } = trackInlineSuppressions;
 
+function scanCommentLocations(content, file) {
+  const comments = [];
+  testables.scanLexicalSourceComments(content, file, ({ index, end, line }) => {
+    comments.push([line, content.slice(index, end)]);
+  });
+  return comments;
+}
+
+test('keeps regexp operands after prefix updates on new JavaScript lines', () => {
+  const lines = [
+    'let count = 4;',
+    'count',
+    '++/["q]/.lastIndex; // prefix increment',
+    'count /* a note',
+    '*/ --/["q]/.lastIndex; // prefix decrement',
+    'const ratio = count++ / 2; // postfix division',
+  ];
+  for (const ending of ['\n', '\r\n']) {
+    const carriageReturn = ending === '\r\n' ? '\r' : '';
+    assert.deepEqual(scanCommentLocations(lines.join(ending), 'updates.cjs'), [
+      [3, '// prefix increment' + carriageReturn], [4, ['/* a note', '*/'].join(ending)],
+      [5, '// prefix decrement' + carriageReturn], [6, '// postfix division'],
+    ]);
+  }
+});
+
+test('recognizes JavaScript regexp statements after block-bodied arrows', () => {
+  const lines = [
+    'const callback = () => {}',
+    '/["q]/.test("q"); // after a top-level arrow',
+    '(() => {',
+    '  const nested = () => {}',
+    '  /["q]/.test("q"); // after a nested arrow',
+    '})();',
+    'const ratio = (() => {})',
+    '/ 2; // division after a parenthesized arrow',
+  ];
+  for (const ending of ['\n', '\r\n']) {
+    const carriageReturn = ending === '\r\n' ? '\r' : '';
+    assert.deepEqual(scanCommentLocations(lines.join(ending), 'arrows.cjs'), [
+      [2, '// after a top-level arrow' + carriageReturn], [5, '// after a nested arrow' + carriageReturn],
+      [8, '// division after a parenthesized arrow'],
+    ]);
+  }
+});
+
+test('classifies ambiguous JavaScript files by CommonJS syntax', () => {
+  const fixtures = [
+    ['script.js', [
+      '#!/usr/bin/env node',
+      'globalThis.await = 4;',
+      'if (true) { const ratio = await / 2; // script division',
+      'if (ratio !== 2) throw new Error("wrong ratio"); }',
+      'async function inspect() { return await /[// data]/.test("d"); }',
+    ], [[3, '// script division']]],
+    ['module.js', [
+      'const matched = await /[// data]/.test("d");',
+      'const ratio = 4 / 2; // module division',
+      'export { matched, ratio };',
+    ], [[2, '// module division']]],
+    ['module.mjs', [
+      'const matched = await /[// data]/.test("d");',
+      'const ratio = 4 / 2; // explicit module division',
+    ], [[2, '// explicit module division']]],
+  ];
+  for (const [file, lines, expected] of fixtures) {
+    const content = lines.join('\n');
+    assert.deepEqual(scanCommentLocations(content, file), expected, file);
+  }
+});
+
+test('retains callable grammar on private and generic methods', () => {
+  const javascript = [
+    'class PrivateMethods {',
+    `  async #check() { return await /['"]/.test('x'); // private async method`, '  }',
+    `  *#generate() { yield /['"]/.test('x'); // private generator method`, '  }',
+    `  static async *#both() { yield await /['"]/.test('x'); // private async generator`, '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(javascript, 'private.cjs'), [
+    [2, '// private async method'], [4, '// private generator method'], [6, '// private async generator'],
+  ]);
+
+  const typescript = [
+    'class GenericMethods {',
+    '  async check<T extends { async<U>(value: U): U }, R = Array<T>,>(value: T): Promise<boolean> {',
+    `    return await /['"]/.test(value.async('x')); // generic async method`, '  }',
+    `  async *#both<T,>() { yield await /['"]/.test('x'); // generic private method`, '  }',
+    '}',
+    'const object = {',
+    `  *produce<T,>() { yield /['"]/.test('x'); // generic object generator`, '  },',
+    '};',
+  ].join('\n');
+  for (const file of ['methods.ts', 'methods.tsx']) {
+    assert.deepEqual(scanCommentLocations(typescript, file), [
+      [3, '// generic async method'], [5, '// generic private method'], [9, '// generic object generator'],
+    ], file);
+  }
+});
+
+test('uses ordinary default-parameter grammar for synchronous static methods', () => {
+  const source = [
+    'const await = 4;',
+    'async function outer() {',
+    '  class Example {',
+    '    static evaluate(value = await / 2 // static default',
+    '    ) { return value; }',
+    '    static #inspect(value = await / 2 // private static default',
+    '    ) { return value; }',
+    '    static [0](value = await / 2 // computed static default',
+    '    ) { return value; }',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'static.cjs'), [
+    [4, '// static default'], [6, '// private static default'], [8, '// computed static default'],
+  ]);
+});
+
+test('uses ordinary default-parameter grammar for synchronous setters', () => {
+  const source = [
+    'const await = 4;',
+    'async function outer() {',
+    '  const example = {',
+    '    set value(argument = await / 2 // object default',
+    '    ) {}',
+    '  };',
+    '  class Example {',
+    '    static set [0](argument = await / 2 // static setter default',
+    '    ) {}',
+    '    set #value(argument = await / 2 // private setter default',
+    '    ) {}',
+    '  }',
+    '  return example;',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'setters.cjs'), [
+    [4, '// object default'], [8, '// static setter default'], [10, '// private setter default'],
+  ]);
+});
+
+test('recognizes TypeScript method prefixes from the enclosing class position', () => {
+  const source = [
+    'const await = 4;',
+    'async function outer() {',
+    '  class Parent { protected run(value = 0) { return value; } }',
+    '  class Example extends Parent {',
+    '    readonly field = twice(await / 2 // field call',
+    '    );',
+    `    @dec.mark<boolean>(await /['"]/.test('plain') // decorator argument`,
+    '    )',
+    '    public override run(value = await / 2 // public override default',
+    '    ) { return value; }',
+    '    private static hidden(value = await / 2 // private static default',
+    '    ) { return value; }',
+    `    [choose(await /['"]/.test('plain') // computed name call`,
+    '    )](value = await / 2 // computed method default',
+    '    ) { return value; }',
+    '  }',
+    '}',
+  ].join('\n');
+  for (const file of ['positions.ts', 'positions.tsx']) {
+    assert.deepEqual(scanCommentLocations(source, file), [
+      [5, '// field call'], [7, '// decorator argument'], [9, '// public override default'],
+      [11, '// private static default'], [13, '// computed name call'], [14, '// computed method default'],
+    ], file);
+  }
+});
+
+test('retains callable grammar through optional TypeScript method headers', () => {
+  const source = [
+    'class OptionalMethods {',
+    `  async inspect?() { return await /['"]/.test('sample'); // optional method`, '  }',
+    `  async *produce? <T>(value: T): AsyncGenerator<boolean> { yield await /["']/.test(String(value)); // optional generic`, '  }',
+    `  async 2?() { return await /['"]/.test('sample'); // optional numeric method`, '  }',
+    `  async ['computed'] ? () { return await /["']/.test('sample'); // optional computed method`, '  }',
+    '  optionalValue?: number;',
+    '  static value = 1 > 0 ? (8 / 2) : 6; // field conditional',
+    '}',
+  ].join('\n');
+  for (const file of ['optional.ts', 'optional.tsx']) {
+    assert.deepEqual(scanCommentLocations(source, file), [
+      [2, '// optional method'], [4, '// optional generic'], [6, '// optional numeric method'],
+      [8, '// optional computed method'], [11, '// field conditional'],
+    ], file);
+  }
+});
+
+test('keeps control-keyword method names separate from statement headers', () => {
+  for (const name of ['if', 'while', 'for', 'switch', 'catch', 'with']) {
+    const source = [
+      'const await = 8;', 'async function create() {', '  return { ' + name + '() {',
+      '    return await / 2 // division comment', '    ;', '  } };', '}',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'methods.cjs'), [[4, '// division comment']], name);
+  }
+  const staticBlock = ['class Sample { static {', '  if (true) {}',
+    `  /['"]/.test('plain'); // regexp comment`, '} }'].join('\n');
+  assert.deepEqual(scanCommentLocations(staticBlock, 'methods.cjs'), [[3, '// regexp comment']]);
+});
+
+test('retains callable grammar on escaped JavaScript method names', () => {
+  const source = [
+    'const await = 8;',
+    String.raw`class \u{004d}ethods {`,
+    String.raw`  async \u{006f}pen() { return await /['"]/.test('plain'); // escaped prefix`, '  }',
+    String.raw`  async clos\u0065() { return await /["']/.test('plain'); // escaped suffix`, '  }',
+    String.raw`  async *#\u{10400}\u006d() { yield await /['"]/.test('plain'); // escaped private name`, '  }',
+    String.raw`  \u0061sync() { return await / 2; // ordinary method`, '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'escaped.cjs'), [
+    [3, '// escaped prefix'], [5, '// escaped suffix'], [7, '// escaped private name'], [9, '// ordinary method'],
+  ]);
+});
+
+test('uses outer TypeScript var bindings before their declarations', () => {
+  const scripts = [
+    ['await = 8;', 'const ratio = await / 2 // division comment', ';', 'var await: number;'],
+    ['yield = 8;', 'const ratio = yield / 2 // division comment', ';', 'var yield: number;'],
+    ['const ratio = await / 2 // division comment', ';', 'var await: number;'],
+    ['await = 8;', 'const ratio = await / 2 // division comment', ';', 'if (false) { var await: number; }'],
+  ];
+  for (const file of ['script.ts', 'script.tsx']) {
+    for (const lines of scripts) {
+      const line = lines.findIndex((source) => source.includes('// division comment')) + 1;
+      assert.deepEqual(scanCommentLocations(lines.join('\n'), file), [[line, '// division comment']], lines);
+    }
+    const module = [
+      'const hint = "var await";',
+      `const result = await /['"]/.test('plain'); // operator comment`,
+      'export {};',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(module, file), [[2, '// operator comment']]);
+  }
+});
+
+test('decodes escaped TypeScript contextual bindings without changing token grammar', () => {
+  const bindings = [
+    [String.raw`const \u0061wait: number = 8;`, 'await'],
+    [String.raw`let first = true, \u{79}ield = 8;`, 'yield'],
+    [String.raw`const { value: \u0061wait } = { value: 8 };`, 'await'],
+    [String.raw`const [\u{0061}wait] = [8];`, 'await'],
+  ];
+  for (const [binding, reference] of bindings) {
+    const source = [binding, `const ratio = ${reference} / 2 // division comment`, ';'].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'binding.ts'), [[2, '// division comment']], binding);
+  }
+
+  const names = [
+    'const options = { await: 8 };',
+    String.raw`const ratio = options.\u0061wait / 2; // property comment`,
+    `async function sample() { return await /['"]/.test('plain'); /* operand comment */ }`,
+    'const text = "// data";',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(names, 'names.ts'), [
+    [2, '// property comment'], [3, '/* operand comment */'],
+  ]);
+});
+
+test('recognizes JavaScript regexp statements after escaped identifiers', () => {
+  const source = [
+    String.raw`var \u0078`,
+    `/['"]/.test('plain'); // after bare declaration`,
+    String.raw`let mixed\u0061, \u{0062}`,
+    `/['"]/.test('plain'); // after declarator list`,
+    String.raw`\u006cabel: for (;;) {`,
+    String.raw`  break \u006cabel`,
+    `  /['"]/.test('plain'); // after labelled break`,
+    '}',
+    String.raw`var \u0063ount = 8`,
+    '  / 2; // division continuation',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'boundaries.cjs'), [
+    [2, '// after bare declaration'], [4, '// after declarator list'],
+    [7, '// after labelled break'], [10, '// division continuation'],
+  ]);
+});
+
+test('recognizes JavaScript regexp statements after bare trailing declarators', () => {
+  const source = [
+    'let first = 1, second',
+    `/['"]/.test('plain'); // after mixed declaration`,
+    String.raw`var \u0066irstVar = [1, 2].reduce((a, b) => a + b, 0), \u0073econdVar`,
+    `/['"]/.test('plain'); // after nested initializer`,
+    'let value = 8, ratio = 8',
+    '  / 2; // initialized division continuation',
+    'for (let start = 1, stop; start < 0; start++) {}',
+    `/['"]/.test('plain'); // after for statement`,
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'declarators.cjs'), [
+    [2, '// after mixed declaration'], [4, '// after nested initializer'],
+    [6, '// initialized division continuation'], [8, '// after for statement'],
+  ]);
+});
+
+test('starts a TypeScript regexp statement after an uninitialized typed binding', () => {
+  const declarations = [
+    'let value: number',
+    'let first = 1, value: number',
+    'let value: Array<Readonly<{ count: number }>>',
+    'let value: number | string',
+    'let value: { count: number }',
+  ];
+  for (const declaration of declarations) {
+    const source = [declaration, `/['"]/.test('plain'); // regexp statement`].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'binding.ts'), [[2, '// regexp statement']], declaration);
+  }
+  const initialized = ['let value: number = 8', '/ 2; // division continuation'].join('\n');
+  assert.deepEqual(scanCommentLocations(initialized, 'binding.ts'), [[2, '// division continuation']]);
+});
+
+test('retains grammar across numeric method names and Ruby logical operands', () => {
+  const javascript = [
+    'class NumericMethods {',
+    `  async 0xA() { return await /['"]/.test('plain'); // async property`, '  }',
+    `  *1_000() { yield /['"]/.test('plain'); // generator property`, '  }',
+    `  async *.5() { yield await /['"]/.test('plain'); // async generator property`, '  }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(javascript, 'numeric.cjs'), [
+    [2, '// async property'], [4, '// generator property'], [6, '// async generator property'],
+  ]);
+
+  const ruby = [
+    'def ready!; true; end',
+    'def parity(count)',
+    '  true && if true; 3; end',
+    '  false || unless false; 3; end',
+    '  true and if true; 3; end',
+    '  ready! if count > 0',
+    '  q = 2; count %q; # method arithmetic',
+    'end',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(ruby, 'logical.rb'), [[7, '# method arithmetic']]);
+});
+
+test('retains async grammar through TypeScript generic headers', () => {
+  const source = [
+    `const direct = async <T,>() => await /['"]/.test('x'); // generic async body`,
+    'const choose = async <T extends { input: string }, U = Array<T>,>(value: T): Promise<boolean> => {',
+    `  return await /['"]/.test(value.input); // generic and annotated body`,
+    '};',
+    'const await = 4;',
+    'const plain = <T,>(value: T) => { const ratio = await / 2; return { value, ratio }; }; // ordinary arrow',
+  ].join('\n');
+  for (const file of ['generic.ts', 'generic.tsx']) {
+    assert.deepEqual(scanCommentLocations(source, file), [
+      [1, '// generic async body'], [3, '// generic and annotated body'], [6, '// ordinary arrow'],
+    ], file);
+  }
+});
+
+test('preserves Ruby bindings around inline block and modifier conditionals', () => {
+  const source = [
+    'def ratio(n)',
+    '  if true then if true; 1; end; end',
+    '  q = 2; n %q; # after nested block',
+    '  if false then 1 else unless true; 2; end; end',
+    '  n %q; # after else block',
+    '  if true then 1 if n > 0; end',
+    '  n %q; # after modifier',
+    'end',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'conditional.rb'), [
+    [3, '# after nested block'], [5, '# after else block'], [7, '# after modifier'],
+  ]);
+});
+
+test('keeps ordinary Ruby assignments in their block and recognizes begin statement starts', () => {
+  const source = [
+    'def render(value) = value',
+    '[1].each { render = 4 }',
+    `render %q!quote " is text!; # outside the block`,
+    'def calculate(n)',
+    '  begin if true; 1; end; end',
+    '  begin unless false; 1; end; end',
+    '  1.times { n += 4 }',
+    '  q = 3; n %q; # after nested conditionals',
+    'end',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'blocks.rb'), [
+    [3, '# outside the block'], [8, '# after nested conditionals'],
+  ]);
+});
+
+test('tracks Ruby assignment bindings through escaped physical lines', () => {
+  const source = [
+    'number \\',
+    '  \\',
+    '  = 8; q = 3; number %q; # continued assignment',
+  ].join('\r\n');
+  assert.deepEqual(scanCommentLocations(source, 'assignment.rb'), [[3, '# continued assignment']]);
+});
+
+test('tracks Ruby parallel assignment targets across a continued separator', () => {
+  const slash = String.fromCodePoint(92);
+  const lines = ['left, right ' + slash, '  = 8, 5; q = 3; left %q; # ordinary remainder'];
+  for (const ending of ['\n', '\r\n']) {
+    assert.deepEqual(scanCommentLocations(lines.join(ending), 'parallel.rb'), [[2, '# ordinary remainder']]);
+  }
+});
+
+test('keeps Ruby loop do tokens with continued conditions', () => {
+  const bodies = [
+    ['  while false &&', '    true do', '  end'],
+    ['  while false or', '    true do', '    break', '  end'],
+    ['  while (', '    false', '  ) do', '  end'],
+    ['  while check!', '    consume do', '      1', '    end', '  end'],
+  ];
+  for (const body of bodies) {
+    const source = [
+      'count = 8', 'def sample', ...body, 'end',
+      'q = 3; count %q; # enclosing variable',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'continued-loop.rb'), [
+      [body.length + 4, '# enclosing variable'],
+    ], body.join('\n'));
+  }
+});
+
+test('keeps Ruby BEGIN and END locals in the enclosing scope', () => {
+  const source = [
+    'BEGIN { total = 8 }',
+    'END { eventual = 8 }',
+    'q = 3; total %q; # after BEGIN',
+    'if false; eventual %q; # after END',
+    'end',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'lifecycle.rb'), [
+    [3, '# after BEGIN'], [4, '# after END'],
+  ]);
+});
+
+test('collects Ruby rescue bindings after exception expressions', () => {
+  const headers = [
+    'rescue *errors => caught',
+    'rescue (ArithmeticError) => caught',
+    'rescue error_class(:primary => ArithmeticError) => caught',
+    'rescue ArgumentError,\n       (ArithmeticError) => caught',
+    'rescue (ArithmeticError) =>\n       caught',
+  ];
+  for (const header of headers) {
+    const source = [
+      'begin', '  raise ArithmeticError', header, '  caught %q; # caught remainder', 'end',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'rescue.rb'), [
+      [header.split('\n').length + 3, '# caught remainder'],
+    ], header);
+  }
+  const noBinding = [
+    'begin; raise',
+    'rescue (StandardError) then',
+    '  [8, 3] => [count, q]',
+    '  count %q; # pattern remainder',
+    'end',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(noBinding, 'rescue.rb'), [[4, '# pattern remainder']]);
+});
+
+test('keeps Ruby conditional operands and postfix modifiers in their proper scopes', () => {
+  const expressions = [
+    '7 + if true; 2; end',
+    '7 ^ unless false; 2; end',
+    '(2.. if true; 5; end)',
+    'true ? if true; 2; end : 0',
+    'false ? :if :if true; 2; end',
+    'false ? 0 :+ if true; 2; end',
+    '7 + if true; 2; end unless false',
+    'Object.new.+ if false',
+    ':+ if true',
+    '%q;item; if true',
+    '4.zero? if true',
+  ];
+  for (const expression of expressions) {
+    const source = [
+      'def read(value) = value',
+      'def check(read)', '  ' + expression, '  q = 3; read %q; # method remainder', 'end',
+      'read %q{', '  # literal text', '} # outside the method',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'operands.rb'), [
+      [4, '# method remainder'], [8, '# outside the method'],
+    ], expression);
+  }
+});
+
+test('reads Ruby alias operands as names without closing keyword scopes', () => {
+  const declarations = [
+    'alias end puts',
+    'alias logger end',
+    'alias + end',
+    'alias end :puts',
+    'alias end\n    puts',
+    'alias %s{logger} end',
+    'alias $alias_global $PROGRAM_NAME',
+  ];
+  for (const declaration of declarations) {
+    const source = [
+      'alias :end :puts', 'def check(n)', '  ' + declaration,
+      '  q = 3; n %q; # method remainder', 'end',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'alias.rb'), [
+      [3 + declaration.split('\n').length, '# method remainder'],
+    ], declaration);
+  }
+  const dynamic = [
+    'alias :end :puts',
+    'def check(n)',
+    '  alias :"#{',
+    '    :logger # alias name',
+    '  }" end',
+    '  q = 3; n %q; # method remainder',
+    'end',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(dynamic, 'alias.rb'), [
+    [4, '# alias name'], [6, '# method remainder'],
+  ]);
+});
+
+test('reads Ruby undef lists as method names without changing the enclosing scope', () => {
+  const declarations = [
+    'undef end',
+    'undef end, begin',
+    'undef end, # remaining names\n    begin',
+    'undef +, end',
+    'undef :"end", begin',
+    'undef %s{end}, begin',
+  ];
+  for (const declaration of declarations) {
+    const source = [
+      'def check(n)', '  ' + declaration,
+      '  q = 3; n %q; # method remainder', 'end',
+      'value = 2 # outside the method',
+    ].join('\n');
+    const remainderLine = 2 + declaration.split('\n').length;
+    const expected = [[remainderLine, '# method remainder'], [remainderLine + 2, '# outside the method']];
+    if (declaration.includes('#')) expected.unshift([2, '# remaining names']);
+    assert.deepEqual(scanCommentLocations(source, 'undef.rb'), expected, declaration);
+  }
+});
+
+test('collects Ruby parallel assignments at branch statement starts', () => {
+  const branches = [
+    'if true then left, right = 8, 3; end',
+    'if false then 0 else left, right = 8, 3; end',
+    'case 1; when 1 then left, right = 8, 3; end',
+    'case [1]; in [1] then left, right = 8, 3; end',
+    'begin; raise ArgumentError; rescue ArgumentError then left, right = 8, 3; end',
+    'if true then (left, right), rest = [8, 3], 1; end',
+  ];
+  for (const branch of branches) {
+    const source = ['def check', '  ' + branch, '  q = 3; left %q; # branch remainder', 'end'].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'branch.rb'), [[3, '# branch remainder']], branch);
+  }
+});
+
+test('keeps local bindings when Ruby parallel targets include indexes and attributes', () => {
+  const source = [
+    'def receiver(value = nil) = value || [0]',
+    'n, receiver[%q{key}][0] = 8, 3',
+    'q = 3; n %q; # local before indexed target',
+    'target[0], count, spare = 3, 8, 1',
+    'count %q; # local after indexed target',
+    '(item, target.value), rest = [8, 3], 1',
+    'item %q; # grouped local beside attribute',
+    'receiver %q{',
+    '  # receiver still takes a string argument',
+    '} # receiver command ends',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'mixed.rb'), [
+    [3, '# local before indexed target'], [5, '# local after indexed target'],
+    [7, '# grouped local beside attribute'], [10, '# receiver command ends'],
+  ]);
+});
+
+test('keeps local bindings beside Ruby for targets with indexed or attribute receivers', () => {
+  const source = [
+    'def count(value) = value',
+    '1.times do',
+    '  outputs = [0]',
+    '  target = Struct.new(:value).new(0)',
+    '  for count, outputs[0] in [[8, 3]] do; end',
+    '  for amount, target.value in [[8, 3]]; end',
+    '  q = 3; count %q; # block local after indexed loop',
+    '  amount %q; # block local after attribute loop',
+    'end',
+    `count %q!a quote " is text!; # outside the block`,
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'loops.rb'), [
+    [7, '# block local after indexed loop'], [8, '# block local after attribute loop'], [10, '# outside the block'],
+  ]);
+});
+
+test('collects Ruby grouped assignments inside calls without binding ordinary arguments', () => {
+  const source = [
+    'def consume(*) = nil',
+    'def token(value = nil) = value || 3',
+    '(first, second = 8, 3)',
+    'consume((count, spare = 8, 3))',
+    'q = 3; first %q; # standalone grouping',
+    'count %q; # explicit grouping inside a call',
+    'consume(token, extra = 8, 3)',
+    `token %q!a quote " is text!; # ordinary arguments`,
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'grouped.rb'), [
+    [5, '# standalone grouping'], [6, '# explicit grouping inside a call'], [8, '# ordinary arguments'],
+  ]);
+});
+
+test('tracks async TypeScript arrows through return annotations', () => {
+  const text = [
+    `const direct = async (): Promise<boolean> => await /['"]/.test('x'); // annotated expression`,
+    'const nested = async (): Promise<(value: string) => boolean> => {',
+    `  const match = await /['"]/.test('x'); // annotated block`,
+    '  return value => match || value === "chosen";',
+    '};',
+    'const await = 8;',
+    'const choose = (check: boolean, async: (n: number) => (v: number) => number): ((v: number) => number) =>',
+    '  check ? async(await) : value => await / 2 + value / 2; // ordinary conditional branch',
+  ].join('\n');
+  for (const file of ['annotations.ts', 'annotations.tsx']) {
+    assert.deepEqual(scanCommentLocations(text, file), [
+      [1, '// annotated expression'], [3, '// annotated block'], [8, '// ordinary conditional branch'],
+    ], file);
+  }
+});
+
+test('tracks nested Ruby assignment targets without consuming comments or leaking locals', () => {
+  const text = [
+    '(a, b), c = [4, 3], 2; q = 2; a %q; # first nested target',
+    '(left, # assignment comment',
+    ' (_, right), *), rest = [4, [3, 2], 1], 8',
+    'q = 2; right %q; # nested local after assignment',
+    'def number(value); value; end',
+    '1.times { (number, b), c = [4, 3], 2; number %q; # block local',
+    '}; number %q{# string outside the block} # after outer call',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(text, 'assignments.rb'), [
+    [1, '# first nested target'], [2, '# assignment comment'], [4, '# nested local after assignment'],
+    [6, '# block local'], [7, '# after outer call'],
+  ]);
+});
+
+test('keeps class field grammar separate from surrounding async grammar', () => {
+  const text = [
+    'const await = 4;',
+    'async function build() {',
+    '  class Panel {',
+    '    width = await / 2; // field division',
+    '    static size = { value: await / 2 // object in a field',
+    '    }',
+    '    #height = await / 2; // private field division',
+    '    [await /[// computed]/.test("c") ? "small" : "large"] = await / 2; // computed field division',
+    '    check = async () => ({ valid: await /[// async]/.test("a") });',
+    '  }',
+    '  return await /[// surrounding]/.test("s");',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(text, 'fields.cjs'), [
+    [4, '// field division'], [5, '// object in a field'],
+    [7, '// private field division'], [8, '// computed field division'],
+  ]);
+});
+
+test('recognizes Ruby bare parameters with lexical defaults', () => {
+  const text = [
+    'def ratio n, q = n / 2, pattern: /[,]#/.source # signature comment',
+    '  n %q; # arithmetic in the method body',
+    'end',
+    'def continued n,',
+    '    q: # required keyword at end of header',
+    '  n %q; # continued parameter list remains local',
+    'end',
+    'def deferred n, q = 2, text = <<~TEXT',
+    '  #{(n %q; # default interpolation',
+    '  )}',
+    'TEXT',
+    '  n %q; # arithmetic after the default',
+    'end',
+    'def n(value); value; end',
+    'n %q{# outside the method} # ordinary command argument',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(text, 'bare-parameters.rb'), [
+    [1, '# signature comment'], [2, '# arithmetic in the method body'],
+    [5, '# required keyword at end of header'], [6, '# continued parameter list remains local'],
+    [9, '# default interpolation'], [12, '# arithmetic after the default'], [15, '# ordinary command argument'],
+  ]);
+});
+
+test('preserves Ruby for bindings across continued separators', () => {
+  const continuation = String.fromCodePoint(92);
+  const lines = ['for n' + continuation, continuation,
+    'in [8]; end; q = 3; result = n %q; # remainder comment'];
+  for (const newline of ['\n', '\r\n']) {
+    assert.deepEqual(scanCommentLocations(lines.join(newline), 'loop.rb'), [[3, '# remainder comment']]);
+  }
+});
+
+test('keeps Ruby scope bindings after receiver names on a later line', () => {
+  for (const qualifier of ['.', '&.', '::']) {
+    const source = [
+      'def end; self; end', 'def remainder(n)', '  self' + qualifier + ' # receiver comment',
+      '    end', '  q = 3; n %q; # remainder comment', 'end',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'receiver.rb'), [
+      [3, '# receiver comment'], [5, '# remainder comment'],
+    ], qualifier);
+  }
+});
+
+test('terminates a Ruby heredoc with an empty quoted label at the blank line', () => {
+  for (const delimiter of ["''", '""', '``']) {
+    const lines = ['value = <<' + delimiter, '%q;', '', '# after the heredoc'];
+    for (const ending of ['\n', '\r\n']) {
+      assert.deepEqual(scanCommentLocations(lines.join(ending), 'text.rb'), [[4, '# after the heredoc']], delimiter);
+    }
+  }
+  assert.deepEqual(scanCommentLocations("value = []\nvalue <<''; # ordinary shift", 'text.rb'), [
+    [2, '# ordinary shift'],
+  ]);
+});
+
+test('reads Ruby singleton method names after continued receiver separators', () => {
+  for (const receiver of ['self.', 'self::', '(Counter).']) {
+    const source = [
+      'class Counter; end', 'def ' + receiver + ' # receiver comment', '  ratio(n)',
+      '  q = 3; n %q; # remainder comment', 'end',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'method.rb'), [
+      [2, '# receiver comment'], [4, '# remainder comment'],
+    ], receiver);
+  }
+});
+
+test('reads Ruby method names after a continued def header', () => {
+  const continuation = String.fromCodePoint(92);
+  for (const method of ['ratio(n)', 'Counter.ratio(n)', '(Counter).ratio(n)']) {
+    const source = [
+      'class Counter; end', 'def ' + continuation, method,
+      '  q = 3; result = n %q; # ordinary remainder comment',
+      '  result', 'end',
+    ].join('\n');
+    assert.deepEqual(scanCommentLocations(source, 'method.rb'), [[4, '# ordinary remainder comment']], method);
+  }
+});
+
+test('keeps Ruby declarations scoped to their headers and bodies', () => {
+  const source = [
+    'n = 4; q = 2',
+    'class Parent < (n %q; # superclass expression',
+    '  Object)',
+    '  def self.n(value); value; end',
+    '  n %q{# isolated class string}',
+    '  def identity(x) = x',
+    'end',
+    'def calculate(value, scale) = (',
+    '  [value].map { |v| v %scale; # nested endless body',
+    '  }',
+    ')',
+    'n %q; # restored lexical bindings',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(source, 'declaration-scopes.rb'), [
+    [2, '# superclass expression'], [9, '# nested endless body'], [12, '# restored lexical bindings'],
+  ]);
+});
+
+test('uses enclosing bindings until a Ruby singleton class receiver is complete', () => {
+  const text = [
+    "n = '%s'; q = 'hello'",
+    'class << String',
+    '  .new(n %q) # receiver comment',
+    '  def self.n(value); value; end',
+    '  n %q{# class body string}',
+    'end',
+    'class << <<~NAME # heredoc declaration',
+    '  #{(n %q; # heredoc receiver interpolation',
+    '  )}',
+    'NAME',
+    '  def self.n(value); value; end',
+    '  n %q{# second class body string}',
+    'end',
+    'n %q; # outer binding restored',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(text, 'singleton-class.rb'), [
+    [3, '# receiver comment'], [7, '# heredoc declaration'],
+    [8, '# heredoc receiver interpolation'], [14, '# outer binding restored'],
+  ]);
+});
+
+test('tracks parameters after Ruby singleton method receivers', () => {
+  const text = [
+    'obj = Object.new',
+    'def obj.value(n)',
+    '  q = 2; n %q; # singleton parameter',
+    'end',
+    'def obj::other((n, q))',
+    '  n %q; # destructured parameter',
+    'end',
+    'def ([")", obj].last).[](n)',
+    '  q = 2; n %q; # operator parameter',
+    'end',
+    'def n(value); value; end',
+    'n %q{# outside the method} # following comment',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(text, 'singleton.rb'), [
+    [3, '# singleton parameter'], [6, '# destructured parameter'],
+    [9, '# operator parameter'], [12, '# following comment'],
+  ]);
+});
+
+test('inherits lexical context in JSX child and attribute expressions', () => {
+  const fixtures = [
+    ['bound-child.jsx', [
+      'function Child(await) {',
+      '  return <><span>{await / 2 /* half the value */}</span></>;',
+      '}',
+    ], ['/* half the value */']],
+    ['bound-attribute.tsx', [
+      'function Gauge(await) {',
+      '  return <section><meter value={await / 4 /* quarter scale */} /></section>;',
+      '}',
+    ], ['/* quarter scale */']],
+    ['arrow-attribute.tsx', [
+      'function panel(await) {',
+      '  return () => <aside size={<meter value={await / 3 /* one third */} />} />;',
+      '}',
+    ], ['/* one third */']],
+    ['async-child.tsx', [
+      'function panel(await) {',
+      '  return async () => <><span>{await /[/*]/.test("*") /* checked punctuation */}</span></>;',
+      '}',
+    ], ['/* checked punctuation */']],
+    ['generator-attribute.jsx', [
+      'function* Panel() {',
+      '  return <span value={yield /[/*]/.test("*") /* yielded result */} />;',
+      '}',
+    ], ['/* yielded result */']],
+    ['plain.js', [
+      'function divide(yield) { return yield / 2 /* ordinary division */; }',
+    ], ['/* ordinary division */']],
+  ];
+  for (const [file, lines, expected] of fixtures) {
+    const source = lines.join('\n');
+    const comments = [];
+    testables.scanLexicalSourceComments(source, file, ({ index, end }) => {
+      comments.push(source.slice(index, end));
+    });
+    assert.deepEqual(comments, expected, file);
+  }
+});
+
+test('keeps Ruby regexp captures local to the completed match and its scope', () => {
+  const fixtures = [
+    ['slash and percent matches', [
+      'q = 3',
+      `/(?<left>4)/ =~ '4'; left %q; # slash capture`,
+      `%r{(?'right'4)}i =~`,
+      "  '4' # trailing note.",
+      'right %q; # percent capture',
+    ], [[2, '# slash capture'], [4, '# trailing note.'], [5, '# percent capture']]],
+    ['unassigned until the operand ends', [
+      'q = 3',
+      `/(?<number>4)/ =~ '4' +`,
+      '  (number %q; # string argument',
+      ';); number %q; # local after match',
+    ], [[4, '# local after match']]],
+    ['block scope', [
+      'q = 3',
+      `1.times { /(?<n>4)/ =~ '4'; n %q; # block local`,
+      '}',
+      'n %q; # outside is data',
+      '; # after string',
+    ], [[2, '# block local'], [5, '# after string']]],
+    ['other regexp receivers and interpolation', [
+      `'4' =~ /(?<right>4)/; right %q{# string}`,
+      `(/(?<grouped>4)/) =~ '4'; grouped %q{# string}`,
+      `/(?<dynamic>4)#{1}/ =~ '41'; dynamic %q{# string}`,
+      `@suffix = '1'; /(?<variable>4)#@suffix/ =~ '41'; variable %q{# string}`,
+      `'x' + /(?<compound>4)/ =~ '4'; compound %q{# string}`,
+      '# actual comment',
+    ], [[6, '# actual comment']]],
+    ['ignored regexp text', [
+      `/[](?<bracket>4)]/ =~ '4'; bracket %q{# string}`,
+      `/a # (?<extended>4)`,
+      `/x =~ 'a'; extended %q{# string}`,
+      `/(?x:a # (?<scoped>4)`,
+      `)/ =~ 'a'; scoped %q{# string}`,
+      `/(?-x:(?<literal>4)#)/x =~ '4#'; q = 3; literal %q; # local in group`,
+    ], [[6, '# local in group']]],
+  ];
+  for (const [name, lines, expected] of fixtures) {
+    const text = lines.join('\n');
+    assert.deepEqual(scanCommentLocations(text, 'captures.rb'), expected, name);
+  }
+});
+
+test('scopes Ruby arrow lambda parameters to their body', () => {
+  const fixtures = [
+    ['brace-and-do', [
+      'f = ->(samples, factor) {',
+      '  samples /factor # brace arithmetic',
+      '}',
+      'g = ->(samples, factor) do',
+      '  samples /factor # do arithmetic',
+      'end',
+      'raise unless f.call(9, 4) == 2 && g.call(9, 4) == 2',
+    ], [[2, '# brace arithmetic'], [5, '# do arithmetic']]],
+    ['bare-and-default', [
+      'f = -> samples, factor = 4 {',
+      '  samples /factor # bare arithmetic',
+      '}',
+      'g = ->(samples = 9,',
+      '       factor = 4, meta: {value: [1, 2]}, label: %q(large)) do',
+      '  samples /factor # default arithmetic',
+      'end',
+      'raise unless f.call(9) == 2 && g.call == 2',
+    ], [[2, '# bare arithmetic'], [6, '# default arithmetic']]],
+    ['destructured-and-nested', [
+      'f = ->((samples, nested), factor = ->(value) { value }) {',
+      '  result = ->(other) {',
+      '    samples /other # captured arithmetic',
+      '  }',
+      '  nested /factor.call(4) # destructured arithmetic',
+      '  result.call(factor.call(4))',
+      '}',
+      'raise unless f.call([9, 13]) == 2',
+    ], [[3, '# captured arithmetic'], [5, '# destructured arithmetic']]],
+    ['scope-restored', [
+      'def echo(value); value; end',
+      'limit = 4',
+      'f = ->(echo) {',
+      '  echo /limit # local arithmetic',
+      '  extra = 1',
+      '  echo /limit',
+      '}',
+      'raise unless f.call(9) == 2',
+      'label = echo %q!label',
+      '# part of the label',
+      '!',
+      'raise unless label.include?(\'part of the label\')',
+      '# ordinary source note',
+    ], [[4, '# local arithmetic'], [13, '# ordinary source note']]],
+    ['method-and-block-controls', [
+      'def measure(samples, factor)',
+      '  samples %factor # ordinary method',
+      'end',
+      'result = [9].map { |samples| samples %4 }',
+      'raise unless result.first == 1 && measure(9, 4) == 1',
+      '# following source note',
+    ], [[2, '# ordinary method'], [6, '# following source note']]],
+    ['anonymous-rest-and-regex-default', [
+      'f = -> samples:, factor: 4, ** {',
+      '  samples /factor # anonymous rest arithmetic',
+      '}',
+      'g = -> samples = 9, factor = 4, sample = /x/ {',
+      '  samples /factor # regexp default arithmetic',
+      '}',
+      'raise unless f.call(samples: 9) == 2 && g.call == 2',
+    ], [[2, '# anonymous rest arithmetic'], [5, '# regexp default arithmetic']]],
+  ];
+  for (const [name, lines, expected] of fixtures) {
+    const source = lines.join('\n') + '\n';
+    assert.deepEqual(scanCommentLocations(source, name + '.rb'), expected, name);
+  }
+});
+
+test('tracks destructured JavaScript bindings and multiline Ruby method parameters', () => {
+  const fixtures = [
+    ['continued-declarators.cjs', [
+      'function calculate() {',
+      '  const count = 4, {await} = {await: 16};',
+      '  const ratio = await /count; // second declarator',
+      '  return ratio;',
+      '}',
+      'if (calculate() !== 4) throw new Error(\'bad result\');',
+    ], [[3, '// second declarator']]],
+    ['continued-across-lines.cjs', [
+      'function calculate() {',
+      '  const sizes = [3]',
+      '    .map(n => n + 1),',
+      '    [yield] = [16];',
+      '  const ratio = yield /sizes[0]; // declaration continues across lines',
+      '  return ratio;',
+      '}',
+      'if (calculate() !== 4) throw new Error(\'bad result\');',
+    ], [[5, '// declaration continues across lines']]],
+    ['asi-separate-assignment.cjs', [
+      'function calculate() {',
+      '  globalThis.yield = 0;',
+      '  const previous = 6',
+      '  Number(previous), [yield] = [previous + 1];',
+      '  return yield; // assignment stays outside the declaration',
+      '}',
+      'if (calculate() !== 7) throw new Error(\'bad result\');',
+    ], [[5, '// assignment stays outside the declaration']]],
+    ['asi-prefix-increment.cjs', [
+      'function calculate() {',
+      '  let count = 0;',
+      '  globalThis.yield = 0;',
+      '  const initial = 4',
+      '  ++count, [yield] = [initial];',
+      '  return count + yield; // separate prefix increment',
+      '}',
+      'if (calculate() !== 5) throw new Error(\'bad result\');',
+    ], [[6, '// separate prefix increment']]],
+    ['object-shorthand.cjs', [
+      'function read() {',
+      '  const {await} = {await: 8};',
+      '  const half = await /2; // half the value',
+      '  return half;',
+      '}',
+      'if (read() !== 4) throw new Error(\'bad result\');',
+    ], [[3, '// half the value']]],
+    ['nested-aliased-object.cjs', [
+      'function read() {',
+      '  const {[\'amount\']: [yield = 12], spare: other} = {amount: [], spare: 2};',
+      '  const value = yield /other; // nested binding',
+      '  return value;',
+      '}',
+      'if (read() !== 6) throw new Error(\'bad result\');',
+    ], [[3, '// nested binding']]],
+    ['array-and-escaping-var.cjs', [
+      'function read() {',
+      '  { var [, await] = [0, 12]; }',
+      '  const half = await /3; // function-wide binding',
+      '  return half;',
+      '}',
+      'if (read() !== 4) throw new Error(\'bad result\');',
+    ], [[3, '// function-wide binding']]],
+    ['rest-binding.cjs', [
+      'function read() {',
+      '  const {discard, ...await} = {discard: true, valueOf() { return 12; }};',
+      '  const ratio = await /3; // rest binding',
+      '  return ratio;',
+      '}',
+      'if (read() !== 4) throw new Error(\'bad result\');',
+    ], [[3, '// rest binding']]],
+    ['block-let.cjs', [
+      'function read() {',
+      '  let total;',
+      '  {',
+      '    let {count: await} = {count: 16};',
+      '    total = await /4; // block-local alias',
+      '  }',
+      '  return total;',
+      '}',
+      'if (read() !== 4) throw new Error(\'bad result\');',
+    ], [[5, '// block-local alias']]],
+    ['property-key.mjs', [
+      'const {await: amount} = {await: 12};',
+      'const found = await /[/*]/.test(\'*\'); // actual comment',
+      'if (amount !== 12 || !found) throw new Error(\'bad result\');',
+    ], [[2, '// actual comment']]],
+    ['ruby-multiline.rb', [
+      'def calculate(',
+      '  samples, factor',
+      ')',
+      '  samples /factor # method arithmetic',
+      'end',
+      'raise unless calculate(12, 3) == 4',
+    ], [[4, '# method arithmetic']]],
+    ['ruby-multiline-defaults.rb', [
+      'def calculate(',
+      '  (samples, scale), # destructured input',
+      '  factor: 3, label: %q(plain), **other',
+      ')',
+      '  samples /factor # default arithmetic',
+      'end',
+      'raise unless calculate([12, 2]) == 4',
+    ], [[2, '# destructured input'], [5, '# default arithmetic']]],
+    ['ruby-keyword-rest-scope.rb', [
+      'def label(value); value; end',
+      'def calculate(',
+      '  count,',
+      '  label: 4, **rest',
+      ')',
+      '  count /label # method-local keyword',
+      'end',
+      'raise unless calculate(12) == 3',
+      'text = label %q!label',
+      '# part of the label',
+      '!',
+      'raise unless text.include?(\'part of the label\')',
+      '# ordinary source note',
+    ], [[6, '# method-local keyword'], [13, '# ordinary source note']]],
+  ];
+  for (const [file, lines, expected] of fixtures) {
+    const source = lines.join('\n') + '\n';
+    assert.deepEqual(scanCommentLocations(source, file), expected, file);
+  }
+});
+
+test('applies the nested callable grammar to parameter defaults and typed return bodies', () => {
+  const fixtures = [
+    ['nested-parameters.cjs', [
+      'const await = 4;',
+      'async function outer() {',
+      '  function divide(value = await / 2 // ordinary function default',
+      '  ) { return value; }',
+      '  const object = { ["halve"](value = await / 2 // ordinary method default',
+      '  ) { return value; } };',
+      '  const valid = Boolean(await /[// pattern text]/.test("p")); // enclosing await',
+      '  return [divide(), object.halve(), valid];',
+      '}',
+    ], [[3, '// ordinary function default'], [5, '// ordinary method default'], [7, '// enclosing await']]],
+    ['nested-generator.cjs', [
+      'const yield = 8;',
+      'function* outer() {',
+      '  function divide(value = yield / 2 // ordinary function default',
+      '  ) { return value; }',
+      '  yield /[// pattern text]/.test("p"); // enclosing yield',
+      '  return divide();',
+      '}',
+    ], [[3, '// ordinary function default'], [5, '// enclosing yield']]],
+    ['annotated-returns.ts', [
+      'function ratio(await: number): Readonly<{ value: number }> {',
+      '  const value = await / 2; // ordinary annotated function',
+      '  return { value };',
+      '}',
+      'class Value { divide(await: number): number {',
+      '  return await / 2; // ordinary annotated method',
+      '} }',
+      'async function valid(): Promise<boolean> {',
+      '  return await /[// pattern text]/.test("p"); // async annotated function',
+      '}',
+    ], [[2, '// ordinary annotated function'], [6, '// ordinary annotated method'], [9, '// async annotated function']]],
+  ];
+  for (const [file, lines, expected] of fixtures) {
+    const source = lines.join('\n') + '\n';
+    assert.deepEqual(scanCommentLocations(source, file), expected, file);
+  }
+});
+
+test('retains named function and implicit Ruby block bindings', () => {
+  const fixtures = [
+    ['hoisted-function.cjs', [
+      'function ratio() {',
+      '  const first = await / 2; // declared later',
+      '  { var await = 8; }',
+      '  return first;',
+      '}',
+      'if (!Number.isNaN(ratio())) throw new Error("expected an uninitialized binding");',
+    ], [[2, '// declared later']]],
+    ['hoisted-method.cjs', [
+      'const object = { ratio() {',
+      '  const scale = () => yield / 2; // captured before declaration',
+      '  const first = yield / 4; // local before declaration',
+      '  var yield = 8;',
+      '  return [first, scale()];',
+      '} };',
+      'const [first, second] = object.ratio();',
+      'if (!Number.isNaN(first) || second !== 4) throw new Error("unexpected ratios");',
+    ], [[2, '// captured before declaration'], [3, '// local before declaration']]],
+    ['named-function-expression.cjs', [
+      'const scale = function await() {',
+      '  await.valueOf = () => 12;',
+      '  const result = await /3; // self binding',
+      '  return result;',
+      '};',
+      'if (scale() !== 4 || typeof await !== \'undefined\') throw new Error(\'bad result\');',
+    ], [[3, '// self binding']]],
+    ['named-generator-expression.cjs', [
+      'const scale = function* /* generator */ await() {',
+      '  await.valueOf = () => 12;',
+      '  const result = await /3; // ordinary self binding in a generator',
+      '  yield result;',
+      '};',
+      'if (scale().next().value !== 4) throw new Error(\'bad result\');',
+    ], [[1, '/* generator */'], [3, '// ordinary self binding in a generator']]],
+    ['named-async-expression.cjs', [
+      'const scale = async function yield() {',
+      '  yield.valueOf = () => 12;',
+      '  const result = yield /3; // ordinary self binding in an async function',
+      '  return await Promise.resolve(result);',
+      '};',
+      'scale().then(result => { if (result !== 4) throw new Error(\'bad result\'); });',
+    ], [[3, '// ordinary self binding in an async function']]],
+    ['nested-numbered-brace.rb', [
+      'result = [12].map {',
+      '  factor = 3',
+      '  if factor > 0',
+      '    _1 /factor # numbered parameter within a conditional',
+      '  end',
+      '}',
+      'raise unless result == [4]',
+    ], [[4, '# numbered parameter within a conditional']]],
+    ['second-numbered-do.rb', [
+      'result = [[7, 12]].map do',
+      '  factor = 3',
+      '  _2 /factor # second numbered parameter',
+      'end',
+      'raise unless result == [4]',
+    ], [[3, '# second numbered parameter']]],
+    ['numbered-lambda.rb', [
+      'scale = -> {',
+      '  factor = 3',
+      '  _1 /factor # lambda argument',
+      '}',
+      'raise unless scale.call(12) == 4',
+    ], [[3, '# lambda argument']]],
+    ['numbered-hash-key.rb', [
+      'result = [12].map { |value|',
+      '  record = {_1: value}',
+      '  record[:_1] # the number is a hash key',
+      '}',
+      'raise unless result == [12]',
+    ], [[3, '# the number is a hash key']]],
+    ['explicit-block-method-control.rb', [
+      'receiver = Object.new',
+      'receiver.define_singleton_method(:_1) { |text| text }',
+      'result = [12].map { |value|',
+      '  text = receiver._1 %q!sample',
+      '# part of the string',
+      '!',
+      '  value /3 # explicit binding',
+      '}',
+      'raise unless result == [4]',
+    ], [[7, '# explicit binding']]],
+  ];
+  for (const [file, lines, expected] of fixtures) {
+    const source = lines.join('\n') + '\n';
+    assert.deepEqual(scanCommentLocations(source, file), expected, file);
+  }
+});
+
 function trackedLine(marker = 'nolint:staticcheck') {
   return `\t_ = 1 //${marker} // rationale=temporary scanner false positive; owner=@security; remove-when=analyzer handles generated guard`;
 }
@@ -501,6 +1726,292 @@ test('recognizes a marker following a Rust lifetime without treating it as an op
   // real multi-character string.
   const pythonLine = 'help = \'Use /' + '/no' + "lint to suppress'";
   assert.equal(testables.hasInlineSuppressionMarker(pythonLine, 'tool.py'), false, pythonLine);
+});
+
+test('recognizes C++ raw strings only for C++ source suffixes', () => {
+  const c = [
+    '#define R',
+    'int main(void) { const char *value = R"("; // comment after an ordinary string',
+    "  return value[0] != '(';",
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanCommentLocations(c, 'source.c'), [[2, '// comment after an ordinary string']]);
+
+  const cpp = [
+    'int main() {',
+    '  const char *value = R"sample(first line',
+    '  // text inside the raw string',
+    '  last line)sample"; // comment after the raw string',
+    "  return value[0] != 'f';",
+    '}',
+  ].join('\n');
+  for (const file of ['source.cpp', 'source.C']) {
+    assert.deepEqual(scanCommentLocations(cpp, file), [[4, '// comment after the raw string']], file);
+  }
+});
+
+test('recognizes Rust code positions separately from nested comments and strings', () => {
+  const source = [
+    '#[doc(hidden)]',
+    'fn show() {',
+    '    /* outer note /* inner note */ rest of the outer note */',
+    '    let _label = "#[doc(hidden)]";',
+    '    let _example = r##"#[doc(hidden)]"##;',
+    '    // final note',
+    '}',
+  ].join('\n');
+  const comments = [];
+  const attributes = [];
+  testables.scanLexicalSourceComments(source, 'source.rs', ({ index, end, line }) => {
+    comments.push([line, source.slice(index, end)]);
+  }, (index, line) => {
+    if (source.startsWith('#[doc', index)) attributes.push([line, index]);
+  });
+  assert.deepEqual(attributes, [[1, 0]]);
+  assert.deepEqual(comments, [
+    [3, '/* outer note /* inner note */ rest of the outer note */'],
+    [6, '// final note'],
+  ]);
+});
+
+test('distinguishes C-family include names from quoted literals', () => {
+  const continuation = String.fromCodePoint(92);
+  const lines = [
+    '/* leading', " */ #include <temporary'header.h> // first include",
+    '#inc' + continuation, "lude /* selector */ <temporary'header.h> // second include",
+    "int main(void) { return (0 < ')') ? 0 : 1; } // comparison",
+  ];
+  for (const ending of ['\n', '\r\n']) {
+    for (const file of ['source.c', 'source.cpp']) {
+      assert.deepEqual(scanCommentLocations(lines.join(ending), file), [
+        [1, ['/* leading', ' */'].join(ending)],
+        [2, '// first include'], [4, '/* selector */'], [4, '// second include'], [5, '// comparison'],
+      ], file);
+    }
+  }
+});
+
+test('reads angle header names in C-family availability conditions', () => {
+  const continuation = String.fromCodePoint(92);
+  const lines = [
+    "#if (1 && __has_include(<temporary'header.h>)) // first condition",
+    '#elif ' + continuation,
+    '__has_inc' + continuation,
+    "lude(/* argument */ <temporary'header.h>) // second condition",
+    '#endif',
+  ];
+  for (const ending of ['\n', '\r\n']) {
+    for (const file of ['source.c', 'source.cpp']) {
+      assert.deepEqual(scanCommentLocations(lines.join(ending), file), [
+        [1, '// first condition'], [4, '/* argument */'], [4, '// second condition'],
+      ], file);
+    }
+  }
+});
+
+test('reads C-family directive digraphs before angle header names', () => {
+  const continuation = String.fromCodePoint(92);
+  const lines = [
+    "%:include <temporary'header.h> // first include",
+    '%' + continuation,
+    ": include <temporary'header.h> // second include",
+    "%:if __has_include(<temporary'header.h>) // condition",
+    'int remainder = 5 % 2; // remainder',
+    '%:endif',
+  ];
+  for (const ending of ['\n', '\r\n']) {
+    for (const file of ['source.c', 'source.cpp']) {
+      assert.deepEqual(scanCommentLocations(lines.join(ending), file), [
+        [1, '// first include'], [3, '// second include'], [4, '// condition'], [5, '// remainder'],
+      ], file);
+    }
+  }
+});
+
+test('reads legacy C directive introducers before angle header names', () => {
+  const introducer = '??=';
+  const lines = [
+    '/* leading note */ ' + introducer + "include /* argument note */ <reader's-note.h> // include note",
+    introducer + "if __has_include(<reader's-note.h>) // condition note",
+    'int choice = (4 > 1) ? 2 : 3; // comparison note',
+    introducer + 'endif',
+  ];
+  for (const ending of ['\n', '\r\n']) {
+    for (const file of ['source.c', 'source.h']) {
+      assert.deepEqual(scanCommentLocations(lines.join(ending), file), [
+        [1, '/* leading note */'], [1, '/* argument note */'], [1, '// include note'],
+        [2, '// condition note'], [3, '// comparison note'],
+      ], file);
+    }
+  }
+});
+
+test('reads C++ raw encoding prefixes through physical line splices', () => {
+  const continuation = String.fromCodePoint(92);
+  const raw = ['auto value = u' + continuation, '8' + continuation, 'R' + continuation,
+    '"tag(")tag"; // after the raw string'];
+  const identifier = ['#define labelR', 'auto value = label' + continuation, 'R' + continuation,
+    '"("; // after the ordinary string'];
+  for (const newline of ['\n', '\r\n']) {
+    assert.deepEqual(scanCommentLocations(raw.join(newline), 'source.cpp'), [[4, '// after the raw string']]);
+    assert.deepEqual(scanCommentLocations(identifier.join(newline), 'source.cpp'), [[4, '// after the ordinary string']]);
+  }
+});
+
+test('applies C-family line splices before interpreting quoted escapes', () => {
+  const slash = String.fromCodePoint(92);
+  const lines = [
+    'const char *string = "start' + slash.repeat(2),
+    'b"; // after the continued string',
+    "const int character = '" + slash.repeat(2),
+    slash,
+    "b'; // after the continued character",
+    'const char *data = "start' + slash.repeat(2),
+    '"; // still data";',
+    'const char *plain = "start' + slash,
+    'end"; // after a simple splice',
+  ];
+  for (const ending of ['\n', '\r\n']) {
+    for (const file of ['continued.c', 'continued.cpp']) {
+      assert.deepEqual(scanCommentLocations(lines.join(ending), file), [
+        [2, '// after the continued string'], [5, '// after the continued character'], [9, '// after a simple splice'],
+      ], file);
+    }
+  }
+});
+
+test('keeps physical positions when C-family comment openers are split', () => {
+  const continuation = String.fromCodePoint(92);
+  const lines = ['/' + continuation, continuation,
+    '* prose with a " quote */ int count = 0; // after the block',
+    '/' + continuation, '/ a continued line comment', 'int result = 0; // after the line'];
+  for (const newline of ['\n', '\r\n']) {
+    for (const file of ['continued.c', 'continued.cpp']) {
+      assert.deepEqual(scanCommentLocations(lines.join(newline), file), [
+        [1, [...lines.slice(0, 2), '* prose with a " quote */'].join(newline)],
+        [3, '// after the block'],
+        [4, lines.slice(3, 5).join(newline)],
+        [6, '// after the line'],
+      ], file);
+    }
+  }
+});
+
+test('keeps physical positions when C-family block comment closers are split', () => {
+  const source = [
+    '/* header *\\',
+    '\\',
+    '/ int value = 0; // after the continued comment',
+  ].join('\r\n');
+  for (const file of ['continued.c', 'continued.cpp']) {
+    assert.deepEqual(scanCommentLocations(source, file), [
+      [1, '/* header *\\\r\n\\\r\n/'],
+      [3, '// after the continued comment'],
+    ], file);
+  }
+});
+
+test('prefers a modern C block comment close and retains legacy physical positions', () => {
+  const trigraph = '??/';
+  const slash = String.fromCodePoint(92);
+  for (const ending of ['\n', '\r\n']) {
+    const legacy = ['/* first note *' + trigraph, '/ int first; // first trailing note',
+      '/* second note *' + slash, trigraph, '/ int second; // second trailing note'];
+    assert.deepEqual(scanCommentLocations(legacy.join(ending), 'source.c'), [
+      [1, ['/* first note *' + trigraph, '/'].join(ending)], [2, '// first trailing note'],
+      [3, ['/* second note *' + slash, trigraph, '/'].join(ending)], [5, '// second trailing note'],
+    ]);
+
+    const modern = ['/* original note *' + trigraph, '/ note remains in the block',
+      '*/ int modern; // trailing note'];
+    assert.deepEqual(scanCommentLocations(modern.join(ending), 'source.c'), [
+      [1, [...modern.slice(0, 2), '*/'].join(ending)], [3, '// trailing note'],
+    ]);
+  }
+});
+
+test('keeps C++ digit separators inside continued preprocessing numbers', () => {
+  const continuation = String.fromCodePoint(92);
+  const cases = [
+    ['int value = 1' + continuation, "'000; // numeric comment"],
+    ["int value = 1'" + continuation, '000; // numeric comment'],
+    ['int value = 1' + continuation, "'0" + continuation, '00; // numeric comment'],
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    for (const lines of cases) {
+      assert.deepEqual(scanCommentLocations(lines.join(newline), 'number.cpp'), [[lines.length, '// numeric comment']]);
+    }
+  }
+});
+
+test('preserves adjacent C character tokens and modern number separators', () => {
+  const traditional = [
+    '#define LABEL(value) #value',
+    "const char *name = LABEL(7'b'); // character token",
+  ].join('\n');
+  for (const file of ['source.c', 'source.h']) {
+    assert.deepEqual(scanCommentLocations(traditional, file), [[2, '// character token']], file);
+  }
+
+  const modern = [
+    '#define LABEL(value) #value',
+    "int decimal = 1'000'000; // decimal separator",
+    "int hexadecimal = 0xA'B; // hexadecimal separator",
+    "const char *name = LABEL(5'7' '); // separate character token",
+  ].join('\n');
+  for (const file of ['source.c', 'source.h', 'source.cpp', 'source.C']) {
+    assert.deepEqual(scanCommentLocations(modern, file), [
+      [2, '// decimal separator'], [3, '// hexadecimal separator'], [4, '// separate character token'],
+    ], file);
+  }
+});
+
+test('keeps physical comment positions after a legacy quoted continuation', () => {
+  const trigraph = '??/';
+  const slash = String.fromCodePoint(92);
+  const lines = [
+    'const char *first = "start' + trigraph,
+    'end"; // first note',
+    'const char *second = "start' + slash + trigraph,
+    'n"; // second note',
+  ];
+  for (const ending of ['\n', '\r\n']) {
+    assert.deepEqual(scanCommentLocations(lines.join(ending), 'source.c'), [
+      [2, '// first note'], [4, '// second note'],
+    ]);
+    const modern = 'const char *note = "' + trigraph + '"; // modern string data' + ending;
+    for (const file of ['source.c', 'source.cpp']) {
+      assert.deepEqual(scanCommentLocations(modern, file), [[1, '// modern string data']], file);
+    }
+  }
+});
+
+test('uses a complete legacy C string when the modern quote remains open', () => {
+  const trigraph = '??/';
+  const legacy = 'const char *note = "north' + trigraph + '"bound"; // legacy string';
+  const modern = 'const char *note = "north' + trigraph + '" "bound"; // modern strings';
+  const modernData = 'const char *note = "north' + trigraph + '"; // modern string data';
+  for (const ending of ['\n', '\r\n']) {
+    assert.deepEqual(scanCommentLocations(legacy + ending, 'source.c'), [[1, '// legacy string']]);
+    for (const file of ['source.c', 'source.cpp', 'source.h']) {
+      assert.deepEqual(scanCommentLocations(modern + ending, file), [[1, '// modern strings']], file);
+      assert.deepEqual(scanCommentLocations(modernData + ending, file), [[1, '// modern string data']], file);
+    }
+  }
+});
+
+test('reports an unresolved C quote without reporting complete header raw data', () => {
+  const sources = [
+    ['source.c', ['/??/', '* Ordinary prose with a " quote */ int item;', ''],
+      (source) => [[source.indexOf('"'), source.lastIndexOf('\n')]]],
+    ['source.h', ['const char *doc = R"note(start??/', 'ordinary " text', ')note";', ''], () => []],
+  ];
+  for (const [file, lines, expected] of sources) {
+    const source = lines.join('\n');
+    const ranges = [];
+    testables.scanLexicalSourceComments(source, file, () => {}, undefined, (index, end) => ranges.push([index, end]));
+    assert.deepEqual(ranges, expected(source), file);
+  }
 });
 
 test('recognizes a marker following a C++ digit separator without treating it as an open string', () => {

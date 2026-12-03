@@ -23,7 +23,27 @@ claim that PR-editable workflow code is trusted.
 
 The producer now writes explicit v1 evidence even for a clean scan. Aggregate
 `verify` rejects missing, malformed, oversized or symlinked evidence before its
-independent diff checks. These checks are still in PR-editable workflow code.
+independent diff checks. For Go, Ruby, JavaScript, TypeScript, C, C++ and Rust,
+the aggregate reads the classifier from the exact pull request base commit.
+It applies that classifier to GitHub's complete source blobs and checks the
+marked lines against GitHub's diff. The read-only aggregate has no checkout.
+These checks are still in PR-editable workflow code.
+
+The C and C++ scan receives source paths and content without compiler flags.
+For `.c` and `.h`, it keeps modern preprocessing-number tokens when the
+following character token closes. It checks the older C interpretation when
+the next apostrophe would open an unterminated token. It also recognizes
+legacy trigraph continuations inside ordinary quoted literals and retains
+physical line numbers. A block comment uses a trigraph continuation in its
+closing delimiter when the modern scan finds no close. A valid modern close
+takes precedence when the dialect cannot be determined from the source path.
+Within a plain C string on one line, the scanner can use a complete legacy
+escape where the modern reading leaves an open quote. It keeps the modern
+reading for complete string tokens.
+For C sources and headers that use legacy spellings, the queue checks
+unresolved quoted spans with its existing independent comment walk. Complete
+tokens keep their lexical classification. Compiler-mode selection for files
+with more than one valid interpretation is tracked in #2107.
 
 ## Read-only adapter
 

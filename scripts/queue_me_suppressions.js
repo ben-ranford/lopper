@@ -43,6 +43,7 @@ const SUSPECT_PATTERNS = [
 ];
 const LINE_MARKER = ['//', 'nolint'].join('');
 const BLOCK_MARKER = ['/*', 'nolint'].join('');
+const RUST_ATTRIBUTE = /#\s*(?:!\s*)?\[\s*(?:allow|expect)\s*\(/g;
 
 function hasSuspectMarker(content) {
   return SUSPECT_PATTERNS.some((pattern) => pattern.test(content)) ||
@@ -222,7 +223,7 @@ function maskLiteralHeredocs(content) {
   return masked.join('\n');
 }
 
-function normalizeMarkers(content, path = '') {
+function normalizeMarkers(content, path = '', rust = false) {
   let normalized = /\.go$/i.test(path) ? content.replace(/#nosec\b/gi, 'NOSONAR') : content;
   for (const pattern of EXTRA_MARKER_PATTERNS) normalized = normalized.replace(pattern, 'nolint');
   normalized = normalized
@@ -232,9 +233,9 @@ function normalizeMarkers(content, path = '') {
     .replace(/\[(?:System\.Diagnostics\.CodeAnalysis\.)?SuppressMessage\b/g, BLOCK_MARKER)
     .replace(/#[ \t]*pragma[ \t]+warning[ \t]+disable\b/gi, LINE_MARKER)
     .replace(/#[ \t]*pragma[ \t]+(?:GCC|clang)[ \t]+diagnostic[ \t]+ignored\b/gi, LINE_MARKER)
-    .replace(/#[ \t]*nullable[ \t]+disable\b/gi, LINE_MARKER)
-    .replace(/#\s*(?:!\s*)?\[\s*(?:allow|expect)\s*\(/g, `${BLOCK_MARKER}(`)
-    .replace(/^([ \t]*)\*[ \t]+(?=nolint\b)/gm, '$1/* ');
+    .replace(/#[ \t]*nullable[ \t]+disable\b/gi, LINE_MARKER);
+  if (!rust) normalized = normalized.replace(RUST_ATTRIBUTE, `${BLOCK_MARKER}(`);
+  if (!tracker.usesLexicalCommentScan(path)) normalized = normalized.replace(/^([ \t]*)\*[ \t]+(?=nolint\b)/gm, '$1/* ');
   return normalized;
 }
 
@@ -412,10 +413,10 @@ function inlineESLintDisable(comment) {
   return inlineRuleColons(content).some((cursor) => disabledValueAt(content, cursor + 1));
 }
 
-function directiveInComment(comment) {
+function directiveInComment(comment, path, rust = false) {
   // Sonar recognizes its marker anywhere in a comment, including prose.
   if (/\bNOSONAR\b/i.test(comment) || inlineESLintDisable(comment)) return true;
-  const normalized = normalizeMarkers(comment);
+  const normalized = normalizeMarkers(comment, path, rust);
   return /^(?:\/\/|\/\*+|#)\s*@?nolint\b|^[ \t]*\*[ \t]*nolint\b/m.test(normalized);
 }
 
@@ -432,20 +433,67 @@ function commentAt(content, cursor, prefixes, shell) {
 // Supplement the inherited diff lexer's quote heuristic with a bounded walk:
 // quotes inside comments cannot start strings, and ordinary JS/Go quotes do
 // not cross physical lines. Only closed literals are accepted as data.
-function supplementalMarkers(content, path, shell) {
-  const normalized = normalizeMarkers(content, path);
+function supplementalMarkers(content, path, shell, originalLexicalSource) {
+  const scannerInput = originalLexicalSource ? content : normalizeMarkers(content, path);
+  if (!shell && tracker.usesLexicalCommentScan(path)) {
+    return lexicalSupplementalMarkers(scannerInput, path);
+  }
+  return supplementalLiteralWalk(scannerInput, path, shell);
+}
+
+function supplementalLiteralWalk(content, path, shell, includeComment) {
   const prefixes = tracker.commentPrefixesFor(shell ? `${path}.sh` : path);
   const lines = [];
   let cursor = 0;
-  while (cursor < normalized.length) {
-    const commentEnd = commentAt(normalized, cursor, prefixes, shell);
-    if (commentEnd !== undefined) {
-      const comment = normalized.slice(cursor, commentEnd);
-      if (directiveInComment(comment)) lines.push(normalized.slice(0, cursor).split('\n').length);
-      cursor = commentEnd;
-      continue;
+  let line = 1;
+  while (cursor < content.length) {
+    const commentEnd = commentAt(content, cursor, prefixes, shell);
+    if (commentEnd !== undefined && (includeComment === undefined || includeComment(cursor))) {
+      if (directiveInComment(content.slice(cursor, commentEnd), path)) lines.push(line);
     }
-    cursor = literalEnd(normalized, cursor, path, shell) ?? cursor + 1;
+    const next = commentEnd ?? literalEnd(content, cursor, path, shell) ?? cursor + 1;
+    for (; cursor < next; cursor += 1) {
+      if (content[cursor] === '\n') line += 1;
+    }
+  }
+  return lines;
+}
+
+function rustCodeMarker(content, lines) {
+  const attribute = new RegExp(RUST_ATTRIBUTE.source, 'y');
+  return (index, line) => {
+    if (content[index] !== '#') return;
+    attribute.lastIndex = index;
+    if (attribute.test(content)) lines.push(line);
+  };
+}
+
+function commentInUnclosedQuote(ranges) {
+  let current = 0;
+  return (offset) => {
+    while (ranges[current] && offset >= ranges[current].end) current += 1;
+    const range = ranges[current];
+    return range !== undefined && offset >= range.index;
+  };
+}
+
+function lexicalSupplementalMarkers(content, path) {
+  const lines = [];
+  const rust = /\.rs$/i.test(path);
+  // The protected queue's independent walk checks unresolved C quotes when
+  // a legacy source spelling can affect token boundaries.
+  const legacyC = /\.[chH]$/.test(path) && content.includes('??/');
+  const unclosedQuotes = legacyC ? [] : undefined;
+  const onUnclosedQuote = unclosedQuotes ? (index, end) => unclosedQuotes.push({ index, end }) : undefined;
+  // Verify policy-specific directives in the same comment spans used by the
+  // tracker. Marker-shaped literal text stays outside those spans.
+  tracker.scanLexicalSourceComments(content, path, ({ index, end, line, inExpression }) => {
+    if (!directiveInComment(content.slice(index, end), path, rust)) return;
+    if (inExpression) hold(`suppression in executable string interpolation in ${path}:${line}; syntax requires review`);
+    lines.push(line);
+  }, rust ? rustCodeMarker(content, lines) : undefined, onUnclosedQuote);
+  if (unclosedQuotes?.length) {
+    return lines.concat(supplementalLiteralWalk(content, path, false, commentInUnclosedQuote(unclosedQuotes)));
   }
   return lines;
 }
@@ -489,9 +537,12 @@ function scanFile(entry) {
   const source = tracker.isSourceFile(path) || shell;
   if (!source) return [{ file: path, line: 1, reason: 'possible suppression in unsupported syntax requires review' }];
   const prepared = shell ? maskLiteralHeredocs(content) : content;
-  const normalized = normalizeMarkers(prepared, path);
   const scannerPath = shell ? `${path}.sh` : path;
-  const lines = new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell)]);
+  const originalLexicalSource = /\.r[bs]$/i.test(scannerPath);
+  // Classify Ruby and Rust comment boundaries before normalizing their text.
+  const trackerInput = originalLexicalSource ? prepared : normalizeMarkers(prepared, path);
+  const lines = new Set([...tracker.scanFullFileMarkers(trackerInput, scannerPath),
+    ...supplementalMarkers(prepared, path, shell, originalLexicalSource)]);
   return [...lines].map((line) => ({ file: path, line, reason: 'active or ambiguous analysis suppression (tracking metadata does not waive it)' }));
 }
 
