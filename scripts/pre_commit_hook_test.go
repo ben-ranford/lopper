@@ -140,15 +140,58 @@ func TestHooksInstallRefreshesManagedSnapshot(t *testing.T) {
 	repoDir := newHookFixture(t)
 	hookDir := strings.TrimSpace(testutil.GitOutput(t, repoDir, "config", "--get", "core.hooksPath"))
 	managedHook := filepath.Join(hookDir, "pre-commit")
-	writeFileMode(t, managedHook, "#!/bin/sh\nexit 99\n", 0o755)
+	const original = "#!/bin/sh\nexit 99\n"
+	writeFileMode(t, managedHook, original, 0o755)
 	runCommand(t, repoDir, "make", "hooks-install")
 	want, err := os.ReadFile(filepath.Join(repoDir, ".githooks", "pre-commit"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(managedHook)
+	selected := testutil.GitOutput(t, repoDir, "config", "--get", "core.hooksPath")
+	if selected == hookDir {
+		t.Fatal("refresh reused the previous hook path")
+	}
+	got, err := os.ReadFile(filepath.Join(selected, "pre-commit"))
 	if err != nil || string(got) != string(want) {
 		t.Fatalf("installed snapshot was not refreshed: %v", err)
+	}
+	assertHookFixtureContents(t, managedHook, original)
+	runCommand(t, repoDir, "make", "hooks-uninstall")
+	if output, err := hookCommand(repoDir, "git", "config", "--local", "--get", "core.hooksPath"); err == nil || output != "" {
+		t.Fatalf("uninstall left a legacy or generation setting: %q, %v", output, err)
+	}
+	assertHookFixtureContents(t, managedHook, original)
+	assertHookFixtureContents(t, filepath.Join(selected, "pre-commit"), string(want))
+}
+
+func TestHooksRefreshRetainsPreviousSnapshotOnConfigConflict(t *testing.T) {
+	t.Parallel()
+	repo := newHookFixture(t)
+	hookDir := testutil.GitOutput(t, repo, "config", "--local", "--get", "core.hooksPath")
+	old := filepath.Join(hookDir, "pre-commit")
+	contents := readFile(t, old)
+	config := filepath.Join(filepath.Dir(hookDir), "config")
+	previousConfig := readFile(t, config)
+	lock := config + ".lock"
+	const thirdPartyLock = "lock owned by a third party\n"
+	writeFile(t, lock, thirdPartyLock)
+	writeFileMode(t, filepath.Join(repo, ".githooks", "pre-commit"), contents+"\n# refreshed snapshot\n", 0o755)
+	if output, err := hookCommand(repo, "make", "hooks-install"); err == nil {
+		t.Fatalf("refresh acquired an existing lock: %s", output)
+	}
+	assertHookFixtureContents(t, config, previousConfig)
+	assertHookFixtureContents(t, lock, thirdPartyLock)
+	assertHookFixtureContents(t, old, contents)
+	entries, err := os.ReadDir(hookDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "pre-commit" {
+		t.Fatalf("refresh left an unpublished generation: %v, %v", entries, err)
+	}
+}
+
+func assertHookFixtureContents(t *testing.T, path, expected string) {
+	t.Helper()
+	if readFile(t, path) != expected {
+		t.Fatalf("hook operation changed %s", path)
 	}
 }
 
@@ -573,8 +616,8 @@ func newHookFixture(t *testing.T) string {
 	installers, _, _ = strings.Cut(installers, "\nvscode-extension-install:")
 	writeFile(t, filepath.Join(repoDir, "Makefile"), "ci:\n\t@test -z \"$${GIT_INDEX_FILE-}\"\n\t@test -z \"$${GIT_CONFIG_COUNT-}\"\nhooks-install:\n"+installers)
 	copyHookFixtureFile(t, filepath.Join(filepath.Dir(cwd), ".githooks", "pre-commit"), filepath.Join(repoDir, ".githooks", "pre-commit"), 0o755)
-	if strings.Contains(installers, "scripts/cleanup-hook-snapshot.sh") {
-		for _, name := range []string{"cleanup-hook-snapshot.sh", "hook-config-preflight.sh"} {
+	for _, name := range []string{"cleanup-hook-snapshot.sh", "hook-config-preflight.sh", "refresh-hook-snapshot.py"} {
+		if strings.Contains(installers, "scripts/"+name) {
 			copyHookFixtureFile(t, filepath.Join(filepath.Dir(cwd), "scripts", name), filepath.Join(repoDir, "scripts", name), 0o644)
 		}
 	}

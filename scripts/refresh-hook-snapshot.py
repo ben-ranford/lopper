@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Manage an installed hook without replacing its active executable."""
+
+import argparse
+import os
+import re
+from pathlib import Path
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+KEY = "core.hooksPath"
+GENERATION = re.compile(r"snapshot-[a-z0-9_]{8}")
+CANCELLED = 0
+
+
+class RefreshError(Exception):
+    """Report a conflict or a Git failure without changing a third-party path."""
+
+
+def interrupt(signum, _frame):
+    global CANCELLED
+    CANCELLED = signum
+
+
+def verify_active():
+    if CANCELLED:
+        raise RefreshError(f"refresh interrupted by signal {CANCELLED}")
+
+
+def git(*args, missing_ok=False):
+    env = dict(os.environ)
+    for key in ("GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
+        env.pop(key, None)
+    completed = subprocess.run(["git", *map(str, args)], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+    if completed.returncode == 0:
+        return completed.stdout
+    if missing_ok and completed.returncode == 1 and not completed.stderr:
+        return None
+    raise RefreshError(os.fsdecode(completed.stderr).strip() or f"git exited {completed.returncode}")
+
+
+def value(*options):
+    result = git("config", *options, "--null", "--get", KEY, missing_ok=True)
+    return os.fsdecode(result[:-1]) if result is not None else None
+
+
+def validate_selection(local, effective):
+    if value("--local", "--no-includes") != local or value() != effective:
+        raise RefreshError("selected core.hooksPath changed before hook update")
+
+
+def common_directory():
+    output = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(os.fsdecode(output.removesuffix(b"\n").removesuffix(b"\r")))
+
+
+def managed_path(directory, root):
+    return directory == root or directory.parent == root and GENERATION.fullmatch(directory.name)
+
+
+def stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def regular_contents(path):
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise RefreshError(f"expected regular file: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as file:
+        if stamp(os.fstat(file.fileno())) != stamp(before):
+            raise RefreshError(f"file changed while opening: {path}")
+        contents = file.read()
+    if stamp(path.lstat()) != stamp(before):
+        raise RefreshError(f"file changed while reading: {path}")
+    return before, contents
+
+
+def verify_file(path, expected, description):
+    actual = regular_contents(path)
+    if stamp(actual[0]) != stamp(expected[0]) or actual[1] != expected[1]:
+        raise RefreshError(f"{description} changed: {path}")
+
+
+def edit_selected(config, local, effective, edit, check):
+    previous = regular_contents(config)
+    validate_selection(local, effective)
+    with tempfile.TemporaryDirectory(prefix="lopper-config-", dir=config.parent) as scratch:
+        candidate = Path(scratch) / "config"
+        candidate.write_bytes(previous[1])
+        edit(candidate)
+        updated = candidate.read_bytes()
+    validate_selection(local, effective)
+    verify_active()
+
+    # Reserve Git's canonical lock only for comparing and publishing a fully
+    # rendered file. No Git subprocess runs with this lock held.
+    lock = config.with_name(config.name + ".lock")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    mode = stat.S_IMODE(previous[0].st_mode)
+    fd = os.open(lock, flags, mode)
+    identity = os.fstat(fd)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(updated)
+            output.flush()
+            if os.name != "nt":
+                os.fchmod(output.fileno(), mode)
+            os.fsync(output.fileno())
+        check()
+        verify_file(config, previous, "local Git config")
+        verify_active()
+        if not os.path.samestat(lock.lstat(), identity):
+            raise RefreshError("local Git config lock changed")
+        os.replace(lock, config)
+    finally:
+        try:
+            if os.path.samestat(lock.lstat(), identity):
+                lock.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def refresh(prior_dir, local, effective, source):
+    common = common_directory()
+    managed = common / "lopper-hooks"
+    old_dir = Path(prior_dir)
+    if not managed_path(old_dir, managed) or managed.is_symlink() or old_dir.is_symlink():
+        raise RefreshError("refusing to refresh an unsafe managed hook path")
+    validate_selection(local, effective)
+    prior = old_dir / "pre-commit"
+    prior_record = regular_contents(prior)
+    if os.name != "nt" and not prior_record[0].st_mode & 0o111:
+        raise RefreshError(f"installed hook is not executable: {prior}")
+    _, source_contents = regular_contents(source)
+    if local == effective == prior_dir and prior_record[1] == source_contents:
+        return prior_dir
+
+    def check():
+        verify_file(prior, prior_record, "installed hook")
+
+    def edit(candidate):
+        git("config", "--file", candidate, "--add", KEY, selected)
+
+    verify_active()
+    directory = Path(tempfile.mkdtemp(prefix="snapshot-", dir=managed))
+    hook = directory / "pre-commit"
+    selected = directory.as_posix()
+    committed = False
+    identity = None
+    try:
+        with hook.open("xb") as output:
+            identity = os.fstat(output.fileno())
+            output.write(source_contents)
+            output.flush()
+            if os.name != "nt":
+                os.fchmod(output.fileno(), 0o755)
+            os.fsync(output.fileno())
+        edit_selected(common / "config", local, effective, edit, check)
+        committed = True
+        check()
+        verify_active()
+        if value() != selected:
+            raise RefreshError("effective core.hooksPath changed after refresh")
+        return selected
+    finally:
+        if not committed:
+            try:
+                if identity is not None and os.path.samestat(hook.lstat(), identity):
+                    hook.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                print(f"Retaining unpublished hook {hook}: {exc}", file=sys.stderr)
+            try:
+                directory.rmdir()
+            except OSError as exc:
+                print(f"Retaining unpublished hook directory {directory}: {exc}", file=sys.stderr)
+
+
+def uninstall(local):
+    common = common_directory()
+    effective = value()
+    managed = common / "lopper-hooks"
+    if local != ".githooks" and not managed_path(Path(local), managed):
+        raise RefreshError("refusing to uninstall a path outside the managed snapshot root")
+
+    def edit(candidate):
+        current = git("config", "--file", candidate, "--null", "--get-all", KEY, missing_ok=True)
+        if current is None:
+            raise RefreshError("local managed hook entries disappeared")
+        for encoded in dict.fromkeys(current.split(b"\x00")[:-1]):
+            path = os.fsdecode(encoded)
+            if path == ".githooks" or managed_path(Path(path), managed):
+                git("config", "--file", candidate, "--fixed-value", "--unset-all", KEY, path)
+
+    edit_selected(common / "config", local, effective, edit, verify_active)
+    verify_active()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    update = actions.add_parser("refresh")
+    update.add_argument("--prior", required=True)
+    update.add_argument("--local")
+    update.add_argument("--effective")
+    update.add_argument("source", type=Path)
+    remove = actions.add_parser("uninstall")
+    remove.add_argument("--local", required=True)
+    args = parser.parse_args()
+    for name in ("SIGHUP", "SIGINT", "SIGTERM"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), interrupt)
+    try:
+        if args.action == "refresh":
+            print(refresh(args.prior, args.local, args.effective, args.source))
+        else:
+            uninstall(args.local)
+    except (RefreshError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"Unable to {args.action} managed hook: {exc}", file=sys.stderr)
+        return 128 + CANCELLED if CANCELLED else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
