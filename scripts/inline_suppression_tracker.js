@@ -792,7 +792,10 @@ const RUBY_PAREN_PARAMETERS = /\(([^()\r\n]*)\)/y;
 const RUBY_BARE_PARAMETERS = /([^()#;\r\n]+)(?=[#;\r\n]|$)/y;
 const RUBY_BLOCK_SCOPE = /[ \t]*\|([^|\r\n]*)\|/y;
 const RUBY_PARAMETER_NAME = /^[\p{ID_Start}_]\p{ID_Continue}*$/u;
-const RUBY_NESTED_SCOPES = new Set(['begin', 'case', 'for']);
+const RUBY_FOR_SEPARATOR = /[ \t]+in(?![!?\p{ID_Continue}])/uy;
+const RUBY_FOR_TARGET = /[ \t\r\n]*(?:([(),*])|((?:@{1,2}|\$)?[\p{ID_Start}_]\p{ID_Continue}*))/uy;
+const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]/u;
+const RUBY_NESTED_SCOPES = new Set(['begin', 'case']);
 const RUBY_CONDITIONAL_SCOPES = new Set(['if', 'unless', 'until', 'while']);
 const RUBY_CHAR_VALUE = /[^ \t\r\n\f\v\\]/uy;
 const RUBY_CHAR_MODIFIERS = /(?:\\(?:[CM]-|c)){0,2}/y;
@@ -908,7 +911,14 @@ function enterRubyScope(state, closing, names, isolated = false, loopAt = undefi
     state.locals.add(name);
     additions.push(name);
   }
-  state.scopes.push({ closing, additions, outer, loopAt });
+  const localAdditions = isolated ? undefined : state.scopes.at(-1)?.localAdditions;
+  state.scopes.push({ closing, additions, outer, loopAt, localAdditions });
+}
+
+function enterRubyBlockScope(state, closing, names) {
+  enterRubyScope(state, closing, names);
+  const scope = state.scopes.at(-1);
+  scope.localAdditions = scope.additions;
 }
 
 function leaveRubyScope(state, closing) {
@@ -930,7 +940,48 @@ function enterRubyDoScope(content, index, end, state) {
     // A same-line do can belong to for, while, or until rather than a block.
     if (!/[\r\n;]/u.test(content.slice(loopAt, index))) return;
   }
-  enterRubyScope(state, 'end', rubyParameterNames(RUBY_BLOCK_SCOPE, content, end));
+  enterRubyBlockScope(state, 'end', rubyParameterNames(RUBY_BLOCK_SCOPE, content, end));
+}
+
+function advanceRubyForTarget(match, targets) {
+  const [, operator, name] = match;
+  if (operator === '(' && targets.needsTarget) targets.depth += 1;
+  else if (operator === ')' && !targets.needsTarget && targets.depth > 0) targets.depth -= 1;
+  else if (operator === ',' && !targets.needsTarget) targets.needsTarget = true;
+  else if (operator === '*' && targets.needsTarget) return true;
+  else if (name && targets.needsTarget) {
+    if (RUBY_LOCAL_NAME.test(name)) targets.names.push(name);
+    targets.needsTarget = false;
+  } else return false;
+  return true;
+}
+
+function rubyForTargets(content, start) {
+  let cursor = start;
+  const targets = { depth: 0, needsTarget: true, names: [] };
+  while (cursor < content.length) {
+    if (!targets.needsTarget && targets.depth === 0 && matchAt(RUBY_FOR_SEPARATOR, content, cursor)) {
+      return { names: targets.names, end: RUBY_FOR_SEPARATOR.lastIndex };
+    }
+    const match = matchAt(RUBY_FOR_TARGET, content, cursor);
+    if (!match || !advanceRubyForTarget(match, targets)) return undefined;
+    cursor += match[0].length;
+  }
+  return undefined;
+}
+
+function enterRubyForScope(content, start, state) {
+  const targets = rubyForTargets(content, start);
+  if (targets) {
+    // A for loop uses its enclosing local scope, including after its end.
+    const additions = state.scopes.at(-1)?.localAdditions;
+    for (const name of targets.names) {
+      if (state.locals.has(name)) continue;
+      state.locals.add(name);
+      additions?.push(name);
+    }
+  }
+  enterRubyScope(state, 'end', [], false, targets?.end ?? start);
 }
 
 function advanceRubyScopeWord(content, index, end, word, state, qualifier) {
@@ -942,9 +993,11 @@ function advanceRubyScopeWord(content, index, end, word, state, qualifier) {
     leaveRubyScope(state, 'end');
   } else if (word === 'do') {
     enterRubyDoScope(content, index, end, state);
+  } else if (word === 'for') {
+    enterRubyForScope(content, end, state);
   } else if (RUBY_NESTED_SCOPES.has(word) ||
       (RUBY_CONDITIONAL_SCOPES.has(word) && '\r\n=([{;,'.includes(qualifier ?? '\n'))) {
-    const loopAt = word === 'for' || word === 'until' || word === 'while' ? end : undefined;
+    const loopAt = word === 'until' || word === 'while' ? end : undefined;
     enterRubyScope(state, 'end', [], false, loopAt);
   }
 }
@@ -1536,12 +1589,70 @@ function closesAssertedType(char, frame) {
 }
 
 const TYPESCRIPT_INSTANTIATION_PUNCTUATION = /[<>,.|&]/;
+const TYPESCRIPT_TYPE_GROUP_CLOSE = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
+const TYPESCRIPT_TYPE_GROUP_PUNCTUATION = /[<>,;:|&.?]/;
+const TYPESCRIPT_TYPE_PREFIX = new Set(['keyof', 'readonly', 'typeof', 'unique']);
+const TYPESCRIPT_PREFIXED_NUMBER = /-?0(?:[xX][\da-fA-F_]+|[oO][0-7_]+|[bB][01_]+)n?/y;
+const TYPESCRIPT_DECIMAL_NUMBER = /-?(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?n?/y;
 
-function typeScriptInstantiationTermEnd(content, index, needsName) {
-  if (needsName) {
-    const name = matchAt(SOURCE_IDENTIFIER, content, index);
-    return name === null ? undefined : index + name[0].length;
+function typeScriptTypeLiteralEnd(content, index, probe) {
+  const char = content[index];
+  if (char !== undefined && "'\"\x60".includes(char)) {
+    const end = escapedLiteralEnd(content, index, char === '\x60');
+    probe.scanned = end;
+    return end > index + 1 && content[end - 1] === char ? end : undefined;
   }
+  const number = matchAt(TYPESCRIPT_PREFIXED_NUMBER, content, index) ??
+    matchAt(TYPESCRIPT_DECIMAL_NUMBER, content, index);
+  return number ? index + number[0].length : undefined;
+}
+
+function typeScriptTypeGroupTokenEnd(content, index, probe) {
+  if (content.startsWith('=>', index) || content.startsWith('-?', index) ||
+      content.startsWith('+?', index)) return index + 2;
+  if (TYPESCRIPT_TYPE_GROUP_PUNCTUATION.test(content[index] ?? '')) return index + 1;
+  const name = matchAt(SOURCE_IDENTIFIER, content, index);
+  return name ? index + name[0].length : typeScriptTypeLiteralEnd(content, index, probe);
+}
+
+function typeScriptTypeGroupEnd(content, index, probe) {
+  const closers = [TYPESCRIPT_TYPE_GROUP_CLOSE.get(content[index])];
+  let cursor = index + 1;
+  while (cursor < content.length) {
+    cursor = afterJavaScriptTrivia(content, cursor);
+    probe.scanned = cursor;
+    const char = content[cursor];
+    if (char === closers.at(-1)) {
+      closers.pop();
+      if (closers.length === 0) return cursor + 1;
+    } else if (TYPESCRIPT_TYPE_GROUP_CLOSE.has(char)) {
+      closers.push(TYPESCRIPT_TYPE_GROUP_CLOSE.get(char));
+    } else {
+      const end = typeScriptTypeGroupTokenEnd(content, cursor, probe);
+      if (end === undefined) break;
+      cursor = end;
+      continue;
+    }
+    cursor += 1;
+  }
+  return undefined;
+}
+
+function typeScriptTypeTermEnd(content, index, probe) {
+  let cursor = index;
+  let name = matchAt(SOURCE_IDENTIFIER, content, cursor);
+  while (TYPESCRIPT_TYPE_PREFIX.has(name?.[0])) {
+    cursor = afterJavaScriptTrivia(content, cursor + name[0].length);
+    name = matchAt(SOURCE_IDENTIFIER, content, cursor);
+  }
+  if (name) return cursor + name[0].length;
+  probe.scanned = cursor;
+  if (TYPESCRIPT_TYPE_GROUP_CLOSE.has(content[cursor])) return typeScriptTypeGroupEnd(content, cursor, probe);
+  return typeScriptTypeLiteralEnd(content, cursor, probe);
+}
+
+function typeScriptInstantiationTermEnd(content, index, needsName, probe) {
+  if (needsName) return typeScriptTypeTermEnd(content, index, probe);
   if (content[index] !== '[') return index;
   const end = afterJavaScriptTrivia(content, index + 1);
   return content[end] === ']' ? end + 1 : undefined;
@@ -1551,9 +1662,10 @@ function typeScriptInstantiation(content, index) {
   let cursor = index + 1;
   let depth = 1;
   let needsName = true;
+  const probe = { scanned: cursor };
   while (cursor < content.length) {
     cursor = afterJavaScriptTrivia(content, cursor);
-    const termEnd = typeScriptInstantiationTermEnd(content, cursor, needsName);
+    const termEnd = typeScriptInstantiationTermEnd(content, cursor, needsName, probe);
     if (termEnd === undefined) break;
     if (termEnd > cursor) {
       cursor = termEnd;
@@ -1568,7 +1680,7 @@ function typeScriptInstantiation(content, index) {
     cursor += 1;
     needsName = char !== '>';
   }
-  return { scanned: cursor };
+  return { scanned: Math.max(cursor, probe.scanned) };
 }
 
 function closesTypeScriptInstantiation(content, index, extension, frame) {
@@ -1859,7 +1971,7 @@ function advanceRubyCode(content, index, frame, frames) {
   if (char === ')' || char === ']') ruby.listDepth = Math.max(0, ruby.listDepth - 1);
   if (char === '{') {
     if (frame?.expressionDepth !== undefined) frame.expressionDepth += 1;
-    enterRubyScope(ruby, '}', rubyParameterNames(RUBY_BLOCK_SCOPE, content, index + 1));
+    enterRubyBlockScope(ruby, '}', rubyParameterNames(RUBY_BLOCK_SCOPE, content, index + 1));
   } else if (char === '}') {
     if (frame?.expressionDepth === 1) frames.pop();
     else {

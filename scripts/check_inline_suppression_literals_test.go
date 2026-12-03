@@ -57,6 +57,24 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 			"\nemit %/don't/; " + hash + "\ntext = % don't ; " + hash +
 			"\nq = 4\nvalue = q %!true; " + hash + "\nvalue = unknown % divisor; " + hash +
 			"\ntext = %#don't#; " + hash + "\n", []int{1, 2, 3, 4, 5, 6, 8, 9, 10}},
+		{"ruby-for-bindings.rb", "for n in [10]" + "\n" +
+			"  q = 2" + "\n" +
+			"  value = n %q; " + hash + "\n" +
+			"end" + "\n" +
+			"value = n %q; " + hash + "\n" +
+			"for outer, (inner, @other), *rest in [[13, [3, nil], 2]] do" + "\n" +
+			"  last = rest.fetch(0)" + "\n" +
+			"  value = outer %inner + inner %last; " + hash + "\n" +
+			"end" + "\n" +
+			"2.times do" + "\n" +
+			"  for outer, dropped in [[9, 2]]" + "\n" +
+			"    value = outer %dropped; " + hash + "\n" +
+			"  end" + "\n" +
+			"end" + "\n" +
+			"def dropped(value = nil); value; end" + "\n" +
+			"closed = dropped %q!" + "\n" +
+			"" + hash + "\n" +
+			"!; " + hash + "\n", []int{3, 5, 8, 12, 18}},
 		{"ruby-parallel-assignment.rb", "a, q = 4, 2; value = a %q; " + hash + "\ndef scoped\n  n, p,\n    r = 13, 2, 3\n  n %p + p %r; " + hash +
 			"\nend\ndef consume(value = 0, other = 0); value; end\nconsume(0, q = 2)\nvalues = [\n  consume, q = 2\n]\nclosed = consume %q!\n" + hash + "\n!; " + hash + "\n", []int{1, 5, 14}},
 		{"ruby-regex-and-division.rb", "text = /don't/; " + hash + "\ntext = /[a\\/b'] " + hash + "/x; " + hash + "\nconsume /don't/; " + hash + "\nq = 3\namount = 24\nvalue = amount /q; " + hash + "\nvalue = quantity / divisor; " + hash + "\nvalue = /one\\/two/i /q; " + hash + "\n", []int{1, 2, 3, 6, 7, 8}},
@@ -72,6 +90,15 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 		{"raw.rs", "const S: &str = r##\"quote \" " + slash + " \"# still raw\"##;\nconst T: &str = r#\"ordinary\"#; " + slash + "\n", []int{2}},
 		{"carry.js", "class Example {\n #value = 1;\n display() {\n this.#value; const text = `\n " + js + "\n`; " + js + "\n return text;\n }\n}\n", []int{6}},
 		{"metadata.js", "const text = 'literal //" + "no" + "lint rationale=example text; owner=@sample; remove-when=example ends'; " + js + "\n", []int{1}},
+		{"literal-type-arguments.ts", "declare const f: (<T>() => T) & number;" + "\n" +
+			"const ratio = f<'x'> / 2; " + js + "\n" +
+			"const negative = f<-0x2n> / 2; " + js + "\n" +
+			"const tuple = f<readonly [name: \"named\", count?: 2]> / 2; " + js + "\n" +
+			"const parenthesized = f<(\"named\" | 2)> / 2; " + js + "\n" +
+			"const record = f<{ name: \"named\"; count?: 2 }> / 2; " + js + "\n" +
+			"const template = f<`tag-${string}`> / 2; " + js + "\n" +
+			"const compare = 8 < (2 + 3) > /['\"]/.test(\"x\") as any; " + js + "\n" +
+			"const text = f<\"" + js + "\"> / 2; // ordinary comment" + "\n", []int{2, 3, 4, 5, 6, 7, 8}},
 		{"generic.ts", "type N<T> = number; const ratio = value as N<string> / 2; " + js + "\n", []int{1}},
 		{"instantiation.ts", "declare const f: (<T>() => T) & number;\ndeclare const pair: (<T, U>() => T) & number;\ntype Box<T> = { item: T };\nconst ratio = f<string> / 2; " + js +
 			"\nconst nested = pair<Box<string[]>, number> /* ordinary */ / 2; " + js + "\nconst member = ({ f }).f /* ordinary */ <unknown> / 2; " + js +
