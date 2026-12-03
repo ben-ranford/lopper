@@ -111,6 +111,8 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		"GH_TOKEN":          "${{ github.token }}",
 		"GH_REPO":           "${{ github.repository }}",
 		"PR_NUMBER":         "${{ github.event.pull_request.number }}",
+		"PR_BASE_SHA":       "${{ github.event.pull_request.base.sha }}",
+		"PR_HEAD_SHA":       "${{ github.event.pull_request.head.sha }}",
 		"SUPPRESSIONS_FILE": "${{ runner.temp }}/pr-report-inputs/inline-suppressions.json",
 		"JOB_START_MS":      "${{ steps.verify_job_start.outputs.job-start-ms }}",
 	})
@@ -236,7 +238,9 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		"full_lines[FNR] = $0",
 		"function seed_scan_states(",
 		`quote_state = seeded_quote_state`,
-		`' "${content_tmp}" -`,
+		`scan_inputs=("${content_tmp}")`,
+		`scan_inputs+=(-)`,
+		`' "${scan_inputs[@]}" <<< "${patch}"`,
 		`rm -f "${content_tmp}"`,
 		// An apostrophe inside a genuine line comment (e.g. "don't") is
 		// comment prose, not code; a real, unquoted line-comment
@@ -332,6 +336,10 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		`active_suspect_pattern="${suspect_pattern_slash}"`,
 		`active_suspect_pattern="${suspect_pattern_all}"`,
 		`awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}"`,
+	})
+	assertWorkflowStepRunContainsAll(t, gate, "patchless final snapshot", []string{
+		"require_current_patchless_snapshot\n  echo \"No inline suppressions were recorded",
+		"require_current_patchless_snapshot\necho \"Verified a trusted tracking issue",
 	})
 	// SUPPRESSIONS_FILE is PR-controlled, and each fingerprint from it is
 	// later interpolated directly into a `gh issue list --jq` expression;
@@ -1064,59 +1072,138 @@ func sourceFileTestLine(t *testing.T, run string) string {
 	return run[varsStartIdx : varsStartIdx+varsLineEnd]
 }
 
-// TestCIWorkflowIncompletePatchCheckExemptsRemovedFiles actually runs the
-// real incomplete-patch gate against a synthetic pull-files response where
-// a large deleted source file has its patch omitted (as GitHub does for
-// large diffs), proving a removed file no longer fails the required check
-// even though it can never contain an added suppression line.
-func TestCIWorkflowIncompletePatchCheckExemptsRemovedFiles(t *testing.T) {
-	t.Parallel()
-
+func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 	var workflow workflowConfig
 	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
 	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
 
-	varsLine := sourceFileTestLine(t, gate.Run)
-
-	const checkStart = `incomplete_count="$(echo "${pr_files_json}"`
-	const checkEnd = "\nfi\n"
-	checkStartIdx := strings.Index(gate.Run, checkStart)
-	if checkStartIdx == -1 {
-		t.Fatalf("suppression tracking gate is missing the incomplete-patch check")
+	const clean = "package main\nconst answer = 42\n"
+	const marker = "package main\nconst answer = 42 //nolint\n"
+	// The prefix update is ordinary JavaScript. Its following template
+	// literal contains text that resembles diff metadata and a comment.
+	const rawLines = "let count = 0;\n++ count; const message = `example\r\n\n@@ details\n// @ts-ignore is plain text\n`;\nvoid message;"
+	for _, tc := range []patchlessGateCase{
+		{name: "complete marker-free source", status: "modified", source: clean},
+		{name: "source scan preserves template state", status: "modified", filename: "main.js", source: rawLines},
+		{name: "source records arrive once in order", status: "modified", filename: "main.js", source: rawLines, traceSource: true},
+		{name: "removed file exempt", status: "removed"},
+		{name: "pure rename exempt", status: "renamed"},
+		{name: "complete file contains a marker", status: "modified", source: marker, diagnostic: "could not establish complete marker evidence"},
+		{name: "wrong blob bytes of equal size", status: "modified", source: clean, alterContent: true, diagnostic: "complete exact-head file content could not be verified"},
+		{name: "changed head before scanning", status: "modified", source: clean, headChangesOnRead: "1", diagnostic: "exact pull request snapshot could not be verified"},
+		{name: "changed head before reporting success", status: "modified", source: clean, headChangesOnRead: "4", diagnostic: "changed during missing patch verification"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runPatchlessGateFixture(t, gate.Run, tc)
+		})
 	}
-	checkEndRelIdx := strings.Index(gate.Run[checkStartIdx:], checkEnd)
-	if checkEndRelIdx == -1 {
-		t.Fatalf("suppression tracking gate is missing the incomplete-patch check end marker")
-	}
-	checkBlock := gate.Run[checkStartIdx : checkStartIdx+checkEndRelIdx+len(checkEnd)]
+}
 
+type patchlessGateCase struct {
+	name, status, filename, source, diagnostic string
+	headChangesOnRead                          string
+	alterContent, traceSource                  bool
+}
+
+func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
+	t.Helper()
 	dir := t.TempDir()
-
-	removedFileJSON, err := json.Marshal([]map[string]any{
-		{"filename": "big.go", "status": "removed", "additions": 0, "deletions": 5000, "patch": nil},
+	filename := tc.filename
+	if filename == "" {
+		filename = "main.go"
+	}
+	source := tc.source
+	tracePath := filepath.Join(dir, "scanned-lines")
+	if tc.traceSource {
+		gate = tracePatchlessSourceRecords(t, gate)
+	}
+	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	hash := exec.Command("git", "hash-object", "--stdin", "--no-filters")
+	hash.Dir = dir
+	hash.Stdin = strings.NewReader(source)
+	identity, err := hash.Output()
+	if err != nil {
+		t.Fatalf("hash fixture: %v", err)
+	}
+	sha := strings.TrimSpace(string(identity))
+	additions, deletions := 0, 0
+	switch tc.status {
+	case "modified":
+		additions = 1
+	case "removed":
+		deletions = 5000
+	}
+	files, err := json.Marshal([]map[string]any{{
+		"filename": filename, "sha": sha, "status": tc.status, "additions": additions, "deletions": deletions,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tc.alterContent {
+		source = strings.Replace(source, "42", "41", 1)
+	}
+	contents, err := json.Marshal(map[string]any{
+		"type": "file", "path": filename, "sha": sha, "size": len(source),
+		"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(source)) + "\n",
 	})
 	if err != nil {
-		t.Fatalf("marshal removed-file fixture: %v", err)
+		t.Fatal(err)
 	}
-	script := "set -euo pipefail\n" + varsLine + "\npr_files_json=" + shellQuote(string(removedFileJSON)) + "\n" + checkBlock
-	if output, err := runShellCommand(dir, script, nil); err != nil {
-		t.Fatalf("expected a removed file with an omitted patch to pass, output:\n%s", output)
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
 	}
-
-	incompleteAddedJSON, err := json.Marshal([]map[string]any{
-		{"filename": "big.go", "status": "added", "additions": 5000, "deletions": 0, "patch": nil},
+	writeFileMode(t, filepath.Join(bin, "gh"), `#!/usr/bin/env bash
+set -eu
+case "$*" in
+  "api repos/octo/lopper/pulls/1 --jq .changed_files") printf '1\n';;
+  "api repos/octo/lopper/pulls/1 --jq [.base.sha, .head.sha, .changed_files] | @tsv")
+    reads=0
+    if [ -f "$SNAPSHOT_READS" ]; then read -r reads < "$SNAPSHOT_READS"; fi
+    reads=$(( reads + 1 ))
+    printf '%s\n' "$reads" > "$SNAPSHOT_READS"
+    reported_head="$PR_HEAD_SHA"
+    if [ "$reads" = "$HEAD_CHANGES_ON_READ" ]; then reported_head="$CHANGED_HEAD"; fi
+    printf '%s\t%s\t1\n' "$PR_BASE_SHA" "$reported_head";;
+  "api repos/octo/lopper/pulls/1/files --paginate") printf '%s\n' "$FILES";;
+  "api --method GET repos/octo/lopper/contents/$FILENAME -f ref=$PR_HEAD_SHA")
+    printf '%s\n' "$CONTENTS";;
+  *) exit 1;;
+esac
+`, 0o755)
+	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate, map[string]string{
+		"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR": dir,
+		"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "1", "PR_BASE_SHA": base, "PR_HEAD_SHA": head,
+		"FILES": string(files), "CONTENTS": string(contents),
+		"FILENAME": filename, "SCANNED_LINES": tracePath, "HEAD_CHANGES_ON_READ": tc.headChangesOnRead,
+		"SNAPSHOT_READS": filepath.Join(dir, "snapshot-reads"), "CHANGED_HEAD": strings.Repeat("c", 40),
+		"SUPPRESSIONS_FILE": filepath.Join(dir, "absent.json"),
 	})
-	if err != nil {
-		t.Fatalf("marshal incomplete-added-file fixture: %v", err)
+	if tc.diagnostic != "" {
+		if err == nil || !strings.Contains(output, tc.diagnostic) {
+			t.Fatalf("expected rejection with %q, got %v:\n%s", tc.diagnostic, err, output)
+		}
+	} else if err != nil || !strings.Contains(output, "No inline suppressions were recorded") {
+		t.Fatalf("expected complete marker-free evidence to pass, got %v:\n%s", err, output)
 	}
-	script = "set -euo pipefail\n" + varsLine + "\npr_files_json=" + shellQuote(string(incompleteAddedJSON)) + "\n" + checkBlock
-	output, err := runShellCommand(dir, script, nil)
-	if err == nil {
-		t.Fatalf("expected an added file with an omitted patch to still fail closed, output:\n%s", output)
+	if tc.traceSource {
+		scanned, err := os.ReadFile(tracePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(scanned), tc.source+"\n"; got != want {
+			t.Fatalf("scanner records = %q, want each original record in order: %q", got, want)
+		}
 	}
-	if !strings.Contains(output, "omitted the patch for") {
-		t.Fatalf("expected an omitted-patch rejection message, got:\n%s", output)
+}
+
+func tracePatchlessSourceRecords(t *testing.T, gate string) string {
+	t.Helper()
+	const scanStart = `function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {`
+	if strings.Count(gate, scanStart) != 1 {
+		t.Fatal("cannot locate the production source-line scanner")
 	}
+	return strings.Replace(gate, scanStart, scanStart+"\n  "+`print content > ENVIRON["SCANNED_LINES"]`, 1)
 }
 
 // TestCIWorkflowRejectsANonNullButTruncatedPatch actually runs the real

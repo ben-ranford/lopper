@@ -1851,6 +1851,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SUPPRESSIONS_FILE: ${{ runner.temp }}/pr-report-inputs/inline-suppressions.json
           JOB_START_MS: ${{ steps.verify_job_start.outputs.job-start-ms }}
         run: |
@@ -1965,21 +1967,56 @@ jobs:
             exit 1
           fi
 
-          # GitHub omits `patch` entirely for files it considers too large
-          # or whose diff it truncates. Treating that as "no suspect lines"
-          # would let a PR pair an oversized source file with a tampered
-          # detector/Makefile to make both counts read zero and merge an
-          # untracked suppression; fail closed instead of guessing. A pure
-          # rename (no content change) is also patchless but genuinely
-          # empty of suspect lines -- the trusted tracker explicitly
-          # exempts this exact shape (status "renamed", zero
-          # additions/deletions) rather than treating it as incomplete, so
-          # mirror that exemption here instead of failing every rename.
-          incomplete_count="$(echo "${pr_files_json}" | jq "[.[] | select(${source_file_test}) | select(.patch == null) | select(.status != \"renamed\" or .additions != 0 or .deletions != 0)] | length")"
-          if [ "${incomplete_count:-0}" -gt 0 ]; then
-            echo "::error::GitHub's pull-files API omitted the patch for ${incomplete_count} source file(s) in this pull request (typically because the file or diff is too large); the independent suppression scan cannot make a safe determination for those files. Refusing to trust an under-scanned diff." >&2
+          # Missing patches require bounded, complete head contents. Pure
+          # renames retain their zero-change exemption.
+          patchless_count="$(echo "${pr_files_json}" | jq "[.[] | select(${source_file_test}) | select(.patch == null) | select(.status != \"renamed\" or .additions != 0 or .deletions != 0)] | length")"
+          assert_patchless_snapshot() {
+            local snapshot
+            snapshot="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.base.sha, .head.sha, .changed_files] | @tsv')" || return 1
+            [[ "${snapshot}" == "${PR_BASE_SHA}"$'\t'"${PR_HEAD_SHA}"$'\t'"${changed_files}" ]]
+          }
+          require_current_patchless_snapshot() {
+            if [ "${patchless_count}" -gt 0 ] && ! assert_patchless_snapshot; then
+              echo "::error::Pull request revisions or changed-file count changed during missing patch verification." >&2
+              exit 1
+            fi
+          }
+          if [ "${patchless_count}" -gt 0 ] && {
+            [ "${patchless_count}" -gt 16 ] ||
+            [[ ! "${PR_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ || ! "${PR_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
+            ! assert_patchless_snapshot ||
+            ! refreshed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')" ||
+            [ "${refreshed_files}" != "${pr_files_json}" ] || ! assert_patchless_snapshot;
+          }; then
+            echo "::error::GitHub omitted source patches and the bounded exact pull request snapshot could not be verified." >&2
             exit 1
           fi
+          read_complete_patchless_source() {
+            local filename="$1" sha="$2" destination="$3" encoded_path identity validate_source
+            [[ "${sha}" =~ ^[a-f0-9]{40}$ ]] || return 1
+            encoded_path="$(jq -nr --arg name "${filename}" '$name | split("/") | map(@uri) | join("/")')" || return 1
+            validate_source='
+            import base64, json, sys
+            name, sha = sys.argv[1:]
+            file = json.load(sys.stdin)
+            if not isinstance(file, dict) or (file.get("type"), file.get("path"), file.get("sha"), file.get("encoding")) != ("file", name, sha, "base64"):
+                sys.exit(1)
+            size, content = file.get("size"), file.get("content")
+            if type(size) is not int or not 0 <= size <= 524288 or not isinstance(content, str) or len(content) > 1048576:
+                sys.exit(1)
+            encoded = content.replace("\n", "")
+            data = base64.b64decode(encoded, validate=True)
+            if len(data) != size or base64.b64encode(data).decode("ascii") != encoded or b"\x00" in data:
+                sys.exit(1)
+            data.decode("utf-8")
+            sys.stdout.buffer.write(data)
+            '
+            validate_source="$(printf '%s' "${validate_source}" | python3 -c 'import sys, textwrap; sys.stdout.write(textwrap.dedent(sys.stdin.read()))')" || return 1
+            gh api --method GET "repos/${GITHUB_REPOSITORY}/contents/${encoded_path}" -f ref="${PR_HEAD_SHA}" |
+              python3 -c "${validate_source}" "${filename}" "${sha}" > "${destination}" || return 1
+            identity="$(git hash-object -t blob --stdin --no-filters < "${destination}")" || return 1
+            [[ "${identity}" == "${sha}" ]]
+          }
 
           # A non-null but truncated patch is a separate incompleteness
           # GitHub can return alongside a genuinely present `patch` field:
@@ -2062,6 +2099,10 @@ jobs:
               active_suspect_pattern="${suspect_pattern_all}"
             fi
             patch="$(echo "${file_json}" | jq -r '.patch // empty')"
+            missing_patch="$(echo "${file_json}" | jq -r '.patch == null')"
+            if [ "${missing_patch}" = true ] && echo "${file_json}" | jq -e '.status == "renamed" and .additions == 0 and .deletions == 0' > /dev/null; then
+              continue
+            fi
             content_tmp="$(mktemp)"
             # No recognized marker name appears anywhere in this patch, so
             # no line in it -- regardless of comment or quote state -- could
@@ -2072,7 +2113,14 @@ jobs:
             # required check. Mirrors patchCouldContainMarker/
             # MARKER_SUBSTRINGS in the trusted tracker.
             lower_patch="$(printf '%s' "${patch}" | tr '[:upper:]' '[:lower:]')"
-            if [[ "${lower_patch}" == *nosec* || "${lower_patch}" == *nosonar* || "${lower_patch}" == *nolint* || "${lower_patch}" == *noqa* || "${lower_patch}" == *eslint-disable* || "${lower_patch}" == *ts-ignore* || "${lower_patch}" == *ts-expect-error* || "${lower_patch}" == *coverage* || "${lower_patch}" == *pragma* ]]; then
+            if [ "${missing_patch}" = true ]; then
+              file_sha="$(echo "${file_json}" | jq -r '.sha // empty')"
+              if ! read_complete_patchless_source "${filename}" "${file_sha}" "${content_tmp}"; then
+                echo "::error::GitHub omitted a source patch and complete exact-head file content could not be verified." >&2
+                rm -f "${content_tmp}";
+                exit 1
+              fi
+            elif [[ "${lower_patch}" == *nosec* || "${lower_patch}" == *nosonar* || "${lower_patch}" == *nolint* || "${lower_patch}" == *noqa* || "${lower_patch}" == *eslint-disable* || "${lower_patch}" == *ts-ignore* || "${lower_patch}" == *ts-expect-error* || "${lower_patch}" == *coverage* || "${lower_patch}" == *pragma* ]]; then
               # GitHub's default 3-line patch context can hide a multi-line
               # construct (e.g. an open template literal) that begins
               # further above a hunk than that window reaches; seeding
@@ -2085,7 +2133,16 @@ jobs:
               file_sha="$(echo "${file_json}" | jq -r '.sha')"
               gh api "repos/${GITHUB_REPOSITORY}/git/blobs/${file_sha}" --jq '.content' | base64 -d >"${content_tmp}"
             fi
-            printf '%s\n' "${patch}" | awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}" '
+            scan_inputs=("${content_tmp}")
+            if [ "${missing_patch}" != true ]; then
+              scan_inputs+=(-)
+            fi
+            if ! awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}" -v patchless="${missing_patch}" '
+              patchless == "true" {
+                # Scan raw file records before applying any diff syntax.
+                scan_source_line($0)
+                next
+              }
               FNR == NR {
                 full_line_count = FNR
                 full_lines[FNR] = $0
@@ -2376,26 +2433,7 @@ jobs:
                 seeded_go_block_state = seed_go_block
                 seeded_shell_state = seed_shell_state
               }
-              /^\+\+\+ / { next }
-              /^@@ / {
-                hunk = $0
-                sub(/^@@ -[0-9]+(,[0-9]+)? \+/, "", hunk)
-                sub(/ .*/, "", hunk)
-                split(hunk, parts, ",")
-                line = parts[1] + 0
-                # Unlike a zero-context diff, this patch carries real
-                # unchanged context lines around each hunk, but not far
-                # enough back to reveal a construct opened many lines
-                # above; derive the starting state from the complete blob
-                # instead of guessing "no open quote".
-                seed_scan_states()
-                quote_state = seeded_quote_state
-                go_block_state = seeded_go_block_state
-                shell_state = seeded_shell_state
-                next
-              }
-              /^\+/ {
-                content = substr($0, 2)
+              function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {
                 # A CRLF-encoded file preserves a trailing "\r" as part of
                 # a diff line content; stripping it keeps this content --
                 # and the suspect record built from it -- identical to
@@ -2418,6 +2456,7 @@ jobs:
                 quote_state = final_quote_state
                 if (go_colon_line) quote_state = ""
                 if (tolower(masked) ~ pat || go_match || shell_match) {
+                  if (patchless == "true") exit 2
                   # Binding the suspect to its actual added-line number (not
                   # just file+content) ties the occurrence recomputation
                   # below to a position the diff data from GitHub proves
@@ -2428,6 +2467,27 @@ jobs:
                   # whose true occurrence has since drifted.
                   printf "%s\001%d\001%s\n", fname, line, content
                 }
+              }
+              /^\+\+\+ / { next }
+              /^@@ / {
+                hunk = $0
+                sub(/^@@ -[0-9]+(,[0-9]+)? \+/, "", hunk)
+                sub(/ .*/, "", hunk)
+                split(hunk, parts, ",")
+                line = parts[1] + 0
+                # Unlike a zero-context diff, this patch carries real
+                # unchanged context lines around each hunk, but not far
+                # enough back to reveal a construct opened many lines
+                # above; derive the starting state from the complete blob
+                # instead of guessing "no open quote".
+                seed_scan_states()
+                quote_state = seeded_quote_state
+                go_block_state = seeded_go_block_state
+                shell_state = seeded_shell_state
+                next
+              }
+              /^\+/ {
+                scan_source_line(substr($0, 2))
                 line++
                 next
               }
@@ -2448,9 +2508,14 @@ jobs:
                 if (go_colon_line) quote_state = ""
                 line++
               }
-            ' "${content_tmp}" -
+            ' "${scan_inputs[@]}" <<< "${patch}"; then
+              echo "::error::Independent suppression scanning could not establish complete marker evidence." >&2
+              rm -f "${content_tmp}";
+              exit 1
+            fi
             rm -f "${content_tmp}"
           done > "${suspect_pairs_file}"
+          require_current_patchless_snapshot
           suspect_count="$(wc -l < "${suspect_pairs_file}" | tr -d ' ')"
 
           # A PR could also leave the detector partially working -- e.g. it
@@ -2653,6 +2718,7 @@ jobs:
           fi
 
           if [ "${recorded_count}" -eq 0 ]; then
+            require_current_patchless_snapshot
             echo "No inline suppressions were recorded in this pull request, and GitHub's diff independently confirms no suppression markers were added; nothing to verify."
             exit 0
           fi
@@ -2697,6 +2763,7 @@ jobs:
             echo "::error::No trusted inline suppression tracking issue was found for fingerprint(s): ${missing[*]}. The 'inline suppression tracking' workflow must publish a tracking issue for every new suppression before this required check can pass; re-run it or check its logs if this persists." >&2
             exit 1
           fi
+          require_current_patchless_snapshot
           echo "Verified a trusted tracking issue exists for every inline suppression in this pull request."
 
   verify-rolling:
