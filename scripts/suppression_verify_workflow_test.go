@@ -645,20 +645,6 @@ func runSuspectScanWithEnv(t *testing.T, varsBlock, loopBody string, file suspec
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatalf("mkdir bin: %v", err)
 	}
-	const detectorName = "inline_suppression_tracker.js"
-	detector := readFile(t, detectorName)
-	oid, err := exec.Command("git", "hash-object", detectorName).Output()
-	if err != nil {
-		t.Fatalf("hash classifier fixture: %v", err)
-	}
-	sourceJSON, err := json.Marshal(map[string]any{
-		"type": "file", "path": "scripts/" + detectorName, "encoding": "base64",
-		"content": base64.StdEncoding.EncodeToString([]byte(detector)),
-		"sha":     strings.TrimSpace(string(oid)), "size": len(detector),
-	})
-	if err != nil {
-		t.Fatalf("marshal classifier fixture: %v", err)
-	}
 	const fakeGH = `#!/usr/bin/env bash
 if [ "$1" != api ]; then exit 1; fi
 case "$2" in
@@ -669,7 +655,7 @@ esac
 `
 	writeFileMode(t, filepath.Join(binDir, "gh"), fakeGH, 0o755)
 	responsePath := filepath.Join(dir, "detector.json")
-	writeFile(t, responsePath, string(sourceJSON))
+	writeFile(t, responsePath, baseClassifierContents(t))
 
 	script := "set -euo pipefail\n" + varsBlock + "\nfile_json=" + shellQuote(string(fileJSON)) + "\n" + loopBody
 	env := map[string]string{
@@ -684,6 +670,25 @@ esac
 	}
 	maps.Copy(env, overrides)
 	return runShellCommand(dir, script, env)
+}
+
+func baseClassifierContents(t *testing.T) string {
+	t.Helper()
+	const detectorName = "inline_suppression_tracker.js"
+	detector := readFile(t, detectorName)
+	oid, err := exec.Command("git", "hash-object", detectorName).Output()
+	if err != nil {
+		t.Fatalf("hash classifier fixture: %v", err)
+	}
+	sourceJSON, err := json.Marshal(map[string]any{
+		"type": "file", "path": "scripts/" + detectorName, "encoding": "base64",
+		"content": base64.StdEncoding.EncodeToString([]byte(detector)),
+		"sha":     strings.TrimSpace(string(oid)), "size": len(detector),
+	})
+	if err != nil {
+		t.Fatalf("marshal classifier fixture: %v", err)
+	}
+	return string(sourceJSON)
 }
 
 func TestCIWorkflowSuspectScanRejectsUnverifiedBaseClassifier(t *testing.T) {
@@ -1242,6 +1247,8 @@ func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 	for _, tc := range []patchlessGateCase{
 		{name: "complete marker-free source", status: "modified", source: clean},
 		{name: "source scan preserves template state", status: "modified", filename: "main.js", source: rawLines},
+		{name: "protected scan preserves template state", status: "modified", filename: "main.js", source: rawLines, protectedClassifier: true},
+		{name: "protected scan requires classifier", status: "modified", filename: "main.js", source: rawLines, protectedClassifier: true, classifierUnavailable: true, diagnostic: "could not establish complete marker evidence"},
 		{name: "source records arrive once in order", status: "modified", filename: "main.js", source: rawLines, traceSource: true},
 		{name: "removed file exempt", status: "removed"},
 		{name: "pure rename exempt", status: "renamed"},
@@ -1256,10 +1263,26 @@ func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 	}
 }
 
+func TestCIWorkflowPatchlessScanMatchesBoundedLexicalCases(t *testing.T) {
+	t.Parallel()
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
+	for _, fixture := range inlineSuppressionLexicalFixtures() {
+		t.Run(fixture.file, func(t *testing.T) {
+			runPatchlessGateFixture(t, gate.Run, patchlessGateCase{
+				status: "modified", filename: fixture.file, source: fixture.content,
+				protectedClassifier: true, diagnostic: "could not establish complete marker evidence",
+			})
+		})
+	}
+}
+
 type patchlessGateCase struct {
 	name, status, filename, source, diagnostic string
 	headChangesOnRead                          string
 	alterContent, traceSource                  bool
+	protectedClassifier, classifierUnavailable bool
 }
 
 func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
@@ -1323,19 +1346,34 @@ case "$*" in
     if [ "$reads" = "$HEAD_CHANGES_ON_READ" ]; then reported_head="$CHANGED_HEAD"; fi
     printf '%s\t%s\t1\n' "$PR_BASE_SHA" "$reported_head";;
   "api repos/octo/lopper/pulls/1/files --paginate") printf '%s\n' "$FILES";;
+  "api repos/octo/lopper/pulls/1 --jq [.state, .base.ref, .base.sha, .head.sha, .changed_files] | @tsv")
+    printf 'open\tmain\t%s\t%s\t1\n' "$PR_BASE_SHA" "$PR_HEAD_SHA";;
+  "api repos/octo/lopper --jq [.full_name, .default_branch] | @tsv") printf 'octo/lopper\tmain\n';;
+  "api repos/octo/lopper/git/ref/heads/main --jq [.ref, .object.type, .object.sha] | @tsv")
+    printf 'refs/heads/main\tcommit\t%s\n' "$PR_BASE_SHA";;
+  "api repos/octo/lopper/contents/scripts/inline_suppression_tracker.js?ref=$PR_BASE_SHA")
+    cat "$DETECTOR_RESPONSE";;
   "api --method GET repos/octo/lopper/contents/$FILENAME -f ref=$PR_HEAD_SHA")
     printf '%s\n' "$CONTENTS";;
   *) exit 1;;
 esac
 `, 0o755)
-	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate, map[string]string{
+	env := map[string]string{
 		"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR": dir,
 		"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "1", "PR_BASE_SHA": base, "PR_HEAD_SHA": head,
 		"FILES": string(files), "CONTENTS": string(contents),
 		"FILENAME": filename, "SCANNED_LINES": tracePath, "HEAD_CHANGES_ON_READ": tc.headChangesOnRead,
 		"SNAPSHOT_READS": filepath.Join(dir, "snapshot-reads"), "CHANGED_HEAD": strings.Repeat("c", 40),
 		"SUPPRESSIONS_FILE": filepath.Join(dir, "absent.json"),
-	})
+	}
+	if tc.protectedClassifier {
+		env["PR_BASE_REF"], env["REPOSITORY_DEFAULT_BRANCH"] = "main", "main"
+		env["DETECTOR_RESPONSE"] = filepath.Join(dir, "classifier.json")
+		if !tc.classifierUnavailable {
+			writeFile(t, env["DETECTOR_RESPONSE"], baseClassifierContents(t))
+		}
+	}
+	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate, env)
 	if tc.diagnostic != "" {
 		if err == nil || !strings.Contains(output, tc.diagnostic) {
 			t.Fatalf("expected rejection with %q, got %v:\n%s", tc.diagnostic, err, output)
