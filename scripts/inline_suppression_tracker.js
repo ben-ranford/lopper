@@ -1764,7 +1764,7 @@ function walkLexicalSourceComments(content, extension, position, onComment, onDa
   return position.index;
 }
 
-function scanLexicalSourceComments(content, file, onComment, onData = () => {}, rubyBaseline) {
+function scanLexicalSourceComments(content, file, onComment, onData, rubyBaseline) {
   const extension = fileExtension(file);
   const position = { index: 0, line: 1, startOfLine: 0 };
   if (extension === 'rb' &&
@@ -1772,7 +1772,7 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}, 
     position.rubyBindings = { locals: new Set(), containers: [], statement: 0, continues: false };
     position.rubyBaseline = rubyBaseline;
   }
-  return walkLexicalSourceComments(content, extension, position, onComment, onData);
+  return walkLexicalSourceComments(content, extension, position, onComment, onData === undefined ? () => {} : onData);
 }
 
 function scanRubyBaselineSuffix(source, position, inferredData, addMarker) {
