@@ -901,7 +901,7 @@ const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
 const RUBY_CASE_ARM = /(?:^|;)[ \t]*in[ \t]+/mu;
 const RUBY_PATTERN_RECEIVER = /[)\]}\d][ \t]*(?:in[ \t]+|=>)/u;
 const RUBY_RIGHTWARD_CONTROL = /\bend[ \t]*=>/u;
-const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/u;
+const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/du;
 const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n]|[^\s\\])/iuy;
 const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
@@ -912,6 +912,7 @@ const RUBY_BINDING_END = /(?:[;)}\]]|(?:and|or|if|unless|then|rescue|end)\b)/y;
 const RUBY_BINDING_CONSTANT = /^(?:\p{Uppercase_Letter}|true$|false$|nil$|self$)/u;
 const RUBY_PERCENT_CLOSE = /[ \t]*[;)]/y;
 const RUBY_PERCENT_PLAIN_LINE = /^[ \t\p{L}\p{N}_]*$/u;
+const RUBY_COLLECTED_NAME_CONTEXT = /\b(?:alias|def|undef)\b/y;
 const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 
@@ -1137,8 +1138,29 @@ function observeRubyBinding(content, position, state) {
   rememberRubyBindings(pattern, state);
 }
 
-function rubyPatternRemainder(content, index, state) {
-  return state?.locals.has(RUBY_LOCAL_BEFORE_PERCENT.exec(content.slice(Math.max(0, index - 128), index))?.[1]);
+function rubyPreviousCodeIndex(content, index) {
+  let prior = index - 1;
+  while (prior >= 0) {
+    const char = content[prior];
+    const escapedLine = char === '\\' && (content[prior + 1] === '\n' || content.startsWith('\r\n', prior + 1));
+    if (!escapedLine && !' \t\r\n'.includes(char)) break;
+    prior -= 1;
+  }
+  return prior;
+}
+
+function rubyExplicitReceiver(content, prior) {
+  const last = content[prior];
+  return (last === '.' && content[prior - 1] !== '.') || (last === ':' && content[prior - 1] === ':');
+}
+
+function rubyPatternRemainder(content, index, position) {
+  const names = position.rubyBindings?.locals;
+  if (!names?.size) return false;
+  const start = Math.max(0, index - 128);
+  const operand = RUBY_LOCAL_BEFORE_PERCENT.exec(content.slice(start, index));
+  if (!operand || !names.has(operand[1])) return false;
+  return rubyPreviousCodeIndex(content, start + operand.indices[1][0]) !== position.rubyReceiver;
 }
 
 function advanceRubyPercent(content, index, frame, frames, onData) {
@@ -1336,12 +1358,26 @@ function advanceSourcePosition(content, position, end) {
   position.index = end;
 }
 
+function rememberRubyCallContext(content, index, position) {
+  const char = content[index];
+  if ((char === '.' || char === ':') && rubyExplicitReceiver(content, index)) position.rubyReceiver = index;
+  if (!'adu'.includes(char) || !sourceTokenBoundary(content, index)) return;
+  const word = matchAt(RUBY_COLLECTED_NAME_CONTEXT, content, index);
+  if (word) position.rubyNameEnd = index + word[0].length - 1;
+}
+
+function rubyBacktickValue(content, index, position) {
+  if (!rubyValueContext(content, index) || ':$?'.includes(content[index - 1] ?? ' ')) return false;
+  const prior = rubyPreviousCodeIndex(content, index);
+  return prior !== position.rubyNameEnd && prior !== position.rubyReceiver;
+}
+
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
+  rememberRubyCallContext(content, index, position);
   if (frame === undefined && rubyBindings) observeRubyBinding(content, position, rubyBindings);
-  const backtick = content[index] === '`' && rubyValueContext(content, index) &&
-    !':$?'.includes(content[index - 1] ?? ' ');
-  const percent = content[index] === '%' && !(frame === undefined && rubyPatternRemainder(content, index, rubyBindings))
+  const backtick = content[index] === '`' && rubyBacktickValue(content, index, position);
+  const percent = content[index] === '%' && !(frame === undefined && rubyPatternRemainder(content, index, position))
     ? rubyPercentFrame(content, index) : undefined;
   const literal = backtick
     ? { delimiter: '`', end: '`', depth: 1, confirmed: true, interpolates: true, width: 1 }

@@ -88,6 +88,18 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       '  ;', 'end',
       'text = decoy %q!ordinary opening words', marker, 'ordinary closing words', '!; ' + marker,
     ], [6, 7, 8, 9, 10, 16]],
+    ['receiver-name', [
+      'class Example', '  def n(text); text; end', 'end', 'object = Example.new', '[4] => [n]',
+      'object. n %q!"!', marker,
+      'object&. n %q!"!', marker,
+      'object.', '  n %q!"!', marker,
+      'object. \\', '  n %q!"!', marker,
+    ], [7, 9, 12, 15]],
+    ['comment-punctuation', ['[4] => [n]', 'q = 3 # ordinary prose.', 'n %q; ' + marker, ';'], [3]],
+    ['continued-backtick', [
+      'class Example', '  def `(command); command; end', 'end', 'object = Example.new',
+      'object.', '  `("foo") ' + marker,
+    ], [6]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
