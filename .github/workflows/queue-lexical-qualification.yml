@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-          ref: c50615955b26dab70b9139427b06f72e3d0ad93f
+          ref: 22330f70dfa7d41c25be4ef53957fdeb51fa2165
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -23,22 +23,58 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Compare queue rule findings before and after the change
+      - name: Compare native block directives before and after the change
+        shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = c50615955b26dab70b9139427b06f72e3d0ad93f
-          test "$(git rev-parse HEAD^)" = 89166d3ac49773b05528c5de1488fea04fe364f4
+          test "$(git rev-parse HEAD)" = 22330f70dfa7d41c25be4ef53957fdeb51fa2165
+          test "$(git rev-parse HEAD^)" = c50615955b26dab70b9139427b06f72e3d0ad93f
+          git log -2 --format='%H %T %s'
           parent_dir="$RUNNER_TEMP/previous"
           git worktree add --detach "$parent_dir" HEAD^
           cp scripts/queue_me_suppressions.test.js "$parent_dir/scripts/"
           set +e
-          (cd "$parent_dir" && node --test --test-reporter=tap --test-name-pattern='regex data cannot hide' scripts/queue_me_suppressions.test.js) > "$RUNNER_TEMP/parent.tap" 2>&1
+          (cd "$parent_dir" && node --test --test-reporter=tap --test-name-pattern='embedded native clang-tidy' scripts/queue_me_suppressions.test.js) > "$RUNNER_TEMP/parent.tap" 2>&1
           result=$?
           set -e
           cat "$RUNNER_TEMP/parent.tap"
           test "$result" -eq 1
           grep -F 'ERR_ASSERTION' "$RUNNER_TEMP/parent.tap"
-          grep -F 'not ok 1 - regex data cannot hide' "$RUNNER_TEMP/parent.tap"
-          node --test --test-name-pattern='regex data cannot hide' scripts/queue_me_suppressions.test.js
+          grep -F 'not ok 1 - embedded native clang-tidy' "$RUNNER_TEMP/parent.tap"
+          node --test --test-name-pattern='embedded native clang-tidy' scripts/queue_me_suppressions.test.js
+      - name: Verify native clang-tidy warning and suppression behavior
+        shell: bash
+        run: |
+          tidy=
+          for candidate in clang-tidy clang-tidy-23 clang-tidy-22 clang-tidy-21 clang-tidy-20 clang-tidy-19 clang-tidy-18; do
+            if command -v "$candidate" >/dev/null 2>&1; then
+              tidy="$(command -v "$candidate")"
+              break
+            fi
+          done
+          if [ -z "$tidy" ]; then
+            sudo apt-get update
+            sudo apt-get install -y clang-tidy
+            tidy="$(command -v clang-tidy)"
+          fi
+          "$tidy" --version
+          fixture_dir="$(mktemp -d "$RUNNER_TEMP/native-clang-tidy.XXXXXX")"
+          cd "$fixture_dir"
+          declaration='int fixture() { int x = 7; return x; }'
+          rule=readability-identifier-length
+          printf '%s /* ordinary explanation */\n' "$declaration" > baseline.cpp
+          printf '%s /* explanation // NOLINT(%s) */\n' "$declaration" "$rule" > active.cpp
+          printf '%s /* explanation // NOLINTISH */\n' "$declaration" > suffix.cpp
+          printf '%s /* explanation // nolint */\n' "$declaration" > case-control.cpp
+          printf '/* opening prose\n * explanation NOLINTNEXTLINE(%s) */\n%s\n' "$rule" "$declaration" > next.cpp
+          for fixture in baseline active suffix case-control next; do
+            printf 'Native fixture %s\n' "$fixture"
+            "$tidy" --config='{}' --checks="-*,$rule" "$fixture.cpp" -- -std=c++17 > "$fixture.log" 2>&1
+            cat "$fixture.log"
+            case "$fixture" in
+              baseline|suffix|case-control) grep -F "[$rule]" "$fixture.log" ;;
+              active|next) if grep -F "[$rule]" "$fixture.log"; then exit 1; fi ;;
+            esac
+          done
       - name: Run tracker, queue and provenance suites
         run: node --test scripts/inline_suppression_tracker.test.js scripts/queue_me_suppressions.test.js scripts/suppression_provenance.test.js
       - name: Verify staged, present-patch and omitted-patch classification
