@@ -99,7 +99,8 @@ test('Ruby pattern remainder and literal suppression markers retain their native
     ['continued-backtick', [
       'class Example', '  def `(command); command; end', 'end', 'object = Example.new',
       'object.', '  `("foo") ' + marker,
-    ], [6]],
+      'object.', '  `("bar") ' + marker,
+    ], [6, 8]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
