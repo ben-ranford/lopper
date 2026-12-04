@@ -1,0 +1,125 @@
+name: Verify Alpine 3.25 runtime image
+on:
+  push:
+    branches:
+      - bug/2116-hosted-alpine-image
+permissions:
+  contents: read
+jobs:
+  image:
+    name: Native Alpine image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            machine: x86_64
+            digest: sha256:9a02d613f3a6d99870f9a9dd74a8cd2fe7cd1e61ff8d0b44381464e26b8b8d0d
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
+            digest: sha256:ca854714302d4ae20c984954864dd1e314230ddbf2164d78300429d975f9c306
+    env:
+      SUBJECT: 3086b07daf527df09d3a15f42575609d5f2c2a00
+      ARCH: ${{ matrix.arch }}
+      MACHINE: ${{ matrix.machine }}
+      BASE_DIGEST: ${{ matrix.digest }}
+      INDEX_DIGEST: sha256:c0842bd71f735671dfed8716632d34c9774e108e836aaae37b7109f30ad238e1
+      IMAGE: lopper-alpine-2116:qualification
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3086b07daf527df09d3a15f42575609d5f2c2a00
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Verify source and pull the official Alpine platform manifest
+        shell: bash
+        run: |
+          EVIDENCE="$RUNNER_TEMP/alpine-evidence"
+          echo "EVIDENCE=$EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE"
+          test "$(uname -m)" = "$MACHINE"
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          test -z "$(git status --porcelain)"
+          git show -s --format='%H %T' > "$EVIDENCE/source.txt"
+          git rev-parse HEAD:Dockerfile >> "$EVIDENCE/source.txt"
+          alpine=docker.io/library/alpine
+          docker buildx imagetools inspect --raw "$alpine:3.25" > "$EVIDENCE/alpine-index.json"
+          digest=$(docker buildx imagetools inspect --format '{{printf "%s" .Manifest.Digest}}' "$alpine:3.25")
+          test "$digest" = "$INDEX_DIGEST"
+          printf '%s\n' "$digest" > "$EVIDENCE/alpine-index-digest.txt"
+          jq -er --arg arch "$ARCH" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' \
+            "$EVIDENCE/alpine-index.json" > "$EVIDENCE/alpine-platform-digest.txt"
+          test "$(cat "$EVIDENCE/alpine-platform-digest.txt")" = "$BASE_DIGEST"
+          docker pull --platform "linux/$ARCH" "$alpine@$BASE_DIGEST"
+          docker image inspect "$alpine@$BASE_DIGEST" --format '{{json .RootFS.Layers}}' > "$EVIDENCE/alpine-layers.json"
+      - name: Build the actual release Dockerfile
+        shell: bash
+        run: |
+          docker buildx build --platform "linux/$ARCH" --load --pull --progress plain --file Dockerfile \
+            --metadata-file "$EVIDENCE/build-metadata.json" --build-arg VERSION=v1.8.14 \
+            --build-arg "GIT_COMMIT=$SUBJECT" --build-arg BUILD_DATE=2026-12-04T00:00:00Z \
+            --build-arg BUILD_CHANNEL=stable --tag "$IMAGE" . 2>&1 | tee "$EVIDENCE/build.log"
+          docker image inspect "$IMAGE" > "$EVIDENCE/image.json"
+          jq -e --arg arch "$ARCH" --slurpfile base "$EVIDENCE/alpine-layers.json" '
+            .[0] | .Os == "linux" and .Architecture == $arch
+            and .Config.User == "lopper" and .Config.Entrypoint == ["/usr/local/bin/lopper"]
+            and (.RootFS.Layers[:($base[0]|length)] == $base[0])
+          ' "$EVIDENCE/image.json"
+      - name: Verify container CLI, packages and failure behavior
+        shell: bash
+        run: |
+          fixture="$RUNNER_TEMP/lopper-image-fixture"
+          mkdir -m 755 "$fixture"
+          git archive "$SUBJECT" testdata/js/esm | tar -x -C "$fixture" --strip-components=3
+          image_run() { docker run --rm --network none --read-only "$@"; }
+          expect_failure() {
+            local label="$1" expected="$2"
+            shift 2
+            local status=0
+            image_run "$@" > "$EVIDENCE/$label.out" 2> "$EVIDENCE/$label.err" || status=$?
+            printf '%s\n' "$status" > "$EVIDENCE/$label.status"
+            test "$status" -gt 0
+            test "$status" -lt 125
+            grep -Ei "$expected" "$EVIDENCE/$label.err"
+          }
+          image_run --entrypoint /bin/sh "$IMAGE" -euc '
+            id -un | grep -Fx lopper
+            id -u | grep -Ex "[1-9][0-9]*"
+            id
+            grep -E "^3\.25\." /etc/alpine-release
+            apk info -e libstdc++ ca-certificates
+            test -s /etc/ssl/certs/ca-certificates.crt
+          ' > "$EVIDENCE/runtime.txt"
+          image_run "$IMAGE" --version > "$EVIDENCE/version.txt"
+          grep -Fx "lopper v1.8.14 (commit $SUBJECT, built 2026-12-04T00:00:00Z, channel stable)" "$EVIDENCE/version.txt"
+          image_run "$IMAGE" --help > "$EVIDENCE/help.txt"
+          grep -Fi 'analyse' "$EVIDENCE/help.txt"
+          readonly mount="type=bind,source=$fixture,destination=/repo,readonly"
+          image_run --mount "$mount" -w /repo "$IMAGE" analyse --repo . --top 20 --language all \
+            --format json --cache=false > "$EVIDENCE/report.json"
+          jq -e '.schemaVersion and any(.dependencies[]; .name == "lodash" and .usedExportsCount == 1)' \
+            "$EVIDENCE/report.json"
+          expect_failure unknown-flag 'flag provided but not defined|unknown flag' "$IMAGE" analyse --unknown-2116
+          expect_failure missing-config 'config.*not found|no such file' --mount "$mount" -w /repo "$IMAGE" \
+            analyse --repo . --config /repo/missing.yml --cache=false
+          test ! -e "$fixture/missing.yml"
+          image_run --mount "$mount" --entrypoint /bin/sh "$IMAGE" -c '
+            test -r /repo/index.js && ! touch /repo/write-control
+          ' > "$EVIDENCE/read-only.txt" 2>&1
+          test ! -e "$fixture/write-control"
+          rm -rf -- "$fixture"
+          docker image rm "$IMAGE"
+          docker image rm "docker.io/library/alpine@$BASE_DIGEST"
+          docker ps -aq --filter ancestor="$IMAGE" > "$EVIDENCE/remaining-containers.txt"
+          test ! -s "$EVIDENCE/remaining-containers.txt"
+      - name: Preserve image evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: alpine-2116-${{ matrix.arch }}
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: error
