@@ -898,14 +898,18 @@ const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
-const RUBY_BINDING_TRIGGER = /(?:(?:^|;)[ \t]*in[ \t]+|(?:[)\]}]|[0-9])[ \t]*(?:in[ \t]+|=>[ \t]*)|\bend[ \t]*=>)/mu;
+const RUBY_CASE_ARM = /(?:^|;)[ \t]*in[ \t]+/mu;
+const RUBY_PATTERN_RECEIVER = /[)\]}\d][ \t]*(?:in[ \t]+|=>)/u;
+const RUBY_RIGHTWARD_CONTROL = /\bend[ \t]*=>/u;
 const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/u;
 const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n]|[^\s\\])/iuy;
 const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
-const RUBY_BINDING_TOKEN = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|=>|\*\*?|[:^,|()\[\]{}]|[\p{ID_Start}_]\p{ID_Continue}*|\d[\d_]*|\n)/uy;
+const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
+const RUBY_BINDING_PUNCTUATION = /(?:=>|\*\*?|[:^,|()[\]{}])/uy;
+const RUBY_BINDING_NUMBER = /\d[\d_]*/y;
 const RUBY_BINDING_END = /(?:[;)}\]]|(?:and|or|if|unless|then|rescue|end)\b)/y;
-const RUBY_BINDING_CONSTANT = /^(?:[\p{Uppercase_Letter}]|true$|false$|nil$|self$)/u;
+const RUBY_BINDING_CONSTANT = /^(?:\p{Uppercase_Letter}|true$|false$|nil$|self$)/u;
 const RUBY_PERCENT_CLOSE = /[ \t]*[;)]/y;
 const RUBY_PERCENT_PLAIN_LINE = /^[ \t\p{L}\p{N}_]*$/u;
 const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
@@ -990,7 +994,10 @@ function rubyPatternToken(content, cursor) {
   }
   const match = first === '?'
     ? matchAt(RUBY_PATTERN_CHARACTER, content, cursor)
-    : matchAt(RUBY_BINDING_TOKEN, content, cursor);
+    : (matchAt(RUBY_BINDING_TRIVIA, content, cursor) ??
+      matchAt(RUBY_BINDING_PUNCTUATION, content, cursor) ??
+      matchAt(RUBY_BINDING_WORD, content, cursor) ??
+      matchAt(RUBY_BINDING_NUMBER, content, cursor));
   if (!match) return undefined;
   return { value: first === '?' ? '' : match[0], end: cursor + match[0].length };
 }
@@ -1000,6 +1007,20 @@ function rubyPatternCaptures(content, token, end, previous) {
       !matchAt(RUBY_BINDING_WORD, token, 0) || RUBY_BINDING_CONSTANT.test(token)) return false;
   if (content[end] !== ':') return true;
   return /^[ \t]*(?:[,}#\r\n]|$)/u.test(content.slice(end + 1, end + 80));
+}
+
+function captureRubyPatternToken(content, token, previous, delimiters, names) {
+  const { value, end } = token;
+  const outer = delimiters.at(-1);
+  if (RUBY_PERCENT_PAIRS.has(value)) {
+    delimiters.push({ end: RUBY_PERCENT_PAIRS.get(value), pin: previous === '^' || outer?.pin });
+  } else if (value === outer?.end) {
+    delimiters.pop();
+  } else if (!outer?.pin && rubyPatternCaptures(content, token.name ?? value, end, previous)) {
+    names.add(token.name ?? value);
+  }
+  const symbol = value === ':' && !/[\p{ID_Continue}"']/u.test(content[end - 2] ?? '');
+  return symbol ? 'symbol' : value;
 }
 
 function rubyPatternBindings(content, start) {
@@ -1015,18 +1036,8 @@ function rubyPatternBindings(content, start) {
     const token = rubyPatternToken(content, cursor);
     if (token === undefined || token.end > limit) return undefined;
     cursor = token.end;
-    const value = token.value;
-    if (value && ' \t\r\n#\\'.includes(value[0])) continue;
-    const outer = delimiters.at(-1);
-    if (RUBY_PERCENT_PAIRS.has(value)) {
-      delimiters.push({ end: RUBY_PERCENT_PAIRS.get(value), pin: previous === '^' || outer?.pin });
-    } else if (value === outer?.end) {
-      delimiters.pop();
-    } else if (!outer?.pin && rubyPatternCaptures(content, token.name ?? value, cursor, previous)) {
-      names.add(token.name ?? value);
-    }
-    const symbol = value === ':' && !/[\p{ID_Continue}"']/u.test(content[cursor - 2] ?? '');
-    previous = symbol ? 'symbol' : value;
+    if (token.value && ' \t\r\n#\\'.includes(token.value[0])) continue;
+    previous = captureRubyPatternToken(content, token, previous, delimiters, names);
   }
   return undefined;
 }
@@ -1082,15 +1093,7 @@ function rubyBindingStart(content, index, word, before, state) {
   return receiver || expression;
 }
 
-function observeRubyBinding(content, position, state) {
-  const { index, startOfLine } = position;
-  const char = content[index];
-  if (index < state.ignoreThrough) return;
-  if (char === ';' || char === '\n') {
-    if (state.clearAtLine && char === '\n') state.locals.clear();
-    state.statement = index + 1;
-    return;
-  }
+function observeRubyContainer(content, index, char, state) {
   const close = RUBY_PERCENT_PAIRS.get(char);
   if (close && char !== '<') {
     const locals = char === '{' && /^[ \t]*\|/u.test(content.slice(index + 1, index + 129)) ? new Set() : undefined;
@@ -1100,6 +1103,27 @@ function observeRubyBinding(content, position, state) {
     const container = state.containers.pop();
     if (container.locals) for (const name of container.locals) state.locals.delete(name);
   }
+}
+
+function rememberRubyBindings(pattern, state) {
+  state.ignoreThrough = pattern.end;
+  const block = state.containers.findLast(container => container.locals)?.locals;
+  for (const name of pattern.names) {
+    if (!state.locals.has(name)) block?.add(name);
+    state.locals.add(name);
+  }
+}
+
+function observeRubyBinding(content, position, state) {
+  const { index, startOfLine } = position;
+  const char = content[index];
+  if (index < state.ignoreThrough) return;
+  if (char === ';' || char === '\n') {
+    if (state.clearAtLine && char === '\n') state.locals.clear();
+    state.statement = index + 1;
+    return;
+  }
+  observeRubyContainer(content, index, char, state);
   if (char === '/' && rubyValueContext(content, index)) {
     state.ignoreThrough = regexLiteralEnd(content, index) ?? index;
   }
@@ -1110,12 +1134,7 @@ function observeRubyBinding(content, position, state) {
   if (!rubyBindingStart(content, index, word, before, state)) return;
   const pattern = rubyPatternBindings(content, index + 2);
   if (pattern === undefined) return;
-  state.ignoreThrough = pattern.end;
-  const block = state.containers.findLast(container => container.locals)?.locals;
-  for (const name of pattern.names) {
-    if (!state.locals.has(name)) block?.add(name);
-    state.locals.add(name);
-  }
+  rememberRubyBindings(pattern, state);
 }
 
 function rubyPatternRemainder(content, index, state) {
@@ -1425,7 +1444,8 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
   const js = JAVASCRIPT_EXTENSIONS.has(extension);
   const frames = js ? [javaScriptCodeFrame()] : [];
   const position = { index: 0, line: 1, startOfLine: 0 };
-  if (extension === 'rb' && RUBY_BINDING_TRIGGER.test(content)) {
+  if (extension === 'rb' &&
+      (RUBY_CASE_ARM.test(content) || RUBY_PATTERN_RECEIVER.test(content) || RUBY_RIGHTWARD_CONTROL.test(content))) {
     position.rubyBindings = { locals: new Set(), containers: [], statement: 0 };
   }
   while (position.index < content.length) {
