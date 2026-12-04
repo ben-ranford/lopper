@@ -1412,6 +1412,10 @@ function initialRubyLoopHeader(word) {
   return RUBY_CONDITIONAL_LOOPS.has(word) ? 'do' : undefined;
 }
 
+function rubyBeginIsCommandKey(content, index, word, ruby) {
+  return word === 'begin' && !rubyAtStatementStart(content, index, ruby) && !rubyValueContext(content, index);
+}
+
 function advanceRubyScopeWord(content, index, word, ruby) {
   const end = index + word.length;
   if ('.:@$'.includes(content[index - 1] ?? '\n') || ':!?'.includes(content[end] ?? '\n') ||
@@ -1426,8 +1430,8 @@ function advanceRubyScopeWord(content, index, word, ruby) {
     ruby.operand = undefined;
   } else if (word === 'end') {
     if (ruby.scopes.at(-1)?.closes === 'end') {
-      ruby.scopes.pop();
-      ruby.closedExpressionEnd = end;
+      const closed = ruby.scopes.pop();
+      ruby.closedExpressionEnd = closed.commandKey ? undefined : end;
     }
   } else if (word === 'def') {
     return rubyMethodScope(content, end, ruby);
@@ -1437,7 +1441,8 @@ function advanceRubyScopeWord(content, index, word, ruby) {
     if (opensRubyDoScope(ruby)) ruby.scopes.push({ closes: 'end', locals: new Set() });
   } else if (opensControl) {
     ruby.scopes.push({ closes: 'end', control: word,
-      loopHeader: initialRubyLoopHeader(word), depth: ruby.delimiters.length });
+      loopHeader: initialRubyLoopHeader(word), depth: ruby.delimiters.length,
+      commandKey: rubyBeginIsCommandKey(content, index, word, ruby) });
   }
 }
 

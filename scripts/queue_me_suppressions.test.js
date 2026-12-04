@@ -769,6 +769,16 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '!;',
       hash,
     ], found: [5, 9] },
+    { file: 'ruby-command-control-keys-do-not-bind-local.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def accept(value); value; end',
+      'accept begin; 1; end => decoy',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'begin; [4]; end => [bound]',
+      'q = 3; ratio = bound %q; ' + hash,
+    ], found: [6, 8] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
