@@ -1161,12 +1161,21 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   return js ? advanceJavaScriptToken(content, index, frame, frames) : index + 1;
 }
 
+function rubyHeredocBoundary(content, index) {
+  if (!matchAt(RUBY_HEREDOC_START, content, index)) return false;
+  const adjacent = content[index - 1] ?? '';
+  if (/[\p{ID_Continue})\]}]/u.test(adjacent)) return false;
+  const prior = content.slice(content.lastIndexOf('\n', index - 1) + 1, index);
+  // A numeric or closed expression to the left makes this a shift.
+  return !/(?:\b\d+|[)\]}])[ \t]*$/.test(prior);
+}
+
 function unclassifiedLexicalBoundary(content, index, extension) {
   // Keep the protected scan for the remainder when this pass encounters
   // syntax that needs a different lexer, such as Ruby heredoc declarations or JSX.
   return ((extension === 'jsx' || extension === 'tsx') && content[index] === '<' &&
       /[A-Za-z>]/.test(content[index + 1] ?? '')) ||
-    (extension === 'rb' && matchAt(RUBY_HEREDOC_START, content, index) !== null);
+    (extension === 'rb' && rubyHeredocBoundary(content, index));
 }
 
 function scanLexicalSourceComments(content, file, onComment, onData = () => {}) {

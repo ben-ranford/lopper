@@ -671,12 +671,14 @@ esac
 
 	script := "set -euo pipefail\n" + varsBlock + "\nfile_json=" + shellQuote(string(fileJSON)) + "\n" + loopBody
 	env := map[string]string{
-		"PATH":              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"BLOB_CONTENT_B64":  base64.StdEncoding.EncodeToString([]byte(file.blob)),
-		"BLOB_SHA":          fileSHA,
-		"DETECTOR_RESPONSE": responsePath,
-		"GITHUB_REPOSITORY": "octo/lopper",
-		"PR_BASE_SHA":       strings.Repeat("b", 40),
+		"PATH":                      binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"BLOB_CONTENT_B64":          base64.StdEncoding.EncodeToString([]byte(file.blob)),
+		"BLOB_SHA":                  fileSHA,
+		"DETECTOR_RESPONSE":         responsePath,
+		"GITHUB_REPOSITORY":         "octo/lopper",
+		"PR_BASE_SHA":               strings.Repeat("b", 40),
+		"PR_BASE_REF":               "main",
+		"REPOSITORY_DEFAULT_BRANCH": "main",
 	}
 	maps.Copy(env, overrides)
 	return runShellCommand(dir, script, env)
@@ -707,6 +709,44 @@ func TestCIWorkflowSuspectScanRejectsUnverifiedBaseClassifier(t *testing.T) {
 				t.Fatalf("expected a hard failure before emitting suspect evidence, got %v: %q", err, output)
 			}
 		})
+	}
+}
+
+func TestCIWorkflowSuspectScanAuthenticatesDefaultSnapshot(t *testing.T) {
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
+	start := strings.Index(gate.Run, "assert_lexical_snapshot() {")
+	end := strings.Index(gate.Run, "  require_current_lexical_snapshot\n  refreshed_files=")
+	if start < 0 || end <= start {
+		t.Fatal("missing lexical snapshot guard")
+	}
+	dir := t.TempDir()
+	writeFileMode(t, filepath.Join(dir, "gh"), `#!/usr/bin/env bash
+case "$2" in
+  repos/octo/lopper/pulls/7) printf 'open	main	%s	%s	1' "$PR_BASE_SHA" "${LIVE_HEAD:-$PR_HEAD_SHA}" ;;
+  repos/octo/lopper) printf 'octo/lopper	%s' "${LIVE_DEFAULT:-main}" ;;
+  repos/octo/lopper/git/ref/heads/main) printf 'refs/heads/main	commit	%s' "${LIVE_POLICY:-$PR_BASE_SHA}" ;;
+  *) exit 1 ;;
+esac
+`, 0o755)
+	env := map[string]string{
+		"PATH":              dir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "7", "PR_BASE_REF": "main",
+		"PR_HEAD_SHA": strings.Repeat("a", 40), "PR_BASE_SHA": strings.Repeat("b", 40),
+	}
+	guard := strings.TrimSuffix(gate.Run[start:end], `if [ "${use_protected_lexical}" = true ]; then`+"\n")
+	script := "set -euo pipefail\nuse_protected_lexical=true\nchanged_files=1\n" + guard +
+		"require_current_lexical_snapshot\n" + `export LIVE_HEAD="${SECOND_HEAD:-$PR_HEAD_SHA}"` + "\nrequire_current_lexical_snapshot"
+	for _, changed := range []string{"", "LIVE_DEFAULT", "LIVE_POLICY", "LIVE_HEAD", "SECOND_HEAD"} {
+		checkEnv := maps.Clone(env)
+		if changed != "" {
+			checkEnv[changed] = "different"
+		}
+		output, err := runShellCommand(dir, script, checkEnv)
+		if (err != nil) != (changed != "") {
+			t.Errorf("snapshot fixture %q returned %v: %s", changed, err, output)
+		}
 	}
 }
 

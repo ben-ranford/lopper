@@ -1796,6 +1796,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REPOSITORY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SUPPRESSIONS_FILE: ${{ runner.temp }}/pr-report-inputs/inline-suppressions.json
           JOB_START_MS: ${{ steps.verify_job_start.outputs.job-start-ms }}
@@ -1869,6 +1871,10 @@ jobs:
           shell_file_pattern='\.(bash|ksh|sh|zsh)$'
           lenient_hash_file_pattern='\.(py|rb)$'
           lexical_file_pattern='\.(c|cc|cjs|cpp|cxx|go|h|hh|hpp|js|jsx|mjs|rb|rs|ts|tsx)$'
+          use_protected_lexical=false
+          if [[ -n "${REPOSITORY_DEFAULT_BRANCH:-}" && "${PR_BASE_REF:-}" == "${REPOSITORY_DEFAULT_BRANCH}" ]]; then
+            use_protected_lexical=true
+          fi
           detector_dir="$(mktemp -d)"
           trap 'rm -r -- "${detector_dir}"' EXIT
           detector_path="${detector_dir}/detector.cjs"
@@ -2007,6 +2013,31 @@ jobs:
           }; then
             echo "::error::GitHub omitted source patches and the bounded exact pull request snapshot could not be verified." >&2
             exit 1
+          fi
+          assert_lexical_snapshot() {
+            local snapshot repository base_path policy
+            snapshot="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.state, .base.ref, .base.sha, .head.sha, .changed_files] | @tsv')" || return 1
+            [[ "${snapshot}" == open$'\t'"${PR_BASE_REF}"$'\t'"${PR_BASE_SHA}"$'\t'"${PR_HEAD_SHA}"$'\t'"${changed_files}" ]] || return 1
+            repository="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '[.full_name, .default_branch] | @tsv')" || return 1
+            [[ "${repository}" == "${GITHUB_REPOSITORY}"$'\t'"${PR_BASE_REF}" ]] || return 1
+            base_path="$(jq -nr --arg ref "${PR_BASE_REF}" '$ref | split("/") | map(@uri) | join("/")')" || return 1
+            policy="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${base_path}" --jq '[.ref, .object.type, .object.sha] | @tsv')" || return 1
+            [[ "${policy}" == "refs/heads/${PR_BASE_REF}"$'\t'commit$'\t'"${PR_BASE_SHA}" ]]
+          }
+          require_current_lexical_snapshot() {
+            if [ "${use_protected_lexical}" = true ] && ! assert_lexical_snapshot; then
+              echo "::error::Pull request revisions or the protected default branch changed during lexical verification." >&2
+              exit 1
+            fi
+          }
+          if [ "${use_protected_lexical}" = true ]; then
+            require_current_lexical_snapshot
+            refreshed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')"
+            if [ "${refreshed_files}" != "${pr_files_json}" ]; then
+              echo "::error::The pull-files snapshot changed before lexical verification." >&2
+              exit 1
+            fi
+            require_current_lexical_snapshot
           fi
           read_complete_patchless_source() {
             local filename="$1" sha="$2" destination="$3" encoded_path identity validate_source
@@ -2150,7 +2181,8 @@ jobs:
               # limit) so the scan below can derive each hunk's starting
               # quote state from it instead.
               file_sha="$(echo "${file_json}" | jq -r '.sha')"
-              if [[ "${lower_filename}" =~ ${lexical_file_pattern} && ! "${file_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+              if [[ "${use_protected_lexical}" == true && "${lower_filename}" =~ ${lexical_file_pattern} &&
+                    ! "${file_sha}" =~ ^[0-9a-f]{40}$ ]]; then
                 echo "::error::Independent suppression scanning requires an exact source blob ID." >&2
                 exit 1
               fi
@@ -2158,7 +2190,8 @@ jobs:
             fi
             # Use the immutable base classifier only when GitHub supplied a patch.
             # Missing patches remain on the complete-source verification path.
-            if [[ "${marker_candidate}" == true && "${lower_filename}" =~ ${lexical_file_pattern} ]]; then
+            if [[ "${use_protected_lexical}" == true && "${marker_candidate}" == true &&
+                  "${lower_filename}" =~ ${lexical_file_pattern} ]]; then
               scan_base_lexical_suspects
             else
             scan_inputs=("${content_tmp}")
@@ -2544,6 +2577,7 @@ jobs:
             fi
             rm -f "${content_tmp}"
           done > "${suspect_pairs_file}"
+          require_current_lexical_snapshot
           require_current_patchless_snapshot
           suspect_count="$(wc -l < "${suspect_pairs_file}" | tr -d ' ')"
 
@@ -2747,6 +2781,7 @@ jobs:
           fi
 
           if [ "${recorded_count}" -eq 0 ]; then
+            require_current_lexical_snapshot
             require_current_patchless_snapshot
             echo "No inline suppressions were recorded in this pull request, and GitHub's diff independently confirms no suppression markers were added; nothing to verify."
             exit 0
@@ -2792,6 +2827,7 @@ jobs:
             echo "::error::No trusted inline suppression tracking issue was found for fingerprint(s): ${missing[*]}. The 'inline suppression tracking' workflow must publish a tracking issue for every new suppression before this required check can pass; re-run it or check its logs if this persists." >&2
             exit 1
           fi
+          require_current_lexical_snapshot
           require_current_patchless_snapshot
           echo "Verified a trusted tracking issue exists for every inline suppression in this pull request."
 
