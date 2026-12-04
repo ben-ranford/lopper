@@ -27,7 +27,8 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 		{"binding.ts", "function await() { return 24; }\nObject.defineProperty(await, \"valueOf\", { value: await });\nconst perItem: number = +await / 3; " + ts + "\n", []int{3}},
 		{"regex.js", "const text = /[//" + "no" + "lint:]/;\nconst re = /['\"]+/; " + js + "\nconst ratio = 1 / 2; " + js + "\n", []int{2, 3}},
 		{"raw.go", "package sample\nconst a = `data " + slash + "`\nconst b = `trailing\\` " + slash + "\n", []int{3}},
-		{"percent.rb", "bits = 2\nshifted = 1 <<bits\nshifted = shifted<<bits\ntext = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{5}},
+		{"percent.rb", "bits = 2\nshifted = 1 <<bits\nshifted = shifted<<bits\n@shifted = shifted << bits\nshifted = @shifted <<bits\n" +
+			"text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{7}},
 		{"raw.cpp", "const auto s = R\"tag(quote \" " + slash + ")other\" still raw)tag\";\nconst auto t = R\"(data)\"; " + slash + "\n", []int{2}},
 		{"raw.rs", "const S: &str = r##\"quote \" " + slash + " \"# still raw\"##;\nconst T: &str = r#\"ordinary\"#; " + slash + "\n", []int{2}},
 		{"carry.js", "class Example {\n #value = 1;\n display() {\n this.#value; const text = `\n " + js + "\n`; " + js + "\n return text;\n }\n}\n", []int{6}},

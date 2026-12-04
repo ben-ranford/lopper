@@ -504,6 +504,18 @@ function isLineCommentStart(content, cursor, file, shellScan) {
   return char === '/' && content[cursor + 1] === '/' && isCommentBoundary(content, cursor, file, '//', shellScan);
 }
 
+const QUOTE_DELIMITERS = new Set(['"', "'", '`']);
+
+function advanceSpecialQuoteCursor(content, cursor, shellLanguage, narrowSingleQuoteLanguage) {
+  if (shellLanguage && isShellAnsiQuoteStart(content, cursor)) {
+    return { cursor: cursor + 2, quote: 'ansi' };
+  }
+  if (narrowSingleQuoteLanguage && content[cursor] === "'") {
+    return { cursor: cursor + narrowQuoteWidth(content, cursor), quote: undefined };
+  }
+  return undefined;
+}
+
 // Runs the quote-tracking state machine across content[0, index), starting
 // from `initialQuote` (the quote character already open when this line
 // began, or undefined if none). Returns { quote, pastCommentStart }: `quote`
@@ -519,30 +531,24 @@ function isLineCommentStart(content, cursor, file, shellScan) {
 // unconditionally, rather than only for that carry-over, would also break
 // masking of anything genuinely quoted later in the very same comment.
 function quoteStateAt(content, index, file, initialQuote, shellScan) {
-  const narrowSingleQuoteLanguage = typeof file === 'string' && NARROW_SINGLE_QUOTE_EXTENSIONS.has(fileExtension(file));
-  const shellLanguage = typeof file === 'string' && SHELL_EXTENSIONS.has(fileExtension(file));
+  const extension = typeof file === 'string' ? fileExtension(file) : '';
+  const narrowSingleQuoteLanguage = NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension);
+  const shellLanguage = SHELL_EXTENSIONS.has(extension);
   let quote = initialQuote;
   let pastCommentStart = false;
   let cursor = 0;
   while (cursor < index) {
-    const char = content[cursor];
     if (quote !== undefined) {
       ({ cursor, quote } = advanceQuotedCursor(content, cursor, quote, shellLanguage));
       continue;
     }
-    if (shellLanguage && isShellAnsiQuoteStart(content, cursor)) {
-      quote = 'ansi';
-      cursor += 2;
-      continue;
-    }
-    if (char === "'" && narrowSingleQuoteLanguage) {
-      cursor += narrowQuoteWidth(content, cursor);
+    const specialQuote = advanceSpecialQuoteCursor(content, cursor, shellLanguage, narrowSingleQuoteLanguage);
+    if (specialQuote !== undefined) {
+      ({ cursor, quote } = specialQuote);
       continue;
     }
     if (isLineCommentStart(content, cursor, file, shellScan)) pastCommentStart = true;
-    if (char === '"' || char === "'" || char === '`') {
-      quote = char;
-    }
+    if (QUOTE_DELIMITERS.has(content[cursor])) quote = content[cursor];
     cursor += 1;
   }
   return { quote, pastCommentStart };
@@ -1166,8 +1172,9 @@ function rubyHeredocBoundary(content, index) {
   const adjacent = content[index - 1] ?? '';
   if (/[\p{ID_Continue})\]}]/u.test(adjacent)) return false;
   const prior = content.slice(content.lastIndexOf('\n', index - 1) + 1, index);
-  // A numeric or closed expression to the left makes this a shift.
-  return !/(?:\b\d+|[)\]}])[ \t]*$/.test(prior);
+  // Literals, closed expressions, and variables with a sigil can end the
+  // left operand. A bare identifier may instead be a method taking a heredoc.
+  return !/(?:\b\d+|[)\]}]|(?:@@?|\$)[\p{ID_Start}_][\p{ID_Continue}]*)[ \t]*$/u.test(prior);
 }
 
 function unclassifiedLexicalBoundary(content, index, extension) {
