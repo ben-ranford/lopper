@@ -1340,11 +1340,12 @@ function rubyPatternModulo(content, index, ruby) {
     rubyHasPatternLocal(ruby, operand.name);
 }
 
-function rubyFollowsBooleanOperator(content, index) {
+function rubyFollowsControlOperator(content, index) {
   let end = index;
   while (/[ \t]/.test(content[end - 1] ?? '')) end -= 1;
   const operator = content.slice(Math.max(0, end - 2), end);
-  return operator === '&&' || operator === '||';
+  const ternary = content[end - 1] === '?' && sourceTokenBoundary(content, end - 1);
+  return ternary || operator === '&&' || operator === '||';
 }
 
 function startsRubyControl(content, index, word, ruby) {
@@ -1352,7 +1353,7 @@ function startsRubyControl(content, index, word, ruby) {
   const branch = RUBY_CONTROL_BRANCHES.has(ruby.operand?.name) &&
     /^[ \t]*$/.test(content.slice(ruby.operand.end, index));
   return RUBY_CONTROL_WORDS.has(word) &&
-    (branch || rubyFollowsBooleanOperator(content, index) || rubyValueContext(content, index) ||
+    (branch || rubyFollowsControlOperator(content, index) || rubyValueContext(content, index) ||
       /^[ \t]*$/.test(content.slice(ruby.statementStart, index)));
 }
 

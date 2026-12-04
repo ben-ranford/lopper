@@ -747,6 +747,17 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '!;',
       hash,
     ], found: [6] },
+    { file: 'ruby-ternary-keeps-method-binding-local.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe; true ? if true; end : nil; [4] in [decoy]; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'def predicate; Object.nil? if true; [4] in [decoy]; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5, 9] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
