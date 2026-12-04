@@ -990,14 +990,24 @@ function delimiterEnd(content, start, delimiter) {
   return closing < 0 ? undefined : closing + delimiter.length;
 }
 
-function rubyPercentFrame(content, index) {
+function rubyPercentDelimiter(delimiter) {
+  return delimiter !== undefined && !/[\p{L}\p{N}\s]/u.test(delimiter);
+}
+
+function rubyPercentFrame(content, position) {
+  const { index } = position;
   if (content[index] !== '%') return undefined;
   const form = content[index + 1];
   const explicitForm = /[qQwWiIrs]/.test(form ?? '');
   const confirmed = rubyValueContext(content, index);
-  if (!explicitForm && (!confirmed || !RUBY_PERCENT_PAIRS.has(form))) return undefined;
+  if (!explicitForm && (!confirmed || !RUBY_PERCENT_PAIRS.has(form))) {
+    // An unhandled percent opener can leave the ordinary Ruby path uncertain.
+    const delimiter = content[index + (form === 'x' ? 2 : 1)];
+    if (rubyPercentDelimiter(delimiter)) position.rubyCommandPercentUncertain = true;
+    return undefined;
+  }
   const delimiter = content[index + (explicitForm ? 2 : 1)];
-  if (delimiter === undefined || /[\p{L}\p{N}\s]/u.test(delimiter)) return undefined;
+  if (!rubyPercentDelimiter(delimiter)) return undefined;
   return {
     delimiter, end: RUBY_PERCENT_PAIRS.get(delimiter) ?? delimiter, depth: 1,
     confirmed, interpolates: !explicitForm || /[QWIr]/.test(form), width: explicitForm ? 3 : 2,
@@ -1630,7 +1640,7 @@ function advanceRubyCode(content, position, frame, frames) {
     rememberRubyReceiver(content, index, position);
     observeRubyBinding(content, position, rubyBindings);
   }
-  const percent = rubyPercentFrame(content, index);
+  const percent = rubyPercentFrame(content, position);
   // A semicolon can end a remainder statement or open a typed percent literal.
   // Use optional binding evidence only for this ambiguous frame.
   const patternRemainder = frame === undefined && percent?.width === 3 && !percent.confirmed &&

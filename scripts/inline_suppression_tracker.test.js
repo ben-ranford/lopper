@@ -1960,6 +1960,11 @@ test('Ruby supplemental command percent proof requires classified lexical contex
   const command = `text = identity ${literal};`;
   const cases = [
     [command, [literal]],
+    [`command = %x(plain words)\n${command}`, []],
+    [`identity %(plain words)\n${command}`, []],
+    [`quotient = 8 % 3\nother = 8%3\n${command}`, [literal]],
+    [`command = %x(plain words)\ntext = ${literal};`, [literal]],
+    [`[4] in [bound]\nq = 3\namount = bound %q; # ordinary arithmetic\n;\n${command}`, [literal]],
     [`quotient = 8 / 2\n${command}`, []],
     [`note = "ordinary text / ordinary text"\n${command}`, [literal]],
     [`consume \`printf text\`\n${command}`, []],
@@ -1969,7 +1974,9 @@ test('Ruby supplemental command percent proof requires classified lexical contex
   ];
   for (const [source, expected] of cases) {
     const data = [];
-    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, (start, end) => data.push(source.slice(start, end)));
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, (start, end) => {
+      data.push(source.slice(start, end));
+    }, { index: -1 });
     assert.deepEqual(data, expected, source);
   }
 });
