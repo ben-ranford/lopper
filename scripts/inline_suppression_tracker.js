@@ -1137,9 +1137,15 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
   return index + 1;
 }
 
-function sourceLiteralEnd(content, index, extension, jsFrame) {
+function sourceLiteralEnd(content, position, extension, jsFrame) {
+  const { index } = position;
   const char = content[index];
-  if (jsFrame?.regexAllowed && char === '/') return regexLiteralEnd(content, index);
+  if (jsFrame?.regexAllowed && char === '/') {
+    const end = regexLiteralEnd(content, index);
+    if (end !== undefined && sourceCommentPrefix(content, end - 1, extension) !== undefined &&
+        !hasSimpleJavaScriptAssignment(content, position)) return null;
+    return end;
+  }
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
@@ -1191,14 +1197,14 @@ function deliverLexicalComment(content, extension, position, frame, prefix, onCo
   return end;
 }
 
-function finishJavaScriptLiteral(content, position, frame, end, onData) {
-  const { index, startOfLine } = position;
+function hasSimpleJavaScriptAssignment(content, { index, startOfLine }) {
   // A simple assignment establishes the expression goal without guessing
   // at contextual keywords, declarations, or an earlier slash.
-  if (content[index] === '/' &&
-      /^[ \t]*(?:let|const|var)[ \t]+[$\w]+[ \t]*=[ \t]*$/.test(content.slice(startOfLine, index))) {
-    onData(index, end);
-  }
+  return /^[ \t]*(?:let|const|var)[ \t]+[$\w]+[ \t]*=[ \t]*$/.test(content.slice(startOfLine, index));
+}
+
+function finishJavaScriptLiteral(content, position, frame, end, onData) {
+  if (content[position.index] === '/' && hasSimpleJavaScriptAssignment(content, position)) onData(position.index, end);
   frame.regexAllowed = false;
   frame.statementAllowed = false;
 }
@@ -1210,7 +1216,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   if (frame?.delimiter !== undefined) return advanceRubyPercent(content, index, frame, frames, onData);
   const prefix = sourceCommentPrefix(content, index, extension);
   if (prefix !== undefined) return deliverLexicalComment(content, extension, position, frame, prefix, onComment, onData);
-  if (unclassifiedLexicalBoundary(content, index, extension)) return undefined;
+  if (unclassifiedLexicalBoundary(content, index, extension, js)) return undefined;
   if (js && content[index] === '`') {
     frame.regexAllowed = false;
     frame.statementAllowed = false;
@@ -1224,7 +1230,9 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
     onData(index, rawEnd);
     return rawEnd;
   }
-  const literalEnd = sourceLiteralEnd(content, index, extension, frame);
+  const literalEnd = sourceLiteralEnd(content, position, extension, frame);
+  // A tentative regex shares its terminal slash with a possible comment.
+  if (literalEnd === null) return undefined;
   if (literalEnd !== undefined) {
     if (js) finishJavaScriptLiteral(content, position, frame, literalEnd, onData);
     return literalEnd;
@@ -1242,10 +1250,11 @@ function rubyHeredocBoundary(content, index) {
   return !/(?:\b\d+|[)\]}]|(?:@@?|\$)[\p{ID_Start}_]\p{ID_Continue}*)[ \t]*$/u.test(prior);
 }
 
-function unclassifiedLexicalBoundary(content, index, extension) {
+function unclassifiedLexicalBoundary(content, index, extension, js) {
   // Keep the protected scan for the remainder when this pass encounters
   // syntax that needs a different lexer, such as Ruby heredoc declarations or JSX.
-  return ((extension === 'jsx' || extension === 'tsx') && content[index] === '<' &&
+  return (js && content.startsWith('<!--', index)) ||
+    ((extension === 'jsx' || extension === 'tsx') && content[index] === '<' &&
       /[A-Za-z>]/.test(content[index + 1] ?? '')) ||
     (extension === 'rb' && rubyHeredocBoundary(content, index));
 }
