@@ -132,8 +132,9 @@ class BenchmarkTransitionTest(unittest.TestCase):
                 self.git("checkout", "--detach", head)
                 self.git(*arguments)
                 self.git("commit", "-qm", "modify the certificate")
+                changed_head = self.head()
                 with self.assertRaisesRegex(transition.TransitionError, diagnostic):
-                    transition.verify_transition(self.repo, base, self.head())
+                    transition.verify_transition(self.repo, base, changed_head)
 
     def test_rejects_either_incorrect_expected_snapshot(self):
         for side, diagnostic in (
@@ -165,8 +166,9 @@ class BenchmarkTransitionTest(unittest.TestCase):
                 self.git("checkout", "--detach", head)
                 self.git(*arguments)
                 self.git("commit", "-qm", "edit fixture metadata")
+                changed_head = self.head()
                 with self.assertRaisesRegex(transition.TransitionError, "candidate snapshot differs"):
-                    transition.verify_transition(self.repo, base, self.head())
+                    transition.verify_transition(self.repo, base, changed_head)
 
     def test_rejects_mutable_identifiers_and_unrelated_topology(self):
         base, _, expected = self.install_certificate()

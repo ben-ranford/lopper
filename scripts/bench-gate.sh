@@ -416,9 +416,13 @@ prepare_reviewed_report() {
 	PATH=/usr/bin:/bin /usr/bin/python3 -I -B "$report_verifier" verify \
 		"$base_commit" "$report_head" --require-qualification >/dev/null;
 };
-admit_reviewed_report() {
+admit_reviewed_report() (
+	report_package="$1";
+	report_selection="$2";
+	report_base_harness="$3";
+	report_head_harness="$4";
 	[ "$report_prepared" = "1" ] || return 1;
-	[ "$1" = "github.com/ben-ranford/lopper/internal/report" ] || return 1;
+	[ "$report_package" = "github.com/ben-ranford/lopper/internal/report" ] || return 1;
 	protected_report_base || return 1;
 	report_base_profile=$(cd "$base_tree" && report_transition_go_profile) || return 1;
 	report_head_profile=$(cd "$head_tree" && report_transition_go_profile) || return 1;
@@ -431,13 +435,13 @@ admit_reviewed_report() {
 		*) return 1 ;;
 	esac;
 	PATH=/usr/bin:/bin /usr/bin/python3 -I -B "$report_verifier" report-inputs "$base_commit" "$report_head" --admit \
-		--package "$1" --selection "$2" --count "$BENCH_COUNT" --duration "$BENCH_TIME" \
-		--base-harness "$3" --head-harness "$4" \
+		--package "$report_package" --selection "$report_selection" --count "$BENCH_COUNT" --duration "$BENCH_TIME" \
+		--base-harness "$report_base_harness" --head-harness "$report_head_harness" \
 		--linker-flags="$GO_TEST_LDFLAGS" --base-godebug="${report_base_debug#found:}" \
 		--head-godebug="${report_head_debug#found:}" --base-go-profile "$report_base_profile" \
 		--head-go-profile "$report_head_profile" --go-bin "$go_bin_path" \
 		--runner-image "${ImageOS:-}" --runner-image-version "${ImageVersion:-}";
-};
+);
 if ! base_commit=$(git rev-parse --verify -q --end-of-options "$base_ref^{commit}"); then
 	echo "Memory benchmark base ref '$base_ref' is missing or invalid; failing closed.";
 	fail_invalid_memory_gate "base benchmark input could not be read: requested base ref '$base_ref' is missing or invalid.";
@@ -1733,7 +1737,7 @@ set +e;
 status=$?;
 set -e;
 if [ -n "$report_receipt" ] && [ -f "$MEMORY_BENCH_SUMMARY" ]; then
-	printf '\nProtected report benchmark qualification: `%s`\n' "$report_receipt" >> "$MEMORY_BENCH_SUMMARY";
+	printf "\nProtected report benchmark qualification: \`%s\`\n" "$report_receipt" >> "$MEMORY_BENCH_SUMMARY";
 fi;
 write_memory_bench_status "$status";
 if [ "$MEMORY_BENCH_ENFORCE" = "0" ] && [ "$status" -eq 1 ]; then
