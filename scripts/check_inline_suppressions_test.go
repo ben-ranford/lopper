@@ -1515,6 +1515,15 @@ func newInlineSuppressionRepo(t *testing.T) string {
 		t.Fatalf("read suppression tracker: %v", err)
 	}
 	writeFile(t, filepath.Join(scriptDir, "inline_suppression_tracker.js"), string(trackerData))
+	cliName := "inline_suppression_tracker_cli.mjs"
+	cliData, err := os.ReadFile(filepath.Join(cwd, cliName))
+	// The regression proof can apply this test to a base with the shell-only checker.
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read suppression tracker CLI: %v", err)
+	}
+	if err == nil {
+		writeFile(t, filepath.Join(scriptDir, cliName), string(cliData))
+	}
 
 	testutil.RunGit(t, repoDir, "init", "-b", "main")
 	testutil.RunGit(t, repoDir, "config", "user.name", "Test User")
