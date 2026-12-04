@@ -914,6 +914,7 @@ const RUBY_BINDING_NUMBER = /\d[\d_]*(?![.\p{ID_Continue}])/uy;
 const RUBY_BINDING_END = /(?:[;)}\]]|(?:and|or|if|unless|then|rescue|end)\b)/y;
 const RUBY_BINDING_CONSTANT = /^(?:\p{Uppercase_Letter}|true$|false$|nil$|self$)/u;
 const RUBY_PERCENT_CLOSE = /[ \t]*[;)]/y;
+const RUBY_REMAINDER_COMMENT = /[ \t]*#/y;
 const RUBY_PERCENT_PLAIN_LINE = /^[ \t\p{L}\p{N}_]*$/u;
 const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
@@ -1607,10 +1608,11 @@ function advanceRubyCode(content, position, frame, frames) {
     observeRubyBinding(content, position, rubyBindings);
   }
   const percent = rubyPercentFrame(content, index);
-  // A semicolon can end a remainder statement or open a typed percent literal.
-  // Use optional binding evidence only for this ambiguous frame.
+  // Pattern evidence can distinguish a bare remainder followed by a comment
+  // from a typed percent literal that opens at the same semicolon.
   const patternRemainder = frame === undefined && percent?.width === 3 && !percent.confirmed &&
-    percent.delimiter === ';' && rubyPatternRemainder(content, index, position);
+    percent.delimiter === ';' && matchAt(RUBY_REMAINDER_COMMENT, content, index + percent.width) &&
+    rubyPatternRemainder(content, index, position);
   if (patternRemainder && position.rubyBaseline?.index === -1) {
     const { line, startOfLine } = position;
     Object.assign(position.rubyBaseline, { index, line, startOfLine, literalData: [] });
