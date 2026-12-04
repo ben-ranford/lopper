@@ -192,11 +192,15 @@ test('Ruby pattern remainder and literal suppression markers retain their native
     ], [7]],
     ['continued-operator-trivia', [
       'def accept(*values); values; end', method, 'accept [] +', '', '  # the expression continues',
-      '  [4] => [decoy]', 'text = decoy %q!"!', marker,
-    ], [8]],
+      '', '  # the continuation is still pending', '  [4] => [decoy]', 'text = decoy %q!"!', marker,
+    ], [10]],
     ['true-match-after-continuation', [
       'def accept(*values); values; end', 'accept 0,', '  # the command continues', '  1',
       '[4] => [n]', 'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [7]],
+    ['semicolon-ends-continuation', [
+      'def accept(*values); values; end', 'accept 0,', '', '  # the command continues',
+      '  1; [4] => [n]', 'q = 3', 'ratio = n %q; ' + marker, ';',
     ], [7]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
