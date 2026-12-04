@@ -1904,12 +1904,14 @@ jobs:
                   } else shell_push("g")
                 }
                 function unsupported_here_redirect() { shell_here_invalid = 1; return 0 }
-                function shell_here_redirect(s, start, depth,    top, first, i, c, word, quote, quoted, tabs, next_char, owner, slot) {
-                  if (!depth || shell_quote != "" || substr(s, start, 2) != "<<" ||
+                function shell_here_redirect(s, start, depth, split_input,    operator_split, top, first, i, c, word, quote, quoted, tabs, next_char, owner, slot) {
+                  operator_split = split_input && start == length(s) - 1
+                  if (!depth || shell_quote != "" || (!operator_split && substr(s, start, 2) != "<<") ||
                       (start > 1 && substr(s, start - 1, 1) == "<") || substr(s, start + 2, 1) == "<") return 0
                   top = shell_frames
                   sub(/g+$/, "", top)
                   if (top ~ /[paml]$/) return 0
+                  if (operator_split) return unsupported_here_redirect()
                   tabs = substr(s, start + 2, 1) == "-"
                   i = start + 2 + tabs
                   while (substr(s, i, 1) ~ /[ \t]/) i++
@@ -2024,6 +2026,15 @@ jobs:
                   }
                   return 0
                 }
+                function shell_split_here_operator(s, source, row, limit,    next_text) {
+                  if (substr(s, length(s) - 1) != "<\\") return 0
+                  for (row++; row <= limit; row++) {
+                    if (shell_here_skipped(source, row)) continue
+                    next_text = shell_here_text(source, row)
+                    if (next_text != "\\") return substr(next_text, 1, 1) == "<"
+                  }
+                  return 0
+                }
                 # The layout is valid only when every collected delimiter closes.
                 # Nested command substitution has its own pending input queue.
                 function shell_here_layout(first, limit, state, depth,    i, text, body, owner, slot, close_line, close_first, row, completed) {
@@ -2034,7 +2045,7 @@ jobs:
                   for (i = first; i <= limit; i++) {
                     if (shell_here_skipped(here_view[depth], i)) continue
                     text = shell_here_text(here_view[depth], i)
-                    shell_mask_expansion_closers(text, state, depth)
+                    shell_mask_expansion_closers(text, state, depth, shell_split_here_operator(text, here_view[depth], i, limit))
                     state = final_shell_state
                     if (shell_here_invalid) return 0
                     if (depth > 1 && shell_comment_index) shell_here_record_comment(here_view[depth], i, shell_comment_index)
@@ -2085,7 +2096,7 @@ jobs:
                   else return 0
                   return 1
                 }
-                function shell_mask_expansion_closers(s, initial_state, here_depth,    i, c, n, top, arithmetic, result, line_continues, redirect_end, width) {
+                function shell_mask_expansion_closers(s, initial_state, here_depth, split_input,    i, c, n, top, arithmetic, result, line_continues, redirect_end, width) {
                   shell_comment_index = 0
                   shell_here_depth = here_depth
                   shell_here_invalid = 0
@@ -2119,7 +2130,7 @@ jobs:
                     if (shell_quote == "" && c == "$" && substr(s, i + 1, 1) == sprintf("%c", 39)) { shell_make_word_ineligible(); shell_quote = "a"; result = result c substr(s, i + 1, 1); i += 2; continue }
                     if (shell_quote == "" && c ~ /[<>]/ && substr(s, i + 1, 1) == "(" && shell_returns ~ /h/) shell_here_invalid = 1
                     if (c == "<") {
-                      redirect_end = shell_here_redirect(s, i, here_depth)
+                      redirect_end = shell_here_redirect(s, i, here_depth, split_input)
                       if (redirect_end) {
                         shell_finish_word()
                         result = result substr(s, i, redirect_end - i)

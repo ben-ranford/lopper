@@ -357,11 +357,16 @@ function readShellHereDelimiter(content, start) {
   return { delimiter, quoted, end: index };
 }
 
-function readShellHereDocument(content, index, state) {
-  if (state.quote || !content.startsWith('<<', index) || content[index - 1] === '<' ||
+function readShellHereDocument(content, index, state, continuesInputOperator) {
+  const split = continuesInputOperator && index === content.length - 2;
+  if (state.quote || (!split && !content.startsWith('<<', index)) || content[index - 1] === '<' ||
       content[index + 2] === '<') return undefined;
   const frame = state.frames.findLast((entry) => entry.kind !== 'group');
   if (frame && frame.kind !== 'command' && frame.kind !== 'subshell') return undefined;
+  if (split) {
+    state.unresolvedHereDocument = true;
+    return undefined;
+  }
   const stripTabs = content[index + 2] === '-';
   const word = readShellHereDelimiter(content, index + (stripTabs ? 3 : 2));
   if (!word) {
@@ -593,7 +598,8 @@ function maskShellHereDocumentData(content, inert) {
   return parts.join('') + content.slice(cursor);
 }
 
-function scanShellLine(content, initialState = {}, recognizeHereDocuments = true, captureHereDocument = false) {
+function scanShellLine(content, initialState = {}, recognizeHereDocuments = true, captureHereDocument = false,
+  continuesInputOperator = false) {
   const state = {
     quote: initialState.quote,
     frames: (initialState.frames ?? []).map((frame) => ({ ...frame })),
@@ -622,7 +628,7 @@ function scanShellLine(content, initialState = {}, recognizeHereDocuments = true
       index = escapedNext;
       continue;
     }
-    const hereDocument = recognizeHereDocuments && readShellHereDocument(content, index, state);
+    const hereDocument = recognizeHereDocuments && readShellHereDocument(content, index, state, continuesInputOperator);
     if (hereDocument) {
       finishShellWord(state);
       const owner = state.frames.at(-1) ?? state;
@@ -1898,6 +1904,12 @@ function declaresTopLevelCat(line, state, depth) {
     /^[ \t]*function[ \t]+cat(?:[ \t]*(?:[({]|$)|[ \t]+#)/.test(line);
 }
 
+function hasSplitHereOperator(lines, index, limit) {
+  if (!lines[index].endsWith('<\\')) return false;
+  do { index += 1; } while (index < limit && lines[index] === '\\');
+  return index < limit && lines[index].startsWith('<');
+}
+
 function scanShellSourceRange(lines, start, limit, initialState, layout, depth = 0) {
   let state = initialState;
   let cursor = start;
@@ -1907,7 +1919,7 @@ function scanShellSourceRange(lines, start, limit, initialState, layout, depth =
     const line = lines[index];
     const kind = layout.payload.get(index);
     layout.localCat ||= declaresTopLevelCat(line, state, depth);
-    const scan = scanShellLine(line, state, true, kind === 'trusted');
+    const scan = scanShellLine(line, state, true, kind === 'trusted', hasSplitHereOperator(lines, index, limit));
     state = scan.state;
     layout.incomplete ||= Boolean(state.unresolvedHereDocument);
     if (scan.auditLine !== undefined) {

@@ -89,6 +89,12 @@ func TestCIWorkflowSuspectScanUsesCompleteHereDocument(t *testing.T) {
 			want:  "build.sh\x015\x01" + nestedCaseHeredocArm + marker + "\n",
 		},
 		{
+			name:  "split here operator retains the following source row",
+			patch: "@@ -5 +5 @@\n-old\n+" + splitHereOperatorComment + "\n",
+			blob:  splitHereOperatorSource,
+			want:  "build.sh\x015\x01" + splitHereOperatorComment + "\n",
+		},
+		{
 			name:  "legacy arithmetic shift retains the next comment",
 			patch: "@@ -2 +2 @@\n-old\n+" + legacyShiftComment + "\n",
 			blob:  legacyShiftSource,
@@ -200,6 +206,8 @@ func TestCIWorkflowPatchlessScanUsesCompleteHereDocument(t *testing.T) {
 			source: functionHeredocCase, diagnostic: "could not establish complete marker evidence"},
 		{name: "keyword function case", filename: "build.sh", status: "modified",
 			source: keywordFunctionHeredocCase, diagnostic: "could not establish complete marker evidence"},
+		{name: "split here operator", filename: "build.sh", status: "modified",
+			source: splitHereOperatorSource, diagnostic: "could not establish complete marker evidence"},
 		{name: "legacy arithmetic shift", filename: "build.sh", status: "modified",
 			source: legacyShiftSource, diagnostic: "could not establish complete marker evidence"},
 		{name: "argument comment with pending outer redirect", filename: "build.sh", status: "modified",

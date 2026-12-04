@@ -81,6 +81,18 @@ const outputProcessHeredocCase = "cat <<END\n$(\nprintf hello > >(\ncase b in\na
 const functionHeredocCase = "cat <<END\n$(\nchoose() { case b in\na) :;;\n" +
 	nestedCaseHeredocArm + nestedCaseHeredocMarker + "\n;;\nesac; }\nchoose\n)\nEND\n"
 
+const splitHereOperatorComment = "printf ready; " + nestedCaseHeredocMarker
+const splitHereOperatorSource = "cat <" + "\\" + "\n<OUT\ncat <<':'\nOUT\n" +
+	splitHereOperatorComment + "\n:\n"
+
+func TestInlineSuppressionCheckRetainsCommentAfterSplitHereOperator(t *testing.T) {
+	t.Parallel()
+	const tracked = splitHereOperatorComment + " rationale=temporary shell parser mismatch; owner=@security; remove-when=parser fixed"
+	before := strings.Replace(splitHereOperatorSource, splitHereOperatorComment, "printf before;", 1)
+	after := strings.Replace(splitHereOperatorSource, splitHereOperatorComment, tracked, 1)
+	assertSuppressionDetectedWithContext(t, "build.sh", before, after, tracked)
+}
+
 const keywordFunctionHeredocCase = "cat <<END\n$(\nfunction render { case b in\na) :;;\n" +
 	nestedCaseHeredocArm + nestedCaseHeredocMarker + "\n;;\nesac; }; render\n)\nEND\n"
 
