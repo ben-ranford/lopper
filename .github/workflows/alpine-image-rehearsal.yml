@@ -105,7 +105,7 @@ jobs:
             "$EVIDENCE/report.json"
           expect_failure unknown-flag 'flag provided but not defined|unknown flag' "$IMAGE" analyse --unknown-2116
           expect_failure missing-config 'config.*not found|no such file' --mount "$mount" -w /repo "$IMAGE" \
-            analyse --repo . --config /repo/missing.yml --cache=false
+            analyse --repo . --top 20 --config /repo/missing.yml --cache=false
           test ! -e "$fixture/missing.yml"
           image_run --mount "$mount" --entrypoint /bin/sh "$IMAGE" -c '
             test -r /repo/index.js && ! touch /repo/write-control
