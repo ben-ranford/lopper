@@ -39,6 +39,7 @@ jobs:
         with:
           ref: ${{ env.HEAD_REVISION }}
           path: after
+          fetch-depth: 0
           persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -54,7 +55,44 @@ jobs:
             --go "$(command -v go)" --channel "$CHANNEL" \
             --base before --base-revision "$BASE_REVISION" \
             --head after --head-revision "$HEAD_REVISION" > "$RUNNER_TEMP/report-startup.json"
+      - name: Measure uninstrumented allocations on the same runner
+        working-directory: after
+        shell: bash
+        env:
+          BUILD_CHANNEL: ${{ matrix.channel == 'stable' && 'dev' || 'rolling' }}
+          LC_ALL: C
+          TZ: UTC
+          GOENV: "off"
+          GOWORK: "off"
+          CC: /usr/bin/gcc
+          CXX: /usr/bin/g++
+          CGO_ENABLED: "1"
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_REVISION"
+          test "$(git -C ../before rev-parse HEAD)" = "$BASE_REVISION"
+          git merge-base --is-ancestor "$BASE_REVISION" HEAD
+          mkdir -p "$RUNNER_TEMP/allocations"
+          GO_BIN="$(command -v go)"
+          export MEMORY_BENCH_BASE="$BASE_REVISION" GO_BIN
+          export BENCH_BASE_OUTPUT="$RUNNER_TEMP/allocations/base.out"
+          export BENCH_HEAD_OUTPUT="$RUNNER_TEMP/allocations/head.out"
+          export MEMORY_BENCH_STATUS="$RUNNER_TEMP/allocations/status.txt"
+          export MEMORY_BENCH_SUMMARY="$RUNNER_TEMP/allocations/summary.md"
+          jq -n --arg image "$ImageOS" --arg version "$ImageVersion" \
+            --arg base "$BASE_REVISION" --arg head "$HEAD_REVISION" --arg channel "$CHANNEL" \
+            '{image: $image, version: $version, base: $base, head: $head, channel: $channel}' \
+            > "$RUNNER_TEMP/allocations/runner.json"
+          ../before/scripts/bench-gate.sh | tee "$RUNNER_TEMP/allocations/bench.log"
+          test "$(cat "$MEMORY_BENCH_STATUS")" = 0
+      - name: Preserve allocation inputs and results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: report-allocations-${{ matrix.channel }}
+          path: ${{ runner.temp }}/allocations/
+          if-no-files-found: warn
       - name: Preserve observations
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: report-startup-${{ matrix.channel }}
