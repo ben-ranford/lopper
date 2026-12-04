@@ -550,7 +550,7 @@ function scanFile(entry) {
   if (DOCUMENT_DATA.test(path) && mode !== '100755' && !shell) return [];
   const config = configFinding(path, content);
   if (config) return [config];
-  if (!hasSuspectMarker(content)) return [];
+  if (!hasSuspectMarker(content) && tracker.clangTidyMarkerIndex(content, path) === -1) return [];
   const source = tracker.isSourceFile(path) || shell;
   if (!source) return [{ file: path, line: 1, reason: 'possible suppression in unsupported syntax requires review' }];
   const lines = sourceMarkerLines(content, path, shell);
