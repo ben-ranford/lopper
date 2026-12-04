@@ -219,6 +219,16 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       'def Object.for; 4; end', 'Object . for', '[4] in [n]',
       'q = 3', 'ratio = n %q; ' + marker, ';',
     ], [5]],
+    ['endless-method-statement-separator', [
+      method, 'def probe = ([4] in [decoy]); text = decoy %q!"!', marker,
+    ], [3]],
+    ['endless-method-nested-separator', [
+      method, 'def probe(q = 3) = (([4] in [decoy]); ratio = decoy %q; ' + marker,
+      '  ; ratio); text = decoy %q!"!', marker,
+    ], [2, 4]],
+    ['true-match-after-endless-method', [
+      method, 'def probe = ([4] in [decoy]); [4] => [n]', 'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [4]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

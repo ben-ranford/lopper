@@ -1101,8 +1101,9 @@ function observeRubyBindingBoundary(content, index, word, before, state) {
     const newline = content.indexOf('\n', index);
     state.locals.clear();
     state.control = undefined;
-    state.clearAtLine = word === 'def' &&
+    const endless = word === 'def' &&
       /\)[ \t]*=|^[ \t]*def[ \t]+\S+[ \t]*=/u.test(content.slice(index, newline < 0 ? content.length : newline));
+    state.endlessDepth = endless ? state.containers.length : undefined;
   }
   if ((atStart && (word === 'case' || word === 'begin')) ||
       (word === 'for' && (atStart || /=\s*$/u.test(before)))) {
@@ -1116,7 +1117,7 @@ function observeRubyBindingBoundary(content, index, word, before, state) {
   if (!state.control) state.locals.clear();
   if (state.control?.word === 'begin') state.rightward = index + word.length;
   state.control = undefined;
-  state.clearAtLine = false;
+  state.endlessDepth = undefined;
 }
 
 function rubyStandaloneReceiver(source) {
@@ -1205,7 +1206,10 @@ function observeRubyStatementBoundary(content, position, state) {
   if (char === ';') state.forHeaderDepth = undefined;
   state.continues = rubyContinuesLine(content, position, state.continues);
   if (state.continues) return true;
-  if (state.clearAtLine && char === '\n') state.locals.clear();
+  if (state.endlessDepth === state.containers.length) {
+    state.locals.clear();
+    state.endlessDepth = undefined;
+  }
   state.statement = index + 1;
   return true;
 }
