@@ -1617,7 +1617,7 @@ function rubyQuoteOriginUncertain(content, index, end) {
   // A quote attached to an identifier or sigil may belong to that token.
   // A double-quote span can also end inside an unmodeled interpolation.
   return !sourceTokenBoundary(content, index) ||
-    (content[index] === '"' && rubySpanMayInterpolate(content, index, end));
+    (content[index] === '"' && /#[{@$]/u.test(content.slice(index + 1, end)));
 }
 
 function sourceLiteralEnd(content, position, extension, jsFrame) {
