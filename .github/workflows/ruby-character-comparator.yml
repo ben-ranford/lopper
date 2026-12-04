@@ -1,0 +1,67 @@
+name: Ruby character scope comparator
+
+on:
+  push:
+    branches:
+      - bug/2088-character-scope-comparator
+
+permissions: {}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PRIOR: 1a747e54a32e24d438c6b274320eef66609ac316
+      BASE: 22330f70dfa7d41c25be4ef53957fdeb51fa2165
+    steps:
+      - name: Check out the qualification branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the repository Node version
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Set up the Ruby version from the bug report
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38
+        with:
+          ruby-version: 4.0.10
+
+      - name: Verify the character witness on the integration base and PR revision
+        shell: bash
+        run: |
+          test "$(ruby -e 'print RUBY_VERSION')" = 4.0.10
+          for revision in "$BASE" "$PRIOR"; do
+            sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-scope.XXXXXX")"
+            mkdir "$sandbox/scripts"
+            for file in queue_me_suppressions.js check-inline-suppressions.sh inline_suppression_tracker_cli.mjs inline_suppression_tracker.js; do
+              git show "$revision:scripts/$file" > "$sandbox/scripts/$file"
+              test "$(git hash-object "$sandbox/scripts/$file")" = "$(git rev-parse "$revision:scripts/$file")"
+            done
+            env -i PATH="$PATH" LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+              node scripts/qualify_ruby_character.cjs \
+              "$sandbox" "$revision" "$RUNNER_TEMP/ruby-character-$revision.json" || test "$?" -eq 1
+            observed="[5]"
+            if test "$revision" = "$PRIOR"; then observed="[]"; fi
+            jq -e --argjson observed "$observed" --arg revision "$revision" '
+              .candidate == $revision and
+              .fixtures == [.fixtures[0]] and
+              .fixtures[0].file == "ruby-character-keeps-binding-local.rb" and
+              .fixtures[0].native.ripper.suppressions == [5] and
+              .fixtures[0].native.prism.suppressions == [5] and
+              .fixtures[0].tracker == $observed and
+              .fixtures[0].staged == $observed
+            ' "$RUNNER_TEMP/ruby-character-$revision.json"
+          done
+      - name: Upload comparator evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ruby-character-comparison
+          path: ${{ runner.temp }}/ruby-character-*.json
+          if-no-files-found: error
