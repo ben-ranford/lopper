@@ -1100,8 +1100,10 @@ function observeRubyMethodBoundary(content, index, word, before, state) {
   const newline = content.indexOf('\n', index);
   state.locals.clear();
   state.control = undefined;
-  const endless = word === 'def' &&
-    /\)[ \t]*=|^[ \t]*def[ \t]+\S+[ \t]*=/u.test(content.slice(index, newline < 0 ? content.length : newline));
+  const header = content.slice(index, Math.min(index + 1024, newline < 0 ? content.length : newline));
+  const parameters = word === 'def' ? /^def[ \t]+[\p{ID_Continue}.:]+[!?=]?[ \t]*\(/u.exec(header) : undefined;
+  state.methodParameters = parameters ? index + parameters[0].length - 1 : undefined;
+  const endless = word === 'def' && !parameters && /\)[ \t]*=|^def[ \t]+\S+[ \t]*=/u.test(header);
   state.endlessDepth = endless ? state.containers.length : undefined;
 }
 
@@ -1162,10 +1164,13 @@ function observeRubyContainer(content, index, char, state) {
     // on close. Explicit block parameters also establish a rightward context.
     const locals = char === '{' ? new Set() : undefined;
     const allowsStandalone = locals !== undefined && /^[ \t]*\|/u.test(content.slice(index + 1, index + 129));
-    state.containers.push({ close, locals, allowsStandalone });
+    state.containers.push({ close, locals, allowsStandalone, methodParameters: index === state.methodParameters });
   }
   if (state.containers.at(-1)?.close === char) {
     const container = state.containers.pop();
+    if (container.methodParameters && /^[ \t]*=(?![=>~])/u.test(content.slice(index + 1, index + 129))) {
+      state.endlessDepth = state.containers.length;
+    }
     if (container.locals) for (const name of container.locals) state.locals.delete(name);
   }
 }
@@ -1229,7 +1234,10 @@ function observeRubyStatementBoundary(content, position, state) {
   return true;
 }
 
-function rubyBindingRegexEnd(content, index) {
+function rubyBindingLiteralEnd(content, index) {
+  if (content[index] === '`' && /[ \t]/u.test(content[index - 1] ?? ' ')) {
+    return escapedLiteralEnd(content, index, false, true);
+  }
   if (content[index] !== '/') return undefined;
   const command = ' \t'.includes(content[index - 1] ?? '') && !/\s/u.test(content[index + 1] ?? ' ');
   // An ambiguous slash can hide source text from binding inference. Leave
@@ -1243,8 +1251,8 @@ function observeRubyBinding(content, position, state) {
   if (index < state.ignoreThrough || observeRubyStatementBoundary(content, position, state)) return;
   if (rubyContinuationMarker(content, index, char)) position.rubyContinuation = index;
   observeRubyContainer(content, index, char, state);
-  const regexpEnd = rubyBindingRegexEnd(content, index);
-  if (regexpEnd !== undefined) state.ignoreThrough = regexpEnd;
+  const literalEnd = rubyBindingLiteralEnd(content, index);
+  if (literalEnd !== undefined) state.ignoreThrough = literalEnd;
   if (!'=bcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   const before = content.slice(Math.max(state.statement, index - 1024), index);

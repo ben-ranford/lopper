@@ -244,6 +244,21 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       method, 'def probe(q = 3) = (', '  begin', '    [4] in [decoy]', '  end',
       '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
     ], [6, 9]],
+    ['backtick-command-argument', [method, 'puts `[4] in [decoy];`', 'text = decoy %q!"!', marker], [4]],
+    ['real-pattern-after-backtick', [
+      'q = 3; puts `literal`; [4] in [n]', 'ratio = n %q; ' + marker, ';',
+    ], [2]],
+    ['endless-with-multiline-parameters', [
+      method, 'def probe(', ') = ([4] in [decoy])', 'text = decoy %q!"!', marker,
+    ], [5]],
+    ['endless-binding-after-multiline-parameters', [
+      method, 'def probe(', '  q = (3)', ') = ([4] in [decoy];',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [5, 8]],
+    ['ordinary-method-with-multiline-parameters', [
+      method, 'def probe(', '  q = (3)', ')', '  [4] in [decoy]',
+      '  ratio = decoy %q; ' + marker, '  ;', 'end', 'text = decoy %q!"!', marker,
+    ], [6, 10]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
