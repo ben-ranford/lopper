@@ -95,7 +95,7 @@ jobs:
             test -s /etc/ssl/certs/ca-certificates.crt
           ' > "$EVIDENCE/runtime.txt"
           image_run "$IMAGE" --version > "$EVIDENCE/version.txt"
-          grep -Fx "lopper v1.8.14 (commit $SUBJECT, built 2026-12-04T00:00:00Z, channel stable)" "$EVIDENCE/version.txt"
+          grep -Fx "lopper 1.8.14 (commit $SUBJECT, built 2026-12-04T00:00:00Z, channel stable)" "$EVIDENCE/version.txt"
           image_run "$IMAGE" --help > "$EVIDENCE/help.txt"
           grep -Fi 'analyse' "$EVIDENCE/help.txt"
           readonly mount="type=bind,source=$fixture,destination=/repo,readonly"
