@@ -205,9 +205,9 @@ function shellFile(path, content) {
 
 // Even well-formed shell input may be executable in the program that consumes
 // it. Restrict data masking to direct cat commands without a visible local declaration.
-function auditShellHereDocuments(content) {
+function auditShellHereDocuments(content, path) {
   const lines = tracker.splitPhysicalLines(content).map((line) => line.replace(/\r$/, ''));
-  const { payload, comments, executable, incomplete } = tracker.scanShellHereDocuments(lines);
+  const { payload, comments, executable, incomplete } = tracker.scanShellHereDocuments(lines, undefined, path);
   if (incomplete) hold('unterminated or unsupported heredoc containing audit input');
   const ambiguous = [];
   for (const [index, kind] of payload) {
@@ -518,7 +518,7 @@ function supportedBinaryData(path, body) {
 }
 
 function sourceMarkerLines(content, path, shell) {
-  const { prepared, ambiguous } = shell ? auditShellHereDocuments(content) : { prepared: content, ambiguous: [] };
+  const { prepared, ambiguous } = shell ? auditShellHereDocuments(content, path) : { prepared: content, ambiguous: [] };
   const normalized = normalizeMarkers(prepared, path);
   const scannerPath = shell ? `${path}.sh` : path;
   if (shell || !tracker.usesLexicalCommentScan(path)) {
