@@ -1330,6 +1330,19 @@ function rubyBindingWordIsName(content, position, state, word) {
   return RUBY_BINDING_SCOPE_KEYWORD.test(word) && rubyBindingContinuedMethodName(content, position, state);
 }
 
+function observeRubyAliasBoundary(content, position, state) {
+  const start = position.index + 'alias'.length;
+  const operands = content.slice(start, start + 128);
+  const complete = /^(?:[ \t]+(?:`|:?[\p{ID_Start}_]\p{ID_Continue}*[!?=]?)){2}[ \t]*/u.exec(operands);
+  const end = start + (complete?.[0].length ?? 0);
+  if (complete && '#;\r\n'.includes(content[end] ?? '')) {
+    state.ignoreThrough = end;
+  } else {
+    // Unknown alias operands cannot be used to infer scope in the rest of the file.
+    stopRubyBindingEvidence(position, content.length);
+  }
+}
+
 function observeRubyBindingHeader(content, position, state, word, before) {
   const { index, startOfLine } = position;
   if (word === 'for' && rubyForHeader(content, index, before, position)) {
@@ -1356,10 +1369,14 @@ function observeRubyBinding(content, position, state) {
   }
   if (rubyContinuationMarker(content, index, char)) position.rubyContinuation = index;
   observeRubyContainer(content, index, char, state);
-  if (!'=bcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
+  if (!'=abcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   if (word !== undefined && rubyBindingWordIsName(content, position, state, word)) return;
   const before = content.slice(Math.max(state.statement, index - 1024), index);
+  if (word === 'alias' && before.trim() === '') {
+    observeRubyAliasBoundary(content, position, state);
+    return;
+  }
   observeRubyBindingHeader(content, position, state, word, before);
   observeRubyBindingBoundary(content, index, word, before, state);
   if (index - state.statement > 1024 || !rubyBindingStart(content, index, word, before, state)) return;

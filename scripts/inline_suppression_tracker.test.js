@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { Readable } = require('node:stream');
 const test = require('node:test');
 
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
@@ -1893,15 +1894,13 @@ test('Ruby hash labels do not change pattern binding scope', () => {
   }
 });
 
-test('Ruby continued method operands do not change pattern binding scope', () => {
+test('Ruby continued method operands do not change pattern binding scope', async () => {
   const comment = '# ordinary remainder comment';
   const arithmetic = '  amount = bound %q; ' + comment;
   const measured = ['def measure', '  q = 3', '  [4] in [bound]'];
   const bindingBodies = [
-    [...measured, '  alias', '    end original'],
     [...measured, '  undef', '    end'],
     ['def', '  begin; q = 3; [4] in [bound]'],
-    ['def measure', '  q = 3', '  alias', '    reader `; [4] in [bound]; alias writer `'],
     ['def measure', '  q = 3', '  undef', '    `; [4] in [bound]; alias writer `'],
   ];
   for (const body of bindingBodies) {
@@ -1913,6 +1912,28 @@ test('Ruby continued method operands do not change pattern binding scope', () =>
     }, undefined, inside);
     assert.equal(inside.index, inScope.indexOf('%q;'));
     assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
+  }
+
+  const tracked = '# NO' + 'SONAR rationale=verify evidence; owner=@fixture; remove-when=fixture ends';
+  const marked = arithmetic.replace(comment, tracked);
+  for (const declaration of ['end original', 'reader `; [4] in [bound]; alias writer `']) {
+    const body = declaration.startsWith('end') ? measured : measured.slice(0, -1);
+    const lines = ['def original; 3; end', ...body, '  alias', '    ' + declaration, marked, '  ;', 'end'];
+    const line = lines.indexOf(marked) + 1;
+    const file = 'fixture.rb';
+    const source = lines.join('\n') + '\n';
+    const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(row => '+' + row)].join('\n');
+    const output = [];
+    await trackInlineSuppressions.scanLocalDiffBundle(Readable.from([`\u0001${file}\n${source}`]),
+      `+++ b/${file}\n${patch}`, { write: (record) => output.push(record.split('\0')) });
+    assert.deepEqual(output, [[file, String(line), marked, tracked, '']]);
+    const records = new Map();
+    const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+    await testables.scanPatch(records, {
+      github: { rest: { repos: { getContent: async () => ({ data }) } } }, file, patch,
+      context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: 'a'.repeat(40),
+    });
+    assert.deepEqual([...records.values()].map(record => [record.line, record.owner]), [[line, '@fixture']]);
   }
 
   const aliasBody = ['def measure', '  [4] in [bound]', '  alias'];
@@ -1965,6 +1986,7 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
     ['text = %x(ordinary words)\n[4] in [bound]', false],
     ['value = /ordinary words/', true],
     ['bound /2', true],
+    ['alias reader to_s', true],
   ];
   for (const [expression, knownBinding] of cases) {
     const source = [
@@ -2000,6 +2022,7 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
   const cutoffs = [
     [['amount = bound %q; text = %x(ordinary words); # NO' + 'SONAR', ';'], 5],
     [['value = /plain words', 'another row/', '[4] in [bound]', remainder, ';'], 8],
+    [['alias reader', '  to_s', remainder, ';'], 7],
   ];
   for (const [suffix, laterComment] of cutoffs) {
     const text = ['[4] in [bound]', 'q = 3', remainder, ';', ...suffix].join('\n');
