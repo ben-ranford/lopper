@@ -898,8 +898,9 @@ const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
-const RUBY_BINDING_TRIGGER = /(?:^[ \t]*in[ \t]+|(?:[)\]}]|[0-9])[ \t]*(?:in[ \t]+|=>[ \t]*))/mu;
+const RUBY_BINDING_TRIGGER = /(?:(?:^|;)[ \t]*in[ \t]+|(?:[)\]}]|[0-9])[ \t]*(?:in[ \t]+|=>[ \t]*))/mu;
 const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/u;
+const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n]|[^\s\\])/iuy;
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
 const RUBY_BINDING_TOKEN = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|=>|\*\*?|[:^,|()\[\]{}]|[\p{ID_Start}_]\p{ID_Continue}*|\d[\d_]*|\n)/uy;
 const RUBY_BINDING_END = /(?:[;)}\]]|(?:and|or|if|unless|then|rescue|end)\b)/y;
@@ -986,6 +987,12 @@ function patternBindings(content, start) {
   for (let cursor = start; cursor < content.length && cursor - start < 1024;) {
     const current = content[cursor];
     if (delimiters.length === 0 && (current === '\n' || matchAt(RUBY_BINDING_END, content, cursor))) return { names: seen, end: cursor };
+    const character = current === '?' && matchAt(RUBY_PATTERN_CHARACTER, content, cursor);
+    if (character) {
+      cursor += character[0].length;
+      previous = 'literal';
+      continue;
+    }
     const token = matchAt(RUBY_BINDING_TOKEN, content, cursor)?.[0];
     if (token === undefined) {
       if (current === '"' || current === "'") {
@@ -1005,12 +1012,13 @@ function patternBindings(content, start) {
       delimiters.push(RUBY_PERCENT_PAIRS.get(token));
     } else if (token === delimiters.at(-1)) {
       delimiters.pop();
-    } else if (matchAt(RUBY_BINDING_WORD, token, 0) && previous !== '^' && previous !== ':' &&
+    } else if (matchAt(RUBY_BINDING_WORD, token, 0) && previous !== '^' && previous !== 'symbol' &&
         !RUBY_BINDING_CONSTANT.test(token) &&
         (content[cursor] !== ':' || /^[ \t]*(?:[,}#\r\n]|$)/u.test(content.slice(cursor + 1, cursor + 80)))) {
       seen.add(token);
     }
-    previous = token;
+    const colon = token === ':' && !/[\p{ID_Continue}"']/u.test(content[cursor - 2] ?? '');
+    previous = colon ? 'symbol' : token;
   }
   return undefined;
 }
@@ -1026,32 +1034,38 @@ function observeRubyBinding(content, position, state) {
   }
   if (char === '{') state.blocks.push(new Set(state.locals));
   if (char === '}') state.locals = state.blocks.pop() ?? new Set();
-  if (char === '`' && !':$?'.includes(content[index - 1] ?? ' ')) {
-    state.ignoreThrough = escapedLiteralEnd(content, index, true) ?? content.length;
-  }
   if (char === '/' && rubyValueContext(content, index)) {
     state.ignoreThrough = regexLiteralEnd(content, index) ?? index;
   }
   if (!sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   const before = content.slice(Math.max(state.statement, index - 1024), index);
+  const statementStart = before.trim() === '';
   if (['class', 'def', 'module'].includes(word) && !/(?:[.:][ \t]*)$/u.test(before)) {
     const newline = content.indexOf('\n', index);
     state.locals.clear();
-    state.case = false;
+    state.control = undefined;
     state.clearAtLine = word === 'def' &&
       /\)[ \t]*=|^[ \t]*def[ \t]+\S+[ \t]*=/u.test(content.slice(startOfLine, newline < 0 ? content.length : newline));
   }
+  if ((statementStart && (word === 'case' || word === 'begin')) ||
+      (word === 'for' && (statementStart || /=\s*$/u.test(before)))) {
+    state.control = { word, statement: state.statement };
+  } else if (index !== state.ignoreThrough && ['begin', 'case', 'do', 'for', 'if', 'unless', 'until', 'while'].includes(word) &&
+      !(word === 'do' && state.control?.word === 'for' && state.control.statement === state.statement)) {
+    state.control = undefined;
+  }
   if (word === 'end') {
-    if (!state.case) state.locals.clear();
-    state.case = false;
+    if (!state.control) state.locals.clear();
+    if (state.control?.word === 'begin') state.rightward = index + word.length;
+    state.control = undefined;
     state.clearAtLine = false;
   }
-  if (word === 'case' && before.trim() === '') state.case = true;
-  const arm = word === 'in' && state.case && before.trim() === '';
+  const arm = word === 'in' && state.control?.word === 'case' && statementStart;
   const test = word === 'in' && /[)\]}0-9][ \t]+$/u.test(before) && !/\bfor[ \t]/u.test(before);
   const rightward = content.startsWith('=>', index) &&
-    /^(?:[ \t]*[\[{].*[\]}]|[ \t]*\d+)[ \t]*$/u.test(before);
+    (/^(?:[ \t]*[\[{].*[\]}]|[ \t]*\d+)[ \t]*$/u.test(before) ||
+      state.rightward !== undefined && /^[ \t]*$/u.test(content.slice(state.rightward, index)));
   if (!arm && !test && !rightward) return;
   const pattern = patternBindings(content, index + 2);
   if (pattern === undefined) return;
@@ -1246,11 +1260,15 @@ function advanceSourcePosition(content, position, end) {
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
   if (frame === undefined && rubyBindings) observeRubyBinding(content, position, rubyBindings);
+  const backtick = content[index] === '`' && !':$?'.includes(content[index - 1] ?? ' ');
   const percent = content[index] === '%' && !(frame === undefined && rubyPatternRemainder(content, index, rubyBindings))
     ? rubyPercentFrame(content, index) : undefined;
-  if (percent !== undefined) {
-    frames.push({ ...percent, start: index, data: [] });
-    return index + percent.width;
+  const literal = backtick
+    ? { delimiter: '`', end: '`', depth: 1, confirmed: true, interpolates: true, width: 1 }
+    : percent;
+  if (literal !== undefined) {
+    frames.push({ ...literal, start: index, data: [] });
+    return index + literal.width;
   }
   if (frame === undefined) return undefined;
   if (content[index] === '{') frame.expressionDepth += 1;
