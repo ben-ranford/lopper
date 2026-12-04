@@ -1266,25 +1266,6 @@ function observeRubyStatementBoundary(content, position, state) {
   return true;
 }
 
-function rubyBindingSlashEnd(content, index, state) {
-  const end = regexLiteralEnd(content, index);
-  // A finite but ambiguous slash span can hide a scope boundary or pattern text.
-  if (end !== undefined && !rubyValueContext(content, index)) state.locals.clear();
-  return end;
-}
-
-function rubyUnboundedBindingLiteral(content, { index, startOfLine }, state) {
-  if (content[index] === '/' && rubyValueContext(content, index)) return true;
-  if (content[index] === '/' && /\s/u.test(content[index + 1] ?? ' ')) return false;
-  const start = Math.max(startOfLine, index - 128);
-  const prefix = content.slice(start, index);
-  const separator = prefix.lastIndexOf(';');
-  if (start !== startOfLine && separator < 0) return false;
-  const command = /^[ \t]*([\p{ID_Start}_]\p{ID_Continue}*[!?]?)[ \t]+$/u.exec(prefix.slice(separator + 1));
-  return command !== null && !['alias', 'def', 'undef'].includes(command[1]) &&
-    (content[index] !== '/' || !state.locals.has(command[1]));
-}
-
 function stopRubyBindingEvidence({ rubyBindings, rubyBaseline }, end) {
   if (!rubyBindings) return;
   rubyBindings.locals.clear();
@@ -1292,42 +1273,11 @@ function stopRubyBindingEvidence({ rubyBindings, rubyBaseline }, end) {
   if (rubyBaseline) rubyBaseline.operatorLine = undefined;
 }
 
-function rubyBindingCommandEnd(content, position, state) {
-  const { index } = position;
-  const end = content[index] === '/' ? rubyBindingSlashEnd(content, index, state)
-    : escapedLiteralEnd(content, index, false, true);
-  if (end !== undefined || !rubyUnboundedBindingLiteral(content, position, state)) return end;
-  // The bounded scanner cannot establish the rest of the literal as data.
-  stopRubyBindingEvidence(position, content.length);
-  return content.length;
-}
-
 function rubyBindingContinuedMethodName(content, { startOfLine }, state) {
   // A new statement on the same physical line returns to ordinary scope.
   if (state.statement > startOfLine) return false;
   const declaration = rubyContinuedMethodDeclaration(content, startOfLine);
   return declaration === 'alias' || declaration === 'undef';
-}
-
-function rubyBindingBacktickName(content, position, state) {
-  const { index } = position;
-  if (rubyPreviousCodeIndex(content, index, position) === position.rubyReceiver) return true;
-  const localDeclaration = index - state.statement <= 128 &&
-    /^[ \t]*(?:alias|undef)[ \t]+/u.test(content.slice(state.statement, index));
-  return localDeclaration || rubyBindingContinuedMethodName(content, position, state);
-}
-
-function rubyBindingLiteralEnd(content, position, state) {
-  const { index } = position;
-  const char = content[index];
-  if (char === '?' && sourceTokenBoundary(content, index)) {
-    const character = rubyCharacterMatch(content, index)?.[0];
-    return character ? index + character.length : undefined;
-  }
-  if (char === '/' || (char === '`' && !rubyBindingBacktickName(content, position, state))) {
-    return rubyBindingCommandEnd(content, position, state);
-  }
-  return undefined;
 }
 
 function rubyBindingWordIsName(content, position, state, word) {
@@ -1354,11 +1304,6 @@ function observeRubyBinding(content, position, state) {
   const { index } = position;
   const char = content[index];
   if (index < state.ignoreThrough || observeRubyStatementBoundary(content, position, state)) return;
-  const literalEnd = rubyBindingLiteralEnd(content, position, state);
-  if (literalEnd !== undefined) {
-    state.ignoreThrough = literalEnd;
-    return;
-  }
   if (rubyContinuationMarker(content, index, char)) position.rubyContinuation = index;
   observeRubyContainer(content, index, char, state);
   if (!'=abcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
@@ -1624,7 +1569,10 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
 function rubyAmbiguousDelimiterEnd(content, position) {
   const end = content[position.index] === '`' ? rubyOpaqueAssignedBacktickEnd(content, position) : undefined;
   // A raw delimiter can leave command or regex context uncertain across lines.
-  if (end === undefined) position.rubyCommandPercentUncertain = true;
+  if (end === undefined) {
+    position.rubyCommandPercentUncertain = true;
+    stopRubyBindingEvidence(position, content.length);
+  }
   return end;
 }
 
@@ -1638,6 +1586,10 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
     return end;
   }
   if (extension === 'rb' && '/`'.includes(char)) return rubyAmbiguousDelimiterEnd(content, position);
+  if (extension === 'rb' && position.rubyBindings && char === '?' &&
+      sourceTokenBoundary(content, index) && rubyCharacterMatch(content, index)) {
+    stopRubyBindingEvidence(position, content.length);
+  }
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
