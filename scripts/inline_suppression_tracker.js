@@ -980,7 +980,7 @@ function provenRubyCommandPercent(content, frame, index) {
     (RUBY_PERCENT_PLAIN_LINE.test(line) && !RUBY_PERCENT_NAME_CONTEXT.test(line)));
 }
 
-function advanceRubyPercent(content, index, frame, frames, onData) {
+function advanceRubyLiteral(content, index, frame, frames, onData) {
   const char = content[index];
   if (char === '\\') return Math.min(index + 2, content.length);
   if (frame.interpolates && content.startsWith('#{', index)) {
@@ -992,6 +992,7 @@ function advanceRubyPercent(content, index, frame, frames, onData) {
     frame.depth -= 1;
     if (frame.depth === 0) {
       if (frame.confirmed || provenRubyCommandPercent(content, frame, index)) publishLiteralData(frame, index + 1, onData);
+      if (frame.pattern) completeRubyPatternLiteral(frame.pattern);
       frames.pop();
     }
   } else if (char === frame.delimiter) {
@@ -1186,11 +1187,23 @@ function rubyPatternEnds(content, index, word, pattern) {
     ('\r\n'.includes(char) && !pattern.continues));
 }
 
+function completeRubyPatternLiteral(pattern) {
+  pattern.pin = false;
+  pattern.symbol = false;
+  pattern.continues = false;
+}
+
+function rubyPatternQuoteFrame(content, index) {
+  const delimiter = content[index];
+  if (!['"', "'", '`'].includes(delimiter) || matchAt(RUBY_PATTERN_QUOTED_KEY, content, index)) return undefined;
+  return { delimiter, end: delimiter, depth: 1, confirmed: true, interpolates: delimiter !== "'", width: 1 };
+}
+
 function advanceRubyPatternValue(content, index, word, pattern, ruby) {
   const char = content[index];
   const regexEnd = char === '/' && !pattern.delimiters.at(-1)?.pin ? regexLiteralEnd(content, index, true) : undefined;
   if (regexEnd !== undefined) {
-    pattern.continues = false;
+    completeRubyPatternLiteral(pattern);
     return regexEnd;
   }
   const quotedKey = matchAt(RUBY_PATTERN_QUOTED_KEY, content, index);
@@ -1390,12 +1403,20 @@ function advanceRubyPatternContext(content, index, ruby) {
   return undefined;
 }
 
+function rubyCodePercent(content, index, ruby, pattern) {
+  if (content[index] !== '%' || rubyPatternModulo(content, index, ruby)) return undefined;
+  const literal = rubyPercentFrame(content, index);
+  if (literal && pattern?.continues && !pattern.delimiters.at(-1)?.pin) literal.confirmed = true;
+  return literal;
+}
+
 function advanceRubyCode(content, index, frame, frames, ruby) {
-  const percent = content[index] === '%' && rubyPatternModulo(content, index, ruby) ?
-    undefined : rubyPercentFrame(content, index);
-  if (percent !== undefined) {
-    frames.push({ ...percent, start: index, data: [] });
-    return index + percent.width;
+  const pattern = frame === undefined ? ruby.pattern : undefined;
+  const quoted = pattern ? rubyPatternQuoteFrame(content, index) : undefined;
+  const literal = quoted ?? rubyCodePercent(content, index, ruby, pattern);
+  if (literal !== undefined) {
+    frames.push({ ...literal, pattern, start: index, data: [] });
+    return index + literal.width;
   }
   if (frame === undefined) return advanceRubyPatternContext(content, index, ruby);
   if (content[index] === '{') frame.expressionDepth += 1;
@@ -1439,7 +1460,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   const { index } = position;
   const frame = frames.at(-1);
   if (frame?.template) return advanceJavaScriptTemplate(content, index, frame, frames, onData);
-  if (frame?.delimiter !== undefined) return advanceRubyPercent(content, index, frame, frames, onData);
+  if (frame?.delimiter !== undefined) return advanceRubyLiteral(content, index, frame, frames, onData);
   const prefix = sourceCommentPrefix(content, index, extension);
   if (prefix !== undefined) return deliverLexicalComment(content, extension, position, frame, prefix, onComment, onData);
   if (unclassifiedLexicalBoundary(content, index, extension)) return undefined;

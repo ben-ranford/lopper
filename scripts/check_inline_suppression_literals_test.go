@@ -61,6 +61,17 @@ func TestInlineSuppressionCheckPreservesRubyPatternRemainders(t *testing.T) {
 	})
 }
 
+func TestInlineSuppressionCheckResumesAfterRubyPatternLiterals(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	preamble := "def decoy(text = nil); text; end\n"
+	remainder := "text = decoy %q!'\n!;\n" + annotation + "\n"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"quoted.rb", preamble + "case \"yes\"\nin \"yes\"\n  decoy\nend\n" + remainder, []int{8}},
+		{"backtick.rb", preamble + "if false\n  case \"decoy\"; in `decoy`; end\nend\n" + remainder, []int{7}},
+		{"percent-pattern.rb", preamble + "case \"yes\"\nin %q{yes}\n  decoy\nend\n" + remainder, []int{8}},
+	})
+}
+
 func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
 	t.Helper()
 	repo := newInlineSuppressionRepo(t)
