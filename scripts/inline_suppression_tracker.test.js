@@ -1982,6 +1982,7 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
     ['alias reader to_s', true],
     ['label = "ordinary words"', true],
     ["label = 'ordinary #{1 + 2} words'", true],
+    ['label = "ordinary words\n=begin example\nlater words"', true],
   ];
   for (const [expression, knownBinding] of cases) {
     const source = [
@@ -2051,6 +2052,7 @@ test('Ruby raw lexical ambiguity leaves real comments to ordinary scanning', asy
   for (const [name, expression] of [
     ['multiline regex after an operator', ['value = true && /plain words', 'another row/']],
     ['character with an ordinary quote byte', ["quotes = [ ?', ?' ]"]],
+    ['embedded Ruby documentation', ['=begin example', 'Documentation used for tests.', '=end']],
   ]) {
     await t.test(name, () => {
       const lines = ['q = 3', '[4] in [bound]', remainder, ';', ...expression, '[7] in [bound]', remainder, ';'];
