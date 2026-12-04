@@ -50,6 +50,8 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 		{"raw.go", "package sample\nconst a = `data " + slash + "`\nconst b = `trailing\\` " + slash + "\n", []int{3}},
 		{"percent.rb", "bits = 2\nshifted = 1 <<bits\nshifted = shifted<<bits\n@shifted = shifted << bits\nshifted = @shifted <<bits\n" +
 			"text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{7}},
+		{"ruby-command-percent-with-text.rb", "def accept(text); text; end\npayload = accept %q!ordinary opening words\n" +
+			hash + "\nordinary closing words\n!; " + hash + "\n", []int{5}},
 		{"raw.cpp", "const auto s = R\"tag(quote \" " + slash + ")other\" still raw)tag\";\nconst auto t = R\"(data)\"; " + slash + "\n", []int{2}},
 		{"raw-header.h", "const char *s = R\"(quoted \" /* explanation " + sonar + " */ )\";\n" +
 			"const char *t = u8R\"tag(quoted \" /* explanation " + sonar + " */ )tag\";\n" +
