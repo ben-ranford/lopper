@@ -16,7 +16,8 @@ from benchmark_transition import (
     valid_digest, verify_transition,
 )
 
-from report_startup_qualification import INITIALIZERS, SENTINELS, expected_callbacks
+from report_startup_inputs import UNIX, UNIX_ASSEMBLY, compare_overlay, same_native_inputs
+from report_startup_qualification import INITIALIZERS, SENTINELS, expected_callbacks, overlay_allowances, probe_sources
 
 
 SHARED_PACKAGE = "github.com/ben-ranford/lopper/internal/lang/shared"
@@ -101,12 +102,34 @@ def verify_observations(before, after):
     require(external and external == external_packages(after), "external initialization order changed")
 
 
+def verify_inventory(endpoint, moved):
+    expected_probes = {
+        name: hashlib.sha256(source.encode("utf-8")).hexdigest() for name, source in probe_sources(moved)
+    }
+    require(endpoint.get("instrumentation") == expected_probes, "startup probe fingerprints differ")
+    plain = endpoint["plainStartup"]
+    overlay = endpoint["overlayStartup"]
+    test_main = REPORT_PACKAGE + ".test"
+    for inventory in (plain, overlay):
+        packages = inventory["packages"]
+        order = inventory["goListOrder"]
+        require(order and order[-1] == test_main and len(order) == len(packages) and set(order) == set(packages),
+                "incomplete startup package order")
+        expect_fields(packages[test_main], {"generated": True, "defaultGODEBUG": endpoint["defaultGODEBUG"]})
+        require(packages[UNIX]["native"]["SFiles"] == UNIX_ASSEMBLY, "missing reviewed native input")
+    require(plain["goListOrder"] == overlay["goListOrder"], "startup probe changed package order")
+    compare_overlay(plain, overlay, overlay_allowances(plain["packages"], moved))
+
+
 def verify_startup(startup, args, channel, inputs):
     expect_fields(startup, {
         "schema": "report-startup-observations-v2", "baseRevision": args.base, "headRevision": args.head,
         "channel": channel, "buildChannel": CHANNELS[channel], "commonInputBlobs": inputs,
     })
     before, after = startup["base"], startup["head"]
+    verify_inventory(before, False)
+    verify_inventory(after, True)
+    same_native_inputs(before["plainStartup"], after["plainStartup"])
     for key in ("toolchain", "defaultGODEBUG", "runtimeLoader", "runtimeOpenedFiles"):
         require(before[key] == after[key], f"different startup evidence for {key}")
     profile = before["toolchain"]
@@ -153,9 +176,12 @@ def verify_channel(args, channel, expected, inputs):
     require(isinstance(receipt["version"], str) and re.fullmatch(r"\d+(?:\.\d+)*", receipt["version"], re.ASCII),
             "invalid runner image version")
     results = verify_files(directory, receipt["resultsSHA256"])
-    for side in ("base", "head"):
-        fingerprints = HARNESS_LOG.findall(results[f"{side}-stock.log"].decode())
-        require(fingerprints == [receipt[f"{side}_harness"]], f"wrong stock {side} harness")
+    for log, side in (("base", "base"), ("head", "head"), ("uncertified", "head")):
+        fingerprints = HARNESS_LOG.findall(results[f"{log}-stock.log"].decode())
+        require(fingerprints == [receipt[f"{side}_harness"]], f"wrong stock {log} harness")
+    reason = (f"Memory benchmark gate invalid: base benchmark definition for package '{REPORT_PACKAGE}' "
+              "does not match the resolved head harness fingerprint.")
+    require(reason in results["uncertified-stock.log"].decode().splitlines(), "unexpected stock gate rejection")
     require(receipt["base_harness"] != receipt["head_harness"], "expected a report harness transition")
     recompute_comparison(directory, results, args.repo)
     return {key: receipt[key] for key in ("base_harness", "head_harness", "image", "version", "startupSHA256")}

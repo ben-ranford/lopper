@@ -145,14 +145,14 @@ def overlay_sources(checkout, scratch, moved):
     return overlay, {Path(target): Path(source) for target, source in replacements.items()}, sha256
 
 
-def overlay_allowances(packages, checkout, replacements, fingerprints):
+def overlay_allowances(packages, moved):
     allowances = {}
     imported = re.compile(r'^\s*"([^"]+)"\s*$', re.MULTILINE)
-    for relative, digest in fingerprints.items():
-        logical = checkout / relative
-        directory = logical.parent.relative_to(checkout / REPORT_PATH).as_posix()
+    for relative, source in probe_sources(moved):
+        logical = Path(relative)
+        directory = logical.parent.relative_to(REPORT_PATH).as_posix()
         package_path = REPORT if directory == "." else f"{REPORT}/{directory}"
-        source = replacements[logical].read_text(encoding="utf-8")
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         new_imports = imported.findall(source.partition("import (")[2].partition(")")[0])
         matches = [name for name, row in packages.items()
                    if name.split(" [", 1)[0] == package_path
@@ -234,7 +234,7 @@ def observe(go, checkout, scratch, moved, build_channel):
     overlay, replacements, instrumentation = overlay_sources(checkout, scratch, moved)
     flags = ["-overlay", str(overlay), *linker]
     instrumented = startup_inventory(command, go, checkout, environment, REPORT, flags, replacements)
-    compare_overlay(plain, instrumented, overlay_allowances(plain["packages"], checkout, replacements, instrumentation))
+    compare_overlay(plain, instrumented, overlay_allowances(plain["packages"], moved))
     package_dir = checkout / REPORT_PATH
     plain_binary = scratch / "report-uninstrumented.test"
     command([go, "test", *linker, "-c", "-o", str(plain_binary), REPORT], checkout, environment)
