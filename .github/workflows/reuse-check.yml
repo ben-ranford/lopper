@@ -1,6 +1,8 @@
 name: Protected reuse controller
 
 on:
+  schedule:
+    - cron: '37 * * * *'
   pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review, closed]
   workflow_run:
@@ -127,7 +129,7 @@ jobs:
     name: Drain protected reuse statuses
     if: ${{ github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
-    # The reviewed cutover installs the schedule and moves the legacy grants.
+    # The rehearsal can retain seed artifacts. Only a reviewed cutover grants status writes.
     permissions:
       actions: read
       contents: read

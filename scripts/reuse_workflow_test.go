@@ -15,9 +15,19 @@ import (
 )
 
 type reuseWorkflowConfig struct {
-	On          map[string]map[string][]string `yaml:"on"`
-	Permissions map[string]string              `yaml:"permissions"`
-	Jobs        map[string]workflowJobConfig   `yaml:"jobs"`
+	On          map[string]yaml.Node         `yaml:"on"`
+	Permissions map[string]string            `yaml:"permissions"`
+	Jobs        map[string]workflowJobConfig `yaml:"jobs"`
+}
+
+func (workflow reuseWorkflowConfig) eventFilters(t *testing.T, event string) map[string][]string {
+	t.Helper()
+	node := workflow.On[event]
+	var filters map[string][]string
+	if err := node.Decode(&filters); err != nil {
+		t.Fatalf("read %s trigger filters: %v", event, err)
+	}
+	return filters
 }
 
 func TestReuseStatusProducerAndDrain(t *testing.T) {
@@ -41,14 +51,15 @@ func TestReuseWorkflowReceivesEvidenceInvalidationEvents(t *testing.T) {
 		"issue_comment":       {"created", "edited"},
 		"workflow_run":        {"requested", "in_progress", "completed"},
 	} {
+		types := workflow.eventFilters(t, event)["types"]
 		for _, action := range actions {
-			if !slices.Contains(workflow.On[event]["types"], action) {
+			if !slices.Contains(types, action) {
 				t.Fatalf("controller must receive %s/%s to reconsider revision or review evidence", event, action)
 			}
 		}
 	}
-	if !slices.Equal(workflow.On["push"]["branches"], []string{"main"}) ||
-		!slices.Equal(workflow.On["workflow_run"]["workflows"], []string{"Reuse review signal", "ci"}) {
+	if !slices.Equal(workflow.eventFilters(t, "push")["branches"], []string{"main"}) ||
+		!slices.Equal(workflow.eventFilters(t, "workflow_run")["workflows"], []string{"Reuse review signal", "ci"}) {
 		t.Fatal("base invalidation and review wakeups must come from the selected protected sources")
 	}
 	invalidate := workflowJobByName(t, workflow.Jobs, "invalidate-base")
@@ -557,7 +568,7 @@ func TestReuseReviewSignalHasNoCandidateExecutionOrWriteAuthority(t *testing.T) 
 	if workflow.Permissions == nil || len(workflow.Permissions) != 0 || len(workflow.On) != 1 {
 		t.Fatal("review wakeups need no token permissions or unrelated triggers")
 	}
-	types := workflow.On["pull_request_review"]["types"]
+	types := workflow.eventFilters(t, "pull_request_review")["types"]
 	for _, action := range []string{"submitted", "edited", "dismissed"} {
 		if !slices.Contains(types, action) {
 			t.Fatalf("review wakeups must process %s so authorization changes are reconsidered", action)
