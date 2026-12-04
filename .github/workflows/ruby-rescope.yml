@@ -1,0 +1,82 @@
+name: Qualify Ruby marker reconciliation
+
+on:
+  push:
+    branches:
+      - bug/2088-hosted-stacked-ruby-regression-guardrail
+
+permissions: {}
+
+jobs:
+  guardrails:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    env:
+      GOENV: "off"
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+      GOAUTH: "off"
+      EXERCISED: f1e3639f0bc00f70a92246ae243d37f1b101f58f
+      BASE: 9a270cdb3ec78727c314eb2f91fafc91dd73a045
+    steps:
+      - name: Check out the proof
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Run scanner suites and stock staged regression red and green
+        shell: bash
+        run: |
+          set -o pipefail
+          candidate="$(git rev-parse HEAD^)"
+          test "$(git rev-parse "$EXERCISED")" = "$candidate"
+          git merge-base --is-ancestor "$BASE" "$candidate"
+          proof="$(mktemp -d "$RUNNER_TEMP/ruby-guardrails.XXXXXX")"
+          cp -a "$(go env GOROOT)" "$proof/go"
+          install -m 0755 "$(command -v node)" "$proof/go/bin/node"
+          export GOROOT="$proof/go"
+          export PATH="$GOROOT/bin:$PATH"
+          git worktree add --detach "$proof/candidate" "$candidate"
+          cd "$proof/candidate"
+          test "$(git hash-object scripts/inline_suppression_tracker.js)" = e0f922a21500c105e64300494f97c7af8edbd30a
+          git worktree add --detach "$proof/prior" "$BASE"
+          cp scripts/inline_suppression_tracker.test.js "$proof/prior/scripts/"
+          set +e
+          node --test --test-name-pattern='Ruby optional binding evidence stays separate from ordinary markers and literal data' \
+            "$proof/prior/scripts/inline_suppression_tracker.test.js" > "$RUNNER_TEMP/ruby-split-parent-pattern-test.log" 2>&1
+          prior_status=$?
+          set -e
+          test "$prior_status" -eq 1
+          grep -F 'Ruby optional binding evidence stays separate from ordinary markers and literal data' "$RUNNER_TEMP/ruby-split-parent-pattern-test.log"
+          grep -F 'ERR_ASSERTION' "$RUNNER_TEMP/ruby-split-parent-pattern-test.log"
+          printf '%s\n' 'Regression-Test: ./scripts::TestInlineSuppressionCheckPreservesRubyPatternRemainders' > "$proof/body.txt"
+          {
+            printf 'Base %s\nHead %s\n' "$BASE" "$candidate"
+            node --version
+            go version
+            node --test scripts/*.test.js
+            go run -buildvcs=false ./tools/regressionproof --repo . \
+              --body-file "$proof/body.txt" --title 'fix(ci): preserve Ruby pattern-bound remainder comments' \
+              --base-sha "$BASE" --regression-exempt-label false --target-os linux
+          } 2>&1 | tee "$RUNNER_TEMP/ruby-guardrails.log"
+          grep -F 'hash-remainder.rb annotation lines = [8], want [8 9]' "$RUNNER_TEMP/ruby-guardrails.log"
+          grep -F 'Regression proof verified:' "$RUNNER_TEMP/ruby-guardrails.log"
+      - name: Upload guardrail evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ruby-guardrails
+          path: |
+            ${{ runner.temp }}/ruby-guardrails.log
+            ${{ runner.temp }}/ruby-split-parent-pattern-test.log
+          if-no-files-found: error
