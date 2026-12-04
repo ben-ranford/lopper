@@ -1555,6 +1555,20 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
   return index + 1;
 }
 
+function rubySourceLiteralEnd(content, position) {
+  const { index, rubyBaseline } = position;
+  const char = content[index];
+  const end = char === '`' ? rubyOpaqueAssignedBacktickEnd(content, position)
+    : escapedLiteralEnd(content, index, true, true);
+  if (end !== undefined && rubyBaseline?.literalData) {
+    const text = content.slice(index + 1, end - 1);
+    // Ordinary quote evidence is only used when reconciling baseline markers.
+    // A possibly executable interpolation cannot prove this entire span inert.
+    if (text.includes('#') && (char !== '"' || !text.includes('#{'))) rubyBaseline.literalData.push([index, end]);
+  }
+  return end ?? (char === '`' ? undefined : content.length);
+}
+
 function sourceLiteralEnd(content, position, extension, jsFrame) {
   const { index } = position;
   const char = content[index];
@@ -1564,10 +1578,11 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
         !hasSimpleJavaScriptAssignment(content, position)) return null;
     return end;
   }
-  if (extension === 'rb' && char === '`') return rubyOpaqueAssignedBacktickEnd(content, position);
+  if (extension === 'rb' && char === '`') return rubySourceLiteralEnd(content, position);
   if (char !== '"' && char !== "'") return undefined;
+  if (extension === 'rb') return rubySourceLiteralEnd(content, position);
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
-  return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
+  return escapedLiteralEnd(content, index, extension === 'rs');
 }
 
 function advanceSourcePosition(content, position, end) {
@@ -1596,6 +1611,10 @@ function advanceRubyCode(content, position, frame, frames) {
   // Use optional binding evidence only for this ambiguous frame.
   const patternRemainder = frame === undefined && percent?.width === 3 && !percent.confirmed &&
     percent.delimiter === ';' && rubyPatternRemainder(content, index, position);
+  if (patternRemainder && position.rubyBaseline?.index === -1) {
+    const { line, startOfLine } = position;
+    Object.assign(position.rubyBaseline, { index, line, startOfLine, literalData: [] });
+  }
   if (percent !== undefined && !patternRemainder) {
     frames.push({ ...percent, start: index, data: [] });
     return index + percent.width;
@@ -1726,15 +1745,9 @@ function unclassifiedLexicalBoundary(content, position, extension, js) {
     (extension === 'rb' && rubyHeredocBoundary(content, index));
 }
 
-function scanLexicalSourceComments(content, file, onComment, onData = () => {}) {
-  const extension = fileExtension(file);
+function walkLexicalSourceComments(content, extension, position, onComment, onData) {
   const js = JAVASCRIPT_EXTENSIONS.has(extension);
   const frames = js ? [javaScriptCodeFrame()] : [];
-  const position = { index: 0, line: 1, startOfLine: 0 };
-  if (extension === 'rb' &&
-      (RUBY_CASE_ARM.test(content) || RUBY_PATTERN_RECEIVER.test(content) || RUBY_RIGHTWARD_CONTROL.test(content))) {
-    position.rubyBindings = { locals: new Set(), containers: [], statement: 0, continues: false };
-  }
   if (js && content.startsWith('#!')) {
     const end = content.search(JS_LINE_TERMINATOR);
     position.index = end < 0 ? content.length : end;
@@ -1751,24 +1764,55 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
   return position.index;
 }
 
+function scanLexicalSourceComments(content, file, onComment, onData = () => {}, rubyBaseline) {
+  const extension = fileExtension(file);
+  const position = { index: 0, line: 1, startOfLine: 0 };
+  if (extension === 'rb' &&
+      (RUBY_CASE_ARM.test(content) || RUBY_PATTERN_RECEIVER.test(content) || RUBY_RIGHTWARD_CONTROL.test(content))) {
+    position.rubyBindings = { locals: new Set(), containers: [], statement: 0, continues: false };
+    position.rubyBaseline = rubyBaseline;
+  }
+  return walkLexicalSourceComments(content, extension, position, onComment, onData);
+}
+
+function scanRubyBaselineSuffix(source, position, inferredData, addMarker) {
+  // The first divergence starts in top-level code. The ordinary pass can
+  // resume at that offset with empty frames and without optional bindings.
+  let span = 0;
+  const retain = (offset) => {
+    while (inferredData[span]?.[1] <= offset) span += 1;
+    return inferredData[span] === undefined || inferredData[span][0] > offset;
+  };
+  walkLexicalSourceComments(source, 'rb', position, (comment) => addMarker(comment, retain), () => {});
+}
+
 function lexicalMarkerIndexes(lines, file) {
   if (!usesLexicalCommentScan(file)) return undefined;
   const indexes = new Map();
   const data = [];
   const source = lines.join('\n');
-  const coveredThrough = scanLexicalSourceComments(source, file, ({ line, column, prefix, end, index }) => {
+  const extension = fileExtension(file);
+  const rubyBaseline = extension === 'rb' ? { index: -1 } : undefined;
+  const addMarker = ({ line, column, prefix, end, index }, retain) => {
     const content = lines[line - 1];
-    if (fileExtension(file) !== 'go' && !isCommentBoundary(content, column, file, prefix)) return;
+    if (extension !== 'go' && !isCommentBoundary(content, column, file, prefix)) return;
     if (prefix === '/*') {
       recordLexicalBlockMarkers(indexes, source.slice(index, end), line, column, file);
       return;
     }
-    if (indexes.has(line)) return;
+    if (indexes.has(line) && !retain) return;
     const comment = content.slice(column, column + end - index);
     const marker = markerIndexInLexicalComment(comment, prefix, file);
-    if (marker !== -1) indexes.set(line, column + marker);
-  }, (start, end) => data.push([start, end]));
+    if (marker !== -1 && column + marker < (indexes.get(line) ?? Infinity) && (!retain || retain(index + marker))) {
+      indexes.set(line, column + marker);
+    }
+  };
+  const coveredThrough = scanLexicalSourceComments(source, file, addMarker, (start, end) => data.push([start, end]), rubyBaseline);
   data.sort(([a], [b]) => a - b);
+  if (rubyBaseline?.literalData) {
+    const replayData = rubyBaseline.literalData.length === 0 ? data : data.concat(rubyBaseline.literalData).sort(([a], [b]) => a - b);
+    scanRubyBaselineSuffix(source, rubyBaseline, replayData, addMarker);
+  }
   return { indexes, data, unclassifiedSource: source.slice(coveredThrough) };
 }
 
