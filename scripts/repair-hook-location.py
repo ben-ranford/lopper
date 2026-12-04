@@ -120,6 +120,12 @@ def release_lock(lock, held):
         lock.unlink(missing_ok=True)
 
 
+def preserve_config_access(candidate, original):
+    if os.name != 'nt' and candidate.stat().st_gid != original.st_gid:
+        os.chown(candidate, -1, original.st_gid)
+    os.chmod(candidate, stat.S_IMODE(original.st_mode))
+
+
 def repair():
     common = Path(os.fsdecode(git('rev-parse', '--path-format=absolute', '--git-common-dir').rstrip(b'\r\n')))
     managed = common / 'lopper-hooks'
@@ -150,7 +156,7 @@ def repair():
                         shared_location(config, managed) != (previous, selected, digest) or
                         not os.path.samestat(os.fstat(held.fileno()), lock.lstat())):
                     raise ValueError('shared config or repair lock changed during repair')
-                os.chmod(candidate, stat.S_IMODE(original.st_mode))
+                preserve_config_access(candidate, original)
                 check_interruption()
                 os.replace(candidate, config)
         finally:
