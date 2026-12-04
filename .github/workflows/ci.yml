@@ -1906,7 +1906,7 @@ jobs:
                       (start > 1 && substr(s, start - 1, 1) == "<") || substr(s, start + 2, 1) == "<") return 0
                   top = shell_frames
                   sub(/g+$/, "", top)
-                  if (top ~ /[pam]$/) return 0
+                  if (top ~ /[paml]$/) return 0
                   tabs = substr(s, start + 2, 1) == "-"
                   i = start + 2 + tabs
                   while (substr(s, i, 1) ~ /[ \t]/) i++
@@ -2068,6 +2068,20 @@ jobs:
                   }
                   return here_pending[depth] == 0
                 }
+                # The legacy Bash arithmetic frame uses balanced brackets.
+                function shell_legacy_arithmetic_width(s, i, c, top) {
+                  if (c == "$" && substr(s, i + 1, 1) == "[") {
+                    shell_make_word_ineligible()
+                    shell_push("l")
+                    shell_quote = ""
+                    return 2
+                  }
+                  if (top != "l" || shell_quote != "") return 0
+                  if (c == "[") shell_push("l")
+                  else if (c == "]") shell_pop()
+                  else return 0
+                  return 1
+                }
                 function shell_mask_expansion_closers(s, initial_state, here_depth,    i, c, n, top, arithmetic, result, line_continues, redirect_end, width) {
                   shell_comment_index = 0
                   shell_here_depth = here_depth
@@ -2116,6 +2130,8 @@ jobs:
                     if (c == "$" && substr(s, i + 1, 1) == "(") { shell_make_word_ineligible(); arithmetic = substr(s, i + 2, 1) == "("; shell_push(arithmetic ? "a" : "c"); shell_quote = ""; result = result c substr(s, i + 1, 1); if (arithmetic) result = result substr(s, i + 2, 1); i += (arithmetic ? 3 : 2); continue }
                     if (c == "$" && substr(s, i + 1, 1) == "{") { shell_make_word_ineligible(); shell_push("p"); shell_quote = ""; result = result c substr(s, i + 1, 1); i += 2; continue }
                     top = substr(shell_frames, length(shell_frames), 1)
+                    width = shell_legacy_arithmetic_width(s, i, c, top)
+                    if (width) { result = result substr(s, i, width); i += width; continue }
                     if (shell_word_boundary(c)) {
                       if (shell_unsupported_here_timed_case(s, i, top)) shell_here_invalid = 1
                       width = shell_function_declarator(s, i, top)

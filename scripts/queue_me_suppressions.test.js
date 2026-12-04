@@ -454,6 +454,13 @@ test('function case comments in expanding heredocs retain the physical queue row
   assert.deepEqual(scan('fixture.sh', source).map(({ line }) => line), [5]);
 });
 
+test('a legacy arithmetic shift does not consume a following source row', () => {
+  const marker = '# shellcheck disable=SC2016';
+  const prior = ': $[3 << true ]\nprintf ready; ' + marker + '\ntrue\n';
+  const realDocument = "cat <<'DATA'\n" + marker + "\nDATA\n";
+  assert.deepEqual(scan('fixture.sh', prior + realDocument).map(({ line }) => line), [2]);
+});
+
 test('literal cat heredoc audit retains evidence after an ordinary local declaration', () => {
   const body = "cat <<'DATA'\nplain text\nDATA\n";
   const directive = '# shellcheck disable=SC2016';
