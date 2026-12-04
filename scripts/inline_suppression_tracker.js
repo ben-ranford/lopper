@@ -1865,6 +1865,7 @@ async function trackInlineSuppressions({ github, context, core }) {
 }
 
 module.exports = trackInlineSuppressions;
+module.exports.scanLocalDiffBundle = scanLocalDiffBundle;
 module.exports.testables = {
   MAX_CHANGED_FILES,
   MAX_RECORDS,
@@ -1886,22 +1887,3 @@ module.exports.testables = {
   usesLexicalCommentScan,
   validateFile,
 };
-
-async function runLocalDiffScan() {
-  try {
-    if (process.argv.length !== 3 || process.argv[2] !== '--scan-local-diff') {
-      throw new Error('Expected --scan-local-diff with the source bundle on stdin and the diff on file descriptor 3.');
-    }
-    // The shell opens both inputs. The scanner receives no filesystem paths.
-    const { readFileSync } = require('node:fs');
-    const diff = readFileSync(3, 'utf8');
-    await scanLocalDiffBundle(process.stdin.setEncoding('utf8'), diff, process.stdout);
-  } catch (err) {
-    console.error(err.message);
-    process.exitCode = 1;
-  }
-}
-
-if (require.main === module) {
-  void runLocalDiffScan();
-}
