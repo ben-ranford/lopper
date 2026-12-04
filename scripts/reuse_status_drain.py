@@ -627,10 +627,17 @@ def seed_committed(api, repository, item, source):
     ownership.verify_seed_workflow(ownership.protected_workflow(source, checkout))
     writer = writer_job(api, repository, source, *item)
     apply = ownership.step_named(writer, APPLY_STEP)
+    # GitHub can timestamp the decision to skip a step. This seed's immutable
+    # workflow has already proved that its writer has read-only permissions.
+    started = apply["started_at"]
+    if started is not None:
+        if started != apply.get("completed_at"):
+            return False
+        producer_inventory.read_time(started)
     return (writer["status"] == "completed" and successful_steps(
                 writer, ownership.SEED_STEP, ownership.MANIFEST_STEP, ownership.CURSOR_STEP,
                 ownership.COPY_STEP, ownership.BACKUP_STEP)
-            and (apply["status"], apply["conclusion"], apply["started_at"]) == ("completed", "skipped", None))
+            and (apply["status"], apply["conclusion"]) == ("completed", "skipped"))
 
 
 def require_live_writer_step(api, repository, source, run_id, attempt, step_name):

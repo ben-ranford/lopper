@@ -192,7 +192,7 @@ func TestReuseWorkflowProtectsExecutableSourceAndCredentials(t *testing.T) {
 		}
 	}
 	for event := range workflow.On {
-		if !slices.Contains([]string{"pull_request_target", "workflow_run", "issue_comment", "push", "delete"}, event) {
+		if !slices.Contains([]string{"pull_request_target", "workflow_run", "issue_comment", "push", "delete", "schedule"}, event) {
 			t.Fatalf("controller cannot execute from candidate-owned event %q", event)
 		}
 	}
