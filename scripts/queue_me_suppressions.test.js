@@ -289,6 +289,16 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       method, 'def probe = ([4] in [decoy]; puts ?\\C-{; q = 3;',
       '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
     ], [3, 6]],
+    ...[['backtick', '`'], ['regex', '/']].map(([kind, delimiter]) => [`multiline-command-${kind}`, [
+      method, `puts ${delimiter}literal`, '[4] in [decoy];', delimiter, 'text = decoy %q!"!', marker,
+    ], [6]]),
+    ['local-before-uncertain-command', [
+      method, 'q = 3; [4] in [n]; ratio = n %q; ' + marker,
+      'puts `literal', '[4] in [decoy];', '`', 'text = decoy %q!"!', marker,
+    ], [2, 7]],
+    ['local-division-keeps-pattern-evidence', [
+      'q = 3; [4] => [n]', 'n /2', 'ratio = n %q; ' + marker, ';',
+    ], [3]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

@@ -1251,22 +1251,46 @@ function rubyBindingSlashEnd(content, index, state) {
   return end;
 }
 
-function rubyBindingLiteralEnd(content, index, state) {
-  if (content[index] === '?' && sourceTokenBoundary(content, index)) {
+function rubyUnboundedCommand(content, { index, startOfLine }, state) {
+  if (content[index] === '/' && /\s/u.test(content[index + 1] ?? ' ')) return false;
+  const start = Math.max(startOfLine, index - 128);
+  const prefix = content.slice(start, index);
+  const separator = prefix.lastIndexOf(';');
+  if (start !== startOfLine && separator < 0) return false;
+  const command = /^[ \t]*([\p{ID_Start}_]\p{ID_Continue}*[!?]?)[ \t]+$/u.exec(prefix.slice(separator + 1));
+  return command !== null && !['alias', 'def', 'undef'].includes(command[1]) &&
+    (content[index] !== '/' || !state.locals.has(command[1]));
+}
+
+function rubyBindingCommandEnd(content, position, state) {
+  const { index } = position;
+  const end = content[index] === '/' ? rubyBindingSlashEnd(content, index, state)
+    : escapedLiteralEnd(content, index, false, true);
+  if (end !== undefined || !rubyUnboundedCommand(content, position, state)) return end;
+  // Abandon optional binding evidence when the existing bounded scanner
+  // cannot distinguish the rest of a command from executable source.
+  state.locals.clear();
+  return content.length;
+}
+
+function rubyBindingLiteralEnd(content, position, state) {
+  const { index } = position;
+  const char = content[index];
+  if (char === '?' && sourceTokenBoundary(content, index)) {
     const character = rubyCharacterMatch(content, index)?.[0];
     return character ? index + character.length : undefined;
   }
-  if (content[index] === '`' && /[ \t]/u.test(content[index - 1] ?? ' ')) {
-    return escapedLiteralEnd(content, index, false, true);
+  if (char === '/' || (char === '`' && /[ \t]/u.test(content[index - 1] ?? ' '))) {
+    return rubyBindingCommandEnd(content, position, state);
   }
-  return content[index] === '/' ? rubyBindingSlashEnd(content, index, state) : undefined;
+  return undefined;
 }
 
 function observeRubyBinding(content, position, state) {
   const { index } = position;
   const char = content[index];
   if (index < state.ignoreThrough || observeRubyStatementBoundary(content, position, state)) return;
-  const literalEnd = rubyBindingLiteralEnd(content, index, state);
+  const literalEnd = rubyBindingLiteralEnd(content, position, state);
   if (literalEnd !== undefined) {
     state.ignoreThrough = literalEnd;
     return;
