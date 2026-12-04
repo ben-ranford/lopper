@@ -144,6 +144,17 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       'class First', '  undef to_s,', '    `', '  value = 1 ' + marker, 'end',
       'class Second', '  undef to_s,', '    `', '  value = 2 ' + marker, 'end',
     ], [4, 9]],
+    ['backtick-setter-alias-operands', [
+      'class Example', '  alias foo= `', '  value = 1 ' + marker,
+      '  alias bar= `', '  value = 2 ' + marker, 'end',
+    ], [3, 5]],
+    ['continued-command-hash', [
+      'def accept(value); value; end', method, 'accept \\', '  [4] => [decoy]',
+      'text = decoy %q!"!', marker,
+    ], [6]],
+    ['comment-backslash', [
+      'q = 3 # the backslash is comment text \\', '[4] => [n]', 'ratio = n %q; ' + marker, ';',
+    ], [3]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

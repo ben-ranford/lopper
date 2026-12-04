@@ -1135,11 +1135,18 @@ function rememberRubyBindings(pattern, state) {
   }
 }
 
+function rubyContinuesLine(content, index, commentEnd) {
+  if (content[index] !== '\n' || index === commentEnd) return false;
+  const previous = content[index - 1] === '\r' ? index - 2 : index - 1;
+  return content[previous] === '\\';
+}
+
 function observeRubyBinding(content, position, state) {
   const { index, startOfLine } = position;
   const char = content[index];
   if (index < state.ignoreThrough) return;
   if (char === ';' || char === '\n') {
+    if (rubyContinuesLine(content, index, position.rubyLineCommentEnd)) return;
     if (state.clearAtLine && char === '\n') state.locals.clear();
     state.statement = index + 1;
     return;
@@ -1152,7 +1159,7 @@ function observeRubyBinding(content, position, state) {
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   const before = content.slice(Math.max(state.statement, index - 1024), index);
   observeRubyBindingBoundary(content, index, startOfLine, word, before, state);
-  if (!rubyBindingStart(content, index, word, before, state)) return;
+  if (index - state.statement > 1024 || !rubyBindingStart(content, index, word, before, state)) return;
   const pattern = rubyPatternBindings(content, index + 2);
   if (pattern === undefined) return;
   rememberRubyBindings(pattern, state);
@@ -1402,18 +1409,22 @@ function rememberRubyReceiver(content, index, position) {
   if ((char === '.' || char === ':') && rubyExplicitReceiver(content, index)) position.rubyReceiver = index;
 }
 
-function rubyBacktickValue(content, index) {
-  // Restrict opaque backticks to a same-line assignment. In other positions
-  // Ruby can use a backtick as a method name.
+function rubyBacktickValue(content, index, lineStart) {
+  // An isolated assignment establishes a value context. A trailing equals
+  // sign in other positions can be part of a setter name.
   const prior = rubyPreviousHorizontalIndex(content, index);
-  return content[prior] === '=' && !'!=<>~'.includes(content[prior - 1] ?? ' ');
+  if (content[prior] !== '=') return false;
+  const start = Math.max(lineStart, content.lastIndexOf(';', prior - 1) + 1);
+  return prior - start < 128 && /^[ \t]*[\p{ID_Start}_]\p{ID_Continue}*[ \t]*$/u.test(content.slice(start, prior));
 }
 
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
-  rememberRubyReceiver(content, index, position);
-  if (frame === undefined && rubyBindings) observeRubyBinding(content, position, rubyBindings);
-  const backtick = content[index] === '`' && rubyBacktickValue(content, index);
+  if (frame === undefined && rubyBindings) {
+    rememberRubyReceiver(content, index, position);
+    observeRubyBinding(content, position, rubyBindings);
+  }
+  const backtick = content[index] === '`' && rubyBacktickValue(content, index, position.startOfLine);
   const percent = content[index] === '%' && !(frame === undefined && rubyPatternRemainder(content, index, position))
     ? rubyPercentFrame(content, index) : undefined;
   const literal = backtick
@@ -1449,7 +1460,10 @@ function deliverLexicalComment(content, extension, position, frame, prefix, onCo
   if (blockEnd !== undefined && isConfirmedBlockComment(content, position, frame, blockEnd)) onData(index + 2, blockEnd);
   if (frame?.unclassifiedSlash !== undefined) frame.unclassifiedSlash = undefined;
   const end = prefix === '/*' ? (blockEnd ?? content.length) : lineEnd;
-  if (extension === 'rb' && prefix === '#') rememberRubyCallComment(content, position, end);
+  if (extension === 'rb' && prefix === '#') {
+    position.rubyLineCommentEnd = end;
+    rememberRubyCallComment(content, position, end);
+  }
   onComment({ index, end, line, column: index - startOfLine, prefix, inExpression: (frame?.expressionDepth ?? 0) > 0 });
   return end;
 }
