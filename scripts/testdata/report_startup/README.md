@@ -6,11 +6,15 @@ full commit SHA of the matching report candidate. The workflow verifies both
 snapshots before starting a workload.
 
 The two Linux jobs use the protected Go toolchain and selector, prefetch
-dependencies from the base, then measure inside a network-isolated namespace.
-The report code runs under a separate unprivileged account. Each channel
-uploads its startup observations, stock fingerprints and raw allocation
-samples. A fresh job authenticates those archives and reruns the evaluator
-from the base. Review both channels before proposing a version 2 certificate.
+dependencies from the base, then measure inside network-isolated containers.
+Each startup probe, stock self-comparison, and stock refusal has its own
+container and Git checkout. Both base runs finish before the candidate runs.
+The report code runs under a separate unprivileged account. The final
+comparison receives read-only phase reports in a separate container.
+Each channel uploads its startup observations, stock fingerprints and raw
+allocation samples. A fresh job authenticates those archives and reruns the
+evaluator from the base. Review both channels before proposing a version 2
+certificate.
 
 The stable job uses the Makefile's default `dev` build channel. Each side compiles one report test binary with a temporary Go
 overlay. One test observes the report and its dependencies in the same
