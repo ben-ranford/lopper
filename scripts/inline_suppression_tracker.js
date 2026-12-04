@@ -853,6 +853,11 @@ function hasNamedMarker(content, index, markers) {
   return false;
 }
 
+function sonarMarkerIndex(comment) {
+  // Sonar recognizes a whole marker word anywhere in a comment.
+  return comment.search(/\bNOSONAR\b/i);
+}
+
 function hasMarkerAfterCommentPrefix(content, index) {
   let cursor = index;
   while (isWhitespace(content[cursor])) {
@@ -1212,15 +1217,31 @@ function lexicalMarkerIndexes(lines, file) {
   const data = [];
   const source = lines.join('\n');
   const coveredThrough = scanLexicalSourceComments(source, file, ({ line, column, prefix, end, index }) => {
-    if (indexes.has(line)) return;
     const content = lines[line - 1];
     if (fileExtension(file) !== 'go' && !isCommentBoundary(content, column, file, prefix)) return;
+    if (prefix === '/*') {
+      recordLexicalBlockMarkers(indexes, source.slice(index, end), line, column, file);
+      return;
+    }
+    if (indexes.has(line)) return;
     const comment = content.slice(column, column + end - index);
     const marker = markerIndexInLexicalComment(comment, prefix, file);
     if (marker !== -1) indexes.set(line, column + marker);
   }, (start, end) => data.push([start, end]));
   data.sort(([a], [b]) => a - b);
   return { indexes, data, unclassifiedSource: source.slice(coveredThrough) };
+}
+
+function recordLexicalBlockMarkers(indexes, comment, line, column, file) {
+  const rows = comment.split('\n');
+  const direct = markerIndexInLexicalComment(rows[0], '/*', file);
+  for (const [offset, row] of rows.entries()) {
+    const marker = sonarMarkerIndex(row);
+    const markerLine = line + offset;
+    if (indexes.has(markerLine)) continue;
+    if (offset === 0 && direct !== -1) indexes.set(markerLine, column + direct);
+    else if (marker !== -1) indexes.set(markerLine, (offset === 0 ? column : 0) + marker);
+  }
 }
 
 function markerIndexInLexicalComment(comment, prefix, file) {
@@ -1414,7 +1435,7 @@ function markerIndexesInFile(lines, file, lexical = lexicalMarkerIndexes(lines, 
       while (lexical.data[span]?.[1] <= position) span += 1;
       if (lexical.data[span]?.[0] <= position) legacyIndexes.delete(line);
     }
-    if (current !== undefined && !legacyIndexes.has(line)) legacyIndexes.set(line, current);
+    if (current !== undefined && current < (legacyIndexes.get(line) ?? Infinity)) legacyIndexes.set(line, current);
     offset += content.length + 1;
   }
   return new Map([...legacyIndexes].sort(([a], [b]) => a - b));
@@ -1895,6 +1916,7 @@ module.exports.testables = {
   scanFullFileMarkers,
   scanLexicalSourceComments,
   scanPatch,
+  sonarMarkerIndex,
   trackingBody,
   usesLexicalCommentScan,
   validateFile,

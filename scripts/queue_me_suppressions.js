@@ -227,7 +227,6 @@ function normalizeMarkers(content, path = '', normalizeBlockContinuation = true)
   for (const pattern of EXTRA_MARKER_PATTERNS) normalized = normalized.replace(pattern, 'nolint');
   normalized = normalized
     .replace(/\b(?:nolint|nosec|noqa|eslint-disable|ts-ignore|ts-expect-error)[\w-]*/gi, 'nolint')
-    .replace(/\bnosonar[\w-]*/gi, 'NOSONAR')
     .replace(/@(?:[A-Za-z]+:)?(?:SuppressWarnings|SuppressMessage|Suppress)\b/g, LINE_MARKER)
     .replace(/\[(?:System\.Diagnostics\.CodeAnalysis\.)?SuppressMessage\b/g, BLOCK_MARKER)
     .replace(/#[ \t]*pragma[ \t]+warning[ \t]+disable\b/gi, LINE_MARKER)
@@ -413,8 +412,11 @@ function inlineESLintDisable(comment) {
 }
 
 function directiveInComment(comment, normalizeBlockContinuation = true) {
-  // Sonar recognizes its marker anywhere in a comment, including prose.
-  if (/\bNOSONAR\b/i.test(comment) || inlineESLintDisable(comment)) return true;
+  return tracker.sonarMarkerIndex(comment) !== -1 || nonSonarDirectiveInComment(comment, normalizeBlockContinuation);
+}
+
+function nonSonarDirectiveInComment(comment, normalizeBlockContinuation) {
+  if (inlineESLintDisable(comment)) return true;
   const normalized = normalizeMarkers(comment, undefined, normalizeBlockContinuation);
   return /^(?:\/\/|\/\*+|#)\s*@?nolint\b|^[ \t]*\*[ \t]*nolint\b/m.test(normalized);
 }
@@ -442,9 +444,16 @@ function supplementalMarkers(content, path, shell, retain) {
     const commentEnd = commentAt(normalized, cursor, prefixes, shell);
     if (commentEnd !== undefined) {
       const comment = normalized.slice(cursor, commentEnd);
-      if (directiveInComment(comment, retain === undefined)) {
+      const otherDirective = nonSonarDirectiveInComment(comment, retain === undefined);
+      if (otherDirective || tracker.sonarMarkerIndex(comment) !== -1) {
         const prefix = normalized.slice(0, cursor).split('\n');
-        if (!retain || retain(normalizedLines, prefix.length, prefix.at(-1).length)) lines.push(prefix.length);
+        const line = prefix.length;
+        if (!retain || retain(normalizedLines, line, prefix.at(-1).length)) {
+          if (otherDirective) lines.push(line);
+          for (const [offset, row] of comment.split('\n').entries()) {
+            if (tracker.sonarMarkerIndex(row) !== -1) lines.push(line + offset);
+          }
+        }
       }
       cursor = commentEnd;
       continue;
