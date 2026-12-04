@@ -247,7 +247,9 @@ On each first scheduled attempt the writer runs its seed step, uploads an empty
 manifest and a cursor at zero, and uploads a recovery copy of that exact manifest.
 The apply step is explicitly skipped. Record the scheduled run and attempt,
 the immutable workflow revision, the artifact IDs and expiry dates, and
-the terminal job metadata showing that apply was skipped and had no start time.
+the terminal job metadata showing that apply was skipped. GitHub can record
+the skip with an empty start time or matching start and completion times.
+After a failed seed, use the next hourly run. A manual rerun cannot create a seed.
 Use the read-only `inspect-attempt` command for the selected attempt from protected
 source to verify the primary and recovery artifacts against provider evidence.
 Confirm a later protected attempt can read the retained evidence. Each seed
