@@ -77,7 +77,7 @@ def git(checkout, *args):
         case ("rev-parse", ("--show-toplevel" | "HEAD" | "HEAD^{tree}") as token):
             command_args = ("rev-parse", token)
         case ("rev-parse", token) if re.fullmatch(r"[0-9a-f]{40}:[A-Za-z0-9_./-]+", token):
-            command_args = ("rev-parse", "--end-of-options", token)
+            command_args = ("rev-parse", "--verify", "--end-of-options", token)
         case ("status", "--porcelain", "--untracked-files=all", "--ignored=matching"):
             command_args = ("status", "--porcelain", "--untracked-files=all", "--ignored=matching")
         case ("merge-base", base, head) if all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
