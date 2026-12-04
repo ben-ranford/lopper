@@ -1862,13 +1862,16 @@ test('TypeScript function names and ordinary arithmetic preserve the following c
   ]);
 });
 
-test('Ruby supplemental command percent proof stops at an unclassified slash', () => {
+test('Ruby supplemental command percent proof requires classified lexical context', () => {
   const literal = ['%q!plain text', 'second row', '!'].join('\n');
   const command = `text = identity ${literal};`;
   const cases = [
     [command, [literal]],
     [`quotient = 8 / 2\n${command}`, []],
     [`note = "ordinary text / ordinary text"\n${command}`, [literal]],
+    [`consume \`printf text\`\n${command}`, []],
+    [`note = \`printf text\`\n${command}`, [literal]],
+    [`consume \`printf text\`\ntext = ${literal};`, [literal]],
     [`quotient = 8 / 2\ntext = ${literal};`, [literal]],
   ];
   for (const [source, expected] of cases) {

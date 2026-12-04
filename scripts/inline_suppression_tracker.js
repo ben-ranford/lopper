@@ -1599,8 +1599,6 @@ function recordRubyRemainder(position) {
 
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
-  // A raw Ruby slash can leave regex context uncertain across lines.
-  if (content[index] === '/') position.rubyCommandPercentUncertain = true;
   if (frame === undefined && rubyBindings) {
     rememberRubyReceiver(content, index, position);
     observeRubyBinding(content, position, rubyBindings);
@@ -1694,6 +1692,9 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
     if (js) finishJavaScriptLiteral(content, position, frame, literalEnd, onData);
     return literalEnd;
   }
+  // A raw Ruby delimiter can leave command or regex context unknown across
+  // lines. A delimiter consumed by the ordinary literal scanner stays opaque.
+  if (extension === 'rb' && '/`'.includes(content[index])) position.rubyCommandPercentUncertain = true;
   return js ? advanceJavaScriptToken(content, index, frame, frames) : index + 1;
 }
 
