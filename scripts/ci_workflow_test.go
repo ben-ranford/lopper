@@ -1041,7 +1041,7 @@ func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsB
 	t.Helper()
 
 	const varsStart = `no_prefix="no"`
-	const varsEnd = `slash_style_file_pattern='\.(c|cc|cjs|cpp|cs|cxx|go|h|hh|hpp|java|js|jsx|kt|kts|mjs|rs|swift|ts|tsx)$'` + "\n"
+	const varsEnd = "# GitHub's pull-files endpoint returns at most 3000 files"
 	varsStartIdx := strings.Index(gate.Run, varsStart)
 	if varsStartIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup")
@@ -1050,7 +1050,7 @@ func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsB
 	if varsEndRelIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup end marker")
 	}
-	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx+len(varsEnd)]
+	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx]
 
 	const loopBodyStart = `filename="$(echo "${file_json}" | jq -r '.filename')"`
 	const loopBodyEnd = `rm -f "${content_tmp}"` + "\n"

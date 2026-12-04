@@ -1838,3 +1838,24 @@ test('TypeScript function names and ordinary arithmetic preserve the following c
     { line: 4, column: lines[3].indexOf('//'), text: '// keep the label as written' },
   ]);
 });
+
+test('C and C++ treat their respective quoted text as data', () => {
+  const c = [
+    '#define R',
+    'const char *start = R"tag(begin"; // starts the message',
+    'const char *end = "end)tag"; // ends the message',
+  ].join('\n');
+  const cpp = [
+    'const char *message = R"tag(begin "',
+    'some text // part of the message',
+    'end)tag"; // ends the message',
+  ].join('\n');
+  for (const [path, text, expected] of [
+    ['fixture.c', c, ['// starts the message', '// ends the message']],
+    ['fixture.cpp', cpp, ['// ends the message']],
+  ]) {
+    const comments = [];
+    testables.scanLexicalSourceComments(text, path, ({ index, end }) => comments.push(text.slice(index, end)));
+    assert.deepEqual(comments, expected);
+  }
+});

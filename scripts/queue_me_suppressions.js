@@ -412,10 +412,10 @@ function inlineESLintDisable(comment) {
   return inlineRuleColons(content).some((cursor) => disabledValueAt(content, cursor + 1));
 }
 
-function directiveInComment(comment) {
+function directiveInComment(comment, normalizeBlockContinuation = true) {
   // Sonar recognizes its marker anywhere in a comment, including prose.
   if (/\bNOSONAR\b/i.test(comment) || inlineESLintDisable(comment)) return true;
-  const normalized = normalizeMarkers(comment, undefined, false);
+  const normalized = normalizeMarkers(comment, undefined, normalizeBlockContinuation);
   return /^(?:\/\/|\/\*+|#)\s*@?nolint\b|^[ \t]*\*[ \t]*nolint\b/m.test(normalized);
 }
 
@@ -432,34 +432,54 @@ function commentAt(content, cursor, prefixes, shell) {
 // Supplement the inherited diff lexer's quote heuristic with a bounded walk:
 // quotes inside comments cannot start strings, and ordinary JS/Go quotes do
 // not cross physical lines. Only closed literals are accepted as data.
-function supplementalMarkers(content, path, shell) {
-  const normalized = normalizeMarkers(content, path, false);
+function supplementalMarkers(content, path, shell, retain) {
+  const normalized = normalizeMarkers(content, path, retain === undefined);
+  const normalizedLines = normalized.split('\n');
   const prefixes = tracker.commentPrefixesFor(shell ? `${path}.sh` : path);
-  const dataRanges = [];
-  if (!shell && tracker.usesLexicalCommentScan(path)) {
-    tracker.scanLexicalSourceComments(normalized, path, () => {}, (start, end) => dataRanges.push([start, end]));
-    dataRanges.sort(([left], [right]) => left - right);
-  }
   const lines = [];
   let cursor = 0;
-  let interval = 0;
   while (cursor < normalized.length) {
-    while (dataRanges[interval]?.[1] <= cursor) interval += 1;
     const commentEnd = commentAt(normalized, cursor, prefixes, shell);
     if (commentEnd !== undefined) {
-      const data = dataRanges[interval];
-      if (data?.[0] <= cursor) {
-        cursor = data[1];
-        continue;
-      }
       const comment = normalized.slice(cursor, commentEnd);
-      if (directiveInComment(comment)) lines.push(normalized.slice(0, cursor).split('\n').length);
+      if (directiveInComment(comment, retain === undefined)) {
+        const prefix = normalized.slice(0, cursor).split('\n');
+        if (!retain || retain(normalizedLines, prefix.length, prefix.at(-1).length)) lines.push(prefix.length);
+      }
       cursor = commentEnd;
       continue;
     }
     cursor = literalEnd(normalized, cursor, path, shell) ?? cursor + 1;
   }
   return lines;
+}
+
+function lexicalCandidateFilter(content, path) {
+  const positions = [];
+  const lines = content.split('\n');
+  const starts = [0];
+  for (const line of lines) starts.push(starts.at(-1) + line.length + 1);
+  tracker.scanLexicalSourceComments(content, path, ({ index, end, line, inExpression }) => {
+    if (inExpression && directiveInComment(content.slice(index, end), false)) {
+      hold(`suppression in executable string interpolation in ${path}:${line}; syntax requires review`);
+    }
+  }, (start, end) => positions.push([start, end]));
+  positions.sort(([left], [right]) => left - right);
+  return (candidateLines, line, column) => {
+    // Use the original source to confirm a data span. If normalization
+    // altered the candidate's location, preserve the legacy finding.
+    if (candidateLines.length !== lines.length ||
+        candidateLines[line - 1]?.slice(0, column) !== lines[line - 1]?.slice(0, column)) return true;
+    const offset = starts[line - 1] + column;
+    let left = 0;
+    let right = positions.length;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      if (positions[middle][1] <= offset) left = middle + 1;
+      else right = middle;
+    }
+    return !(positions[left]?.[0] <= offset);
+  };
 }
 
 function supportedBinaryData(path, body) {
@@ -503,7 +523,19 @@ function scanFile(entry) {
   const prepared = shell ? maskLiteralHeredocs(content) : content;
   const normalized = normalizeMarkers(prepared, path);
   const scannerPath = shell ? `${path}.sh` : path;
-  const lines = new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell)]);
+  const lines = new Set();
+  let retain;
+  if (!shell && tracker.usesLexicalCommentScan(path)) {
+    retain = lexicalCandidateFilter(prepared, path);
+    const normalizedLines = normalized.split('\n').map((line) => line.replace(/\r$/, ''));
+    for (const [line, column] of tracker.legacyMarkerIndexes(normalizedLines, path)) {
+      if (retain(normalizedLines, line, column)) lines.add(line);
+    }
+    for (const line of tracker.scanFullFileMarkers(prepared, path)) lines.add(line);
+  } else {
+    for (const line of tracker.scanFullFileMarkers(normalized, scannerPath)) lines.add(line);
+  }
+  for (const line of supplementalMarkers(prepared, path, shell, retain)) lines.add(line);
   return [...lines].map((line) => ({ file: path, line, reason: 'active or ambiguous analysis suppression (tracking metadata does not waive it)' }));
 }
 

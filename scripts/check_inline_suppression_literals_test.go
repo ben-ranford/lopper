@@ -8,28 +8,36 @@ import (
 	"github.com/ben-ranford/lopper/internal/testutil"
 )
 
-func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.T) {
-	repo := newInlineSuppressionRepo(t)
+type inlineSuppressionLexicalFixture struct {
+	file    string
+	content string
+	lines   []int
+}
+
+func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 	metadata := " rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
 	slash := "//" + "no" + "lint" + metadata
 	hash := "# " + "no" + "qa" + metadata
 	js := "// " + "eslint" + "-disable-line" + metadata
 	ts := "// @" + "ts" + "-ignore" + metadata
-	fixtures := []struct {
-		file    string
-		content string
-		lines   []int
-	}{
+	return []inlineSuppressionLexicalFixture{
 		{"block.go", "package sample\n/* recorded example: " + slash + " */\nvar n = 0 /* regular comment */ " + slash + "\n", []int{3}},
 		{"template.js", "const value = 1;\nconst text = `literal " + js + "\n${({value: (value " + ts + "\n)}).value}`;\n", []int{3}},
+		{"template.ts", "const amount: number = 4;\nconst label = `outer ${`inner ${(\namount " + ts + "\n)}`}`;\n", []int{3}},
+		{"binding.ts", "function await() { return 24; }\nObject.defineProperty(await, \"valueOf\", { value: await });\nconst perItem: number = +await / 3; " + ts + "\n", []int{3}},
 		{"regex.js", "const text = /[//" + "no" + "lint:]/;\nconst re = /['\"]+/; " + js + "\nconst ratio = 1 / 2; " + js + "\n", []int{2, 3}},
 		{"raw.go", "package sample\nconst a = `data " + slash + "`\nconst b = `trailing\\` " + slash + "\n", []int{3}},
-		{"percent.rb", "text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{2}},
+		{"percent.rb", "shifted = 1 << 2\ntext = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{3}},
 		{"raw.cpp", "const auto s = R\"tag(quote \" " + slash + ")other\" still raw)tag\";\nconst auto t = R\"(data)\"; " + slash + "\n", []int{2}},
 		{"raw.rs", "const S: &str = r##\"quote \" " + slash + " \"# still raw\"##;\nconst T: &str = r#\"ordinary\"#; " + slash + "\n", []int{2}},
 		{"carry.js", "class Example {\n #value = 1;\n display() {\n this.#value; const text = `\n " + js + "\n`; " + js + "\n return text;\n }\n}\n", []int{6}},
 		{"metadata.js", "const text = 'literal //" + "no" + "lint rationale=example text; owner=@sample; remove-when=example ends'; " + js + "\n", []int{1}},
 	}
+}
+
+func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.T) {
+	repo := newInlineSuppressionRepo(t)
+	fixtures := inlineSuppressionLexicalFixtures()
 	for _, fixture := range fixtures {
 		writeFile(t, filepath.Join(repo, fixture.file), fixture.content)
 		testutil.RunGit(t, repo, "add", fixture.file)

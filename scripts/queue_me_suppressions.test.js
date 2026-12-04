@@ -216,9 +216,10 @@ test('trusted tracker and tree verifier distinguish language comments from liter
     { file: 'block.go', lines: ['package sample', `/* recorded example: ${slash} */`, `var n = 0 /* ordinary comment */ ${slash}`], found: [3] },
     { file: 'template.js', lines: ['const value = 1;', 'const text = `literal ' + js, '${({value: (value ' + ts, ')}).value}`;'], found: [3], hold: true },
     { file: 'template.ts', lines: ['const value: number = 1;', 'const text = `outer ${`inner ${(', `value ${ts}`, ')}`}`;'], found: [3], hold: true },
+    { file: 'binding.ts', lines: ['function await() { return 24; }', 'Object.defineProperty(await, "valueOf", { value: await });', `const perItem: number = +await / 3; ${ts}`], found: [3] },
     { file: 'regex.js', lines: ['const text = /[//' + 'no' + 'lint:]/;', `const re = /['"]+/; ${js}`, `if (re) /['"]/.test('text'); ${js}`, `if (re) {} /['"]/.test('text'); ${js}`, `const ratio = 1 / 2; ${js}`], found: [2, 3, 4, 5] },
     { file: 'raw.go', lines: ['package sample', 'const a = `text ' + slash + '`', 'const b = `trailing\\` ' + slash], found: [3] },
-    { file: 'percent.rb', lines: [`text = %q{marker ${hash} {nested}}`, `other = %q[ordinary] ${hash}`, `bare = %{marker ${hash}}`, `ratio = 9 %(2) ${hash}`], found: [2, 4] },
+    { file: 'percent.rb', lines: ['shifted = 1 << 2', `text = %q{marker ${hash} {nested}}`, `other = %q[ordinary] ${hash}`, `bare = %{marker ${hash}}`, `ratio = 9 %(2) ${hash}`], found: [3, 5] },
     { file: 'interpolated.rb', lines: ['text = %Q{data #{(', `  1 ${hash}`, ')} tail}'], found: [2], hold: true },
     { file: 'raw.cpp', lines: [`const auto s = u8R"tag(quote " ${slash})other" still raw)tag";`, `const auto t = R"(data)"; ${slash}`], found: [2] },
     { file: 'raw.rs', lines: [`const S: &str = r##"quote " ${slash} "# still raw"##;`, `const T: &str = r#"ordinary"#; ${slash}`], found: [2] },
@@ -232,15 +233,12 @@ test('trusted tracker and tree verifier distinguish language comments from liter
     const github = { rest: { repos: { getContent: async () => ({ data }) } } };
     await tracker.scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
     assert.deepEqual([...records.values()].map(({ line }) => line), found, file);
-    let findings;
-    try {
-      findings = scan(file, source).map(({ line }) => line);
-    } catch (error) {
-      if (!hold) throw error;
-      assert.match(error.message, /interpolation/);
-      continue;
+    if (hold) {
+      assert.throws(() => scan(file, source), (error) =>
+        error.message.includes(`${file}:${found[0]}`) && error.message.includes('interpolation'));
+    } else {
+      assert.deepEqual(scan(file, source).map(({ line }) => line).sort((left, right) => left - right), found, file);
     }
-    assert.deepEqual(findings.sort((left, right) => left - right), found, file);
   }
 });
 
