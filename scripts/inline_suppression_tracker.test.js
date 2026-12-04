@@ -1980,6 +1980,8 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
     ['bound /2', false],
     ['value = ?\\u{64}', true],
     ['alias reader to_s', true],
+    ['label = "ordinary words"', true],
+    ["label = 'ordinary #{1 + 2} words'", true],
   ];
   for (const [expression, knownBinding] of cases) {
     const source = [
@@ -2016,6 +2018,8 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
     [['amount = bound %q; text = %x(ordinary words); # NO' + 'SONAR', ';'], 5],
     [['value = /plain words', 'another row/', '[4] in [bound]', remainder, ';'], 8],
     [['alias reader', '  to_s', remainder, ';'], 7],
+    [['label = "ordinary #{1 + 2} words"', remainder, ';'], 6],
+    [['label = "ordinary \\#{1 + 2} words"', remainder, ';'], 6],
   ];
   for (const [suffix, laterComment] of cutoffs) {
     const text = ['[4] in [bound]', 'q = 3', remainder, ';', ...suffix].join('\n');

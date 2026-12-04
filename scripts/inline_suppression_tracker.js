@@ -1403,6 +1403,10 @@ function rubyContinuedMethodDeclaration(content, lineStart) {
   return RUBY_CONTINUED_METHOD.exec(lines[prior])?.[1] ?? null;
 }
 
+function rubySpanMayInterpolate(content, index, end) {
+  return content.slice(index + 1, end).includes('#{');
+}
+
 function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
   const start = Math.max(startOfLine, index - 128);
   const prefix = content.slice(start, index);
@@ -1417,7 +1421,7 @@ function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
   }
   const end = escapedLiteralEnd(content, index, true, true);
   // This pass only restores the ordinary opaque span. Interpolation may contain Ruby code.
-  return end !== undefined && !content.slice(index + 1, end).includes('#{') ? end : undefined;
+  return end !== undefined && !rubySpanMayInterpolate(content, index, end) ? end : undefined;
 }
 
 function regexLiteralEnd(content, index) {
@@ -1612,7 +1616,12 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
   if (extension === 'rb' && position.rubyBindings && char === '?') observeRubyCharacterBoundary(content, position, jsFrame);
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
-  return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
+  const end = escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
+  // The ordinary close may be a quote inside an unmodeled Ruby interpolation.
+  if (extension === 'rb' && position.rubyBindings && char === '"' && rubySpanMayInterpolate(content, index, end)) {
+    stopRubyBindingEvidence(position, content.length);
+  }
+  return end;
 }
 
 function advanceSourcePosition(content, position, end) {
