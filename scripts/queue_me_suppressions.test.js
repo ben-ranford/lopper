@@ -318,6 +318,12 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       'class Example', '  def `(command); command; end', 'end', 'object = Example.new', 'q = 3',
       'object.`("one"); [4] in [n]; object.`("two")', 'ratio = n %q; ' + marker, ';',
     ], [7]],
+    ['same-line-backtick-alias-operands', [
+      method, 'def probe; [4] in [decoy]; alias foo `; end; alias bar `', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['real-pattern-between-backtick-alias-operands', [
+      'q = 3', 'alias foo `; [4] in [n]; alias bar `', 'ratio = n %q; ' + marker, ';',
+    ], [3]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

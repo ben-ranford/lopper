@@ -1273,6 +1273,12 @@ function rubyBindingCommandEnd(content, position, state) {
   return content.length;
 }
 
+function rubyBindingBacktickName(content, position, state) {
+  const { index } = position;
+  if (rubyPreviousCodeIndex(content, index, position) === position.rubyReceiver) return true;
+  return index - state.statement <= 128 && /^[ \t]*(?:alias|undef)[ \t]+/u.test(content.slice(state.statement, index));
+}
+
 function rubyBindingLiteralEnd(content, position, state) {
   const { index } = position;
   const char = content[index];
@@ -1280,7 +1286,7 @@ function rubyBindingLiteralEnd(content, position, state) {
     const character = rubyCharacterMatch(content, index)?.[0];
     return character ? index + character.length : undefined;
   }
-  if (char === '/' || (char === '`' && rubyPreviousCodeIndex(content, index, position) !== position.rubyReceiver)) {
+  if (char === '/' || (char === '`' && !rubyBindingBacktickName(content, position, state))) {
     return rubyBindingCommandEnd(content, position, state);
   }
   return undefined;
