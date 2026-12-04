@@ -609,6 +609,13 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '  ratio = bound %q; ' + hash,
       'end',
     ], found: [9, 13] },
+    { file: 'ruby-plain-endless-method-binding-is-local.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe = ([4] in [decoy])',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5] },
     { file: 'ruby-endless-method-bindings-stay-local.rb', lines: [
       'def decoy(text = nil); text; end',
       'def other(text = nil); text; end',
