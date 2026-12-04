@@ -155,10 +155,10 @@ def relocated_workflow():
 
 
 class ScheduledOwnerTest(unittest.TestCase):
-    def test_dormant_workflow_cannot_activate_the_scheduled_writer(self):
+    def test_scheduled_rehearsal_can_record_a_seed_without_writing_statuses(self):
         live, relocated = relocated_workflow()
         triggers = live.get("on", live.get("true"))
-        self.assertNotIn("schedule", triggers)
+        self.assertEqual(triggers["schedule"], [{"cron": "37 * * * *"}])
         self.assertEqual(live["env"]["REUSE_WRITER_ACTIVATION_RUN_ID"], "")
         self.assertIn("github.event_name != 'schedule' &&", live["jobs"]["prepare"]["if"])
         writer = live["jobs"]["drain-scheduled-status"]
@@ -169,6 +169,7 @@ class ScheduledOwnerTest(unittest.TestCase):
                           if job["permissions"].get("statuses") == "write"},
                          {"prepare", "invalidate-base", "publish"})
         owner.verify_proof_producer(live)
+        owner.verify_seed_workflow(live)
         with self.assertRaisesRegex(controller.EventError, "exactly one status-writing job"):
             owner.verify_workflow(live)
         owner.verify_workflow(relocated)
