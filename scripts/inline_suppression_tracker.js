@@ -901,6 +901,7 @@ const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
 const RUBY_CASE_ARM = /(?:^|;)[ \t]*in[ \t]+/mu;
 const RUBY_PATTERN_RECEIVER = /[)\]}\d][ \t]*(?:in[ \t]+|=>)/u;
 const RUBY_RIGHTWARD_CONTROL = /\bend[ \t]*=>/u;
+const RUBY_CONTINUATION_PUNCTUATION = ',=+*/%&|^<>?:.-~';
 const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/du;
 const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n]|[^\s\\])/iuy;
 const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
@@ -1140,7 +1141,7 @@ function rubyContinuesLine(content, index, position) {
   const newline = content[index - 1] === '\r' ? index - 1 : index;
   const beforeComment = position.rubyLineCommentEnd === index ? position.rubyLineCommentStart : undefined;
   if (beforeComment === undefined && content[newline - 1] === '\\') return true;
-  return rubyPreviousHorizontalIndex(content, beforeComment ?? newline) === position.rubyComma;
+  return rubyPreviousHorizontalIndex(content, beforeComment ?? newline) === position.rubyContinuation;
 }
 
 function observeRubyBinding(content, position, state) {
@@ -1153,7 +1154,7 @@ function observeRubyBinding(content, position, state) {
     state.statement = index + 1;
     return;
   }
-  if (char === ',') position.rubyComma = index;
+  if (RUBY_CONTINUATION_PUNCTUATION.includes(char)) position.rubyContinuation = index;
   observeRubyContainer(content, index, char, state);
   if (char === '/' && rubyValueContext(content, index)) {
     state.ignoreThrough = regexLiteralEnd(content, index) ?? index;
@@ -1412,30 +1413,17 @@ function rememberRubyReceiver(content, index, position) {
   if ((char === '.' || char === ':') && rubyExplicitReceiver(content, index)) position.rubyReceiver = index;
 }
 
-function rubyBacktickValue(content, index, lineStart) {
-  // An isolated assignment establishes a value context. A trailing equals
-  // sign in other positions can be part of a setter name.
-  const prior = rubyPreviousHorizontalIndex(content, index);
-  if (content[prior] !== '=') return false;
-  const start = Math.max(lineStart, content.lastIndexOf(';', prior - 1) + 1);
-  return prior - start < 128 && /^[ \t]*[\p{ID_Start}_]\p{ID_Continue}*[ \t]*$/u.test(content.slice(start, prior));
-}
-
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
   if (frame === undefined && rubyBindings) {
     rememberRubyReceiver(content, index, position);
     observeRubyBinding(content, position, rubyBindings);
   }
-  const backtick = content[index] === '`' && rubyBacktickValue(content, index, position.startOfLine);
   const percent = content[index] === '%' && !(frame === undefined && rubyPatternRemainder(content, index, position))
     ? rubyPercentFrame(content, index) : undefined;
-  const literal = backtick
-    ? { delimiter: '`', end: '`', depth: 1, confirmed: true, interpolates: true, width: 1 }
-    : percent;
-  if (literal !== undefined) {
-    frames.push({ ...literal, start: index, data: [] });
-    return index + literal.width;
+  if (percent !== undefined) {
+    frames.push({ ...percent, start: index, data: [] });
+    return index + percent.width;
   }
   if (frame === undefined) return undefined;
   if (content[index] === '{') frame.expressionDepth += 1;

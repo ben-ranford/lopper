@@ -164,6 +164,16 @@ test('Ruby pattern remainder and literal suppression markers retain their native
     ['comment-comma', [
       'q = 3 # the comma is comment text,', '[4] => [n]', 'ratio = n %q; ' + marker, ';',
     ], [3]],
+    ...['accept [] +', 'accept [] + # expression continues'].map((opener, index) => [
+      `operator-command-hash-${index}`, [
+        'def accept(*values); values; end', method, opener, '  [4] => [decoy]',
+        'text = decoy %q!"!', marker,
+      ], [6],
+    ]),
+    ['continued-backtick-setter-alias', [
+      'class Example', '  alias', '    foo= `', '  value = 1 ' + marker,
+      '  alias', '    bar= `', '  value = 2 ' + marker, 'end',
+    ], [4, 7]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
