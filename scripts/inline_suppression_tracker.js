@@ -1617,6 +1617,10 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
       (RUBY_CASE_ARM.test(content) || RUBY_PATTERN_RECEIVER.test(content) || RUBY_RIGHTWARD_CONTROL.test(content))) {
     position.rubyBindings = { locals: new Set(), containers: [], statement: 0, continues: false };
   }
+  if (js && content.startsWith('#!')) {
+    const end = content.search(/[\r\n\u2028\u2029]/u);
+    position.index = end < 0 ? content.length : end;
+  }
   while (position.index < content.length) {
     const count = frames.length;
     const end = nextLexicalSourcePosition(content, extension, js, position, frames, onComment, onData);

@@ -641,6 +641,15 @@ test('literal cat heredocs are data; shell interpreter heredocs and active follo
   assert.throws(() => scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\n"), /unterminated/);
 });
 
+test('JavaScript hashbang text cannot start a block comment on the next line', () => {
+  const directive = '// eslint' + '-disable-line no-eval';
+  for (const end of ['\n', '\r\n', '\u2028\n', '\u2029\n']) {
+    const source = '#!/usr/bin/env node /*' + end + 'eval("x"); ' + directive + '\nconst end = "*/";';
+    assert.deepEqual(scan('fixture.js', source).map(({ line }) => line), [2]);
+  }
+  assert.deepEqual(scan('fixture.js', '#!/usr/bin/env node /*'), []);
+});
+
 test('shared header extension preserves C comments around possible C++ raw literals', () => {
   const sonar = 'NO' + 'SONAR';
   const marker = 'NO' + 'LINT';
