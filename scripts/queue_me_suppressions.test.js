@@ -197,6 +197,17 @@ test('ESLint inline configuration disables only the top-level rule severity', ()
   assert.equal(scan('fixture.js', 'const fixture = `/* eslint no-eval: 0 */`;').length, 0);
 });
 
+test('regex data cannot hide subsequent ESLint configuration comments', () => {
+  const pattern = 'const matcher = /[//' + 'nolint]/;';
+  const disable = '/* eslint no-eval: 0 */';
+  for (const path of ['sample.js', 'sample.ts']) {
+    assert.deepEqual(scan(path, pattern), []);
+    assert.deepEqual(scan(path, pattern + ' /* eslint no-eval: 2 */'), []);
+    assert.deepEqual(scan(path, pattern + ' ' + disable).map(({ line }) => line), [1]);
+    assert.deepEqual(scan(path, [pattern, disable].join('\n')).map(({ line }) => line), [2]);
+  }
+});
+
 test('comment apostrophes and JavaScript regex quotes cannot hide later directives', () => {
   for (const content of [
     "/* don't mask the next line */\n// eslint-disable-next-line no-undef\nmissing();",

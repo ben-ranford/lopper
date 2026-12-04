@@ -411,8 +411,15 @@ function inlineESLintDisable(comment) {
   return inlineRuleColons(content).some((cursor) => disabledValueAt(content, cursor + 1));
 }
 
-function directiveInComment(comment, normalizeBlockContinuation = true) {
-  return tracker.sonarMarkerIndex(comment) !== -1 || nonSonarDirectiveInComment(comment, normalizeBlockContinuation);
+function directiveRowsInComment(comment, normalizeBlockContinuation) {
+  const offsets = [];
+  if (nonSonarDirectiveInComment(comment, normalizeBlockContinuation)) offsets.push(0);
+  if (tracker.sonarMarkerIndex(comment) !== -1) {
+    for (const [offset, row] of comment.split('\n').entries()) {
+      if (tracker.sonarMarkerIndex(row) !== -1) offsets.push(offset);
+    }
+  }
+  return offsets;
 }
 
 function nonSonarDirectiveInComment(comment, normalizeBlockContinuation) {
@@ -444,15 +451,12 @@ function supplementalMarkers(content, path, shell, retain) {
     const commentEnd = commentAt(normalized, cursor, prefixes, shell);
     if (commentEnd !== undefined) {
       const comment = normalized.slice(cursor, commentEnd);
-      const otherDirective = nonSonarDirectiveInComment(comment, retain === undefined);
-      if (otherDirective || tracker.sonarMarkerIndex(comment) !== -1) {
+      const offsets = directiveRowsInComment(comment, retain === undefined);
+      if (offsets.length) {
         const prefix = normalized.slice(0, cursor).split('\n');
         const line = prefix.length;
         if (!retain || retain(normalizedLines, line, prefix.at(-1).length)) {
-          if (otherDirective) lines.push(line);
-          for (const [offset, row] of comment.split('\n').entries()) {
-            if (tracker.sonarMarkerIndex(row) !== -1) lines.push(line + offset);
-          }
+          for (const offset of offsets) lines.push(line + offset);
         }
       }
       cursor = commentEnd;
@@ -463,15 +467,17 @@ function supplementalMarkers(content, path, shell, retain) {
   return lines;
 }
 
-function lexicalCandidateFilter(content, path) {
+function lexicalCandidateFilter(content, path, findings) {
   const positions = [];
   const lines = content.split('\n');
   const starts = [0];
   for (const line of lines) starts.push(starts.at(-1) + line.length + 1);
   tracker.scanLexicalSourceComments(content, path, ({ index, end, line, inExpression }) => {
-    if (inExpression && directiveInComment(content.slice(index, end), false)) {
+    const offsets = directiveRowsInComment(content.slice(index, end), false);
+    if (inExpression && offsets.length) {
       hold(`suppression in executable string interpolation in ${path}:${line}; syntax requires review`);
     }
+    for (const offset of offsets) findings.add(line + offset);
   }, (start, end) => positions.push([start, end]));
   positions.sort(([left], [right]) => left - right);
   return (candidateLines, line, column) => {
@@ -519,9 +525,9 @@ function sourceMarkerLines(content, path, shell) {
   if (shell || !tracker.usesLexicalCommentScan(path)) {
     return new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell)]);
   }
-  const retain = lexicalCandidateFilter(prepared, path);
-  const normalizedLines = normalized.split('\n').map((line) => line.replace(/\r$/, ''));
   const lines = new Set();
+  const retain = lexicalCandidateFilter(prepared, path, lines);
+  const normalizedLines = normalized.split('\n').map((line) => line.replace(/\r$/, ''));
   for (const [line, column] of tracker.legacyMarkerIndexes(normalizedLines, path)) {
     if (retain(normalizedLines, line, column)) lines.add(line);
   }
