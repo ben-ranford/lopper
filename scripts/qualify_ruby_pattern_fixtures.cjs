@@ -40,15 +40,18 @@ function run(bin, args, options = {}) {
 function nativeRuby(source) {
   const syntax = run('ruby', ['-c'], { input: source }).trim();
   assert.equal(syntax, 'Syntax OK');
-  const tokens = JSON.parse(run('ruby', ['-rripper', '-rjson', '-e', [
-    'tokens = Ripper.lex(STDIN.read)',
-    'puts JSON.generate(tokens.select { |(_, event, _, _)| event == :on_comment }',
-    '  .map { |(position, _, text, _)| [position.first, text] })',
+  const tokens = JSON.parse(run('ruby', ['-rripper', '-rprism', '-rjson', '-e', [
+    'source = STDIN.read',
+    'ripper = Ripper.lex(source).filter_map { |position, event, text, _| [position.first, text] if event == :on_comment }',
+    'parsed = Prism.parse(source)',
+    'abort parsed.errors.map(&:message).join("\\n") unless parsed.success?',
+    'prism = parsed.comments.map { |comment| [comment.location.start_line, comment.location.slice] }',
+    'puts JSON.generate({ ripper: ripper, prism: prism })',
   ].join('\n')], { input: source }));
-  return {
-    comments: tokens.map(([line]) => line),
-    suppressions: tokens.filter(([, text]) => text.startsWith(marker + ' ')).map(([line]) => line),
-  };
+  return Object.fromEntries(Object.entries(tokens).map(([parser, comments]) => [parser, {
+    comments: comments.map(([line]) => line),
+    suppressions: comments.filter(([, text]) => text.startsWith(marker + ' ')).map(([line]) => line),
+  }]));
 }
 
 async function trackerPositions(file, lines, source) {
@@ -89,7 +92,8 @@ async function qualify() {
         .map(({ line }) => line).sort((a, b) => a - b);
       checks.staged = staged?.filter(entry => entry.file === file).map(({ line }) => line);
       for (const [method, actual] of Object.entries({
-        ruby: checks.native.suppressions, tracker: checks.tracker, queue: checks.queue, staged: checks.staged,
+        ripper: checks.native.ripper.suppressions, prism: checks.native.prism.suppressions,
+        tracker: checks.tracker, queue: checks.queue, staged: checks.staged,
       })) assert.deepEqual(actual, found, `${file} / ${method}`);
       checks.pass = true;
     } catch (error) {
