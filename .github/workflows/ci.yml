@@ -2324,6 +2324,13 @@ jobs:
                 shell_eligibles = substr(shell_eligibles, 1, length(shell_frames))
                 shell_word = ""
               }
+              function shell_function_declarator(s, i, top) {
+                if (top !~ /^[cu]$/ || shell_top_mode() !~ /^[nb]$/) return 0
+                if (substr(shell_starts, length(shell_frames), 1) != "y" || substr(shell_eligibles, length(shell_frames), 1) != "y") return 0
+                if (shell_word !~ /^[A-Za-z_][A-Za-z0-9_]*$/) return 0
+                if (match(substr(s, i), /^[ \t]*\([ \t]*\)/)) return RLENGTH
+                return 0
+              }
               function shell_open_group(top) {
                 if (top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("f"); return }
                 if (top ~ /[cu]/ && substr(shell_starts, length(shell_frames), 1) == "y") {
@@ -2484,7 +2491,7 @@ jobs:
                 }
                 return here_count[depth] == 0
               }
-              function shell_mask_expansion_closers(s, initial_state, here_depth,    i, c, n, top, arithmetic, result, line_continues, redirect_end) {
+              function shell_mask_expansion_closers(s, initial_state, here_depth,    i, c, n, top, arithmetic, result, line_continues, redirect_end, width) {
                 shell_comment_index = 0
                 if (tolower(fname) !~ /\.(bash|ksh|sh|zsh)$/) { final_shell_state = ""; return s }
                 split(initial_state, state_parts, SUBSEP)
@@ -2529,7 +2536,11 @@ jobs:
                   if (c == "$" && substr(s, i + 1, 1) == "(") { shell_make_word_ineligible(); arithmetic = substr(s, i + 2, 1) == "("; shell_push(arithmetic ? "a" : "c"); shell_quote = ""; result = result c substr(s, i + 1, 1); if (arithmetic) result = result substr(s, i + 2, 1); i += (arithmetic ? 3 : 2); continue }
                   if (c == "$" && substr(s, i + 1, 1) == "{") { shell_make_word_ineligible(); shell_push("p"); shell_quote = ""; result = result c substr(s, i + 1, 1); i += 2; continue }
                   top = substr(shell_frames, length(shell_frames), 1)
-                  if (shell_word_boundary(c)) shell_finish_word()
+                  if (shell_word_boundary(c)) {
+                    width = shell_function_declarator(s, i, top)
+                    if (width) { shell_word = ""; result = result substr(s, i, width); i += width; continue }
+                    shell_finish_word()
+                  }
                   if (c == "(" && substr(s, i + 1, 1) == "(" && top != "p" && shell_quote == "") {
                     shell_push("m")
                     result = result "(("
