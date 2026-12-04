@@ -81,6 +81,9 @@ const outputProcessHeredocCase = "cat <<END\n$(\nprintf hello > >(\ncase b in\na
 const functionHeredocCase = "cat <<END\n$(\nchoose() { case b in\na) :;;\n" +
 	nestedCaseHeredocArm + nestedCaseHeredocMarker + "\n;;\nesac; }\nchoose\n)\nEND\n"
 
+const keywordFunctionHeredocCase = "cat <<END\n$(\nfunction render { case b in\na) :;;\n" +
+	nestedCaseHeredocArm + nestedCaseHeredocMarker + "\n;;\nesac; }; render\n)\nEND\n"
+
 const legacyShiftComment = "printf ready; " + nestedCaseHeredocMarker
 const legacyShiftSource = ": $[3 << true ]\n" + legacyShiftComment + "\ntrue\n"
 
@@ -103,6 +106,7 @@ func TestInlineSuppressionCheckRetainsCaseHeredocComments(t *testing.T) {
 		{"input process case", inputProcessHeredocCase, nestedCaseHeredocArm},
 		{"output process case", outputProcessHeredocCase, outputProcessHeredocArm},
 		{"function case", functionHeredocCase, nestedCaseHeredocArm},
+		{"keyword function case", keywordFunctionHeredocCase, nestedCaseHeredocArm},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

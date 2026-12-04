@@ -1902,10 +1902,13 @@ jobs:
                 function shell_word_starts_command() {
                   return substr(shell_starts, length(shell_frames), 1) == "y" && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() != "w" && shell_top_mode() !~ /^[pf]$/ && shell_word ~ /^(if|then|elif|else|while|until|do|!|\{)$/
                 }
-                function shell_unsupported_here_timed_case(s, pos, top) {
-                  return shell_word == "time" && top ~ /[cu]/ && shell_returns ~ /h/ &&
-                    substr(shell_starts, length(shell_frames), 1) == "y" && substr(shell_eligibles, length(shell_frames), 1) == "y" &&
-                    shell_top_mode() !~ /^[wpf]$/ && substr(s, pos) ~ /^[ \t]+(-p[ \t]+)?case([ \t]|$)/
+                function shell_unsupported_here_command(s, pos, top) {
+                  if (shell_word != "function" && shell_word != "time") return 0
+                  if (top !~ /[cu]/ || shell_returns !~ /h/ || shell_top_mode() ~ /^[wpf]$/ ||
+                      substr(shell_starts, length(shell_frames), 1) != "y" ||
+                      substr(shell_eligibles, length(shell_frames), 1) != "y") return 0
+                  return shell_word == "function" ||
+                    substr(s, pos) ~ /^[ \t]+(-p[ \t]+)?case([ \t]|$)/
                 }
                 function shell_finish_word() {
                   if (substr(shell_frames, length(shell_frames), 1) !~ /[cu]/ || (shell_word == "" && substr(shell_eligibles, length(shell_frames), 1) == "y")) return
@@ -2186,7 +2189,7 @@ jobs:
                     width = shell_legacy_arithmetic_width(s, i, c, top)
                     if (width) { result = result substr(s, i, width); i += width; continue }
                     if (shell_word_boundary(c)) {
-                      if (shell_unsupported_here_timed_case(s, i, top)) shell_here_invalid = 1
+                      if (shell_unsupported_here_command(s, i, top)) shell_here_invalid = 1
                       width = shell_function_declarator(s, i, top)
                       if (width) { shell_word = ""; result = result substr(s, i, width); i += width; continue }
                       shell_finish_word()
