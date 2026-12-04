@@ -1282,6 +1282,45 @@ func TestCIWorkflowPatchlessScanMatchesBoundedLexicalCases(t *testing.T) {
 	}
 }
 
+func TestCIWorkflowPatchlessScanChecksUnclassifiedSuffix(t *testing.T) {
+	t.Parallel()
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
+	varsBlock, loopBody := extractSuspectScanVarsAndLoop(t, gate)
+	const typeMarker = "// @" + "ts" + "-ignore"
+	const rubyMarker = "# " + "no" + "qa"
+	for _, fixture := range []struct {
+		file, prefix, suffix, marker string
+	}{
+		{"card.tsx", "const sample = `" + typeMarker + "`;\r\n", "const view = <Card title=\"%s\" />;\r\n", typeMarker},
+		{"notice.rb", "sample = %q{" + rubyMarker + "}\n", "message = <<~TEXT\n  '%s'\nTEXT\n", rubyMarker},
+	} {
+		t.Run(fixture.file, func(t *testing.T) {
+			for _, after := range []struct {
+				name, content, diagnostic string
+			}{
+				{"clean suffix", "ordinary text", ""},
+				{"marker-like suffix", fixture.marker, "Missing patch contains marker-like text beyond the protected lexical scan."},
+			} {
+				t.Run(after.name, func(t *testing.T) {
+					source := fixture.prefix + fmt.Sprintf(fixture.suffix, after.content)
+					lines := strings.Split(strings.TrimSuffix(source, "\n"), "\n")
+					patch := fmt.Sprintf("@@ -0,0 +1,%d @@\n+%s", len(lines), strings.Join(lines, "\n+"))
+					output, err := runSuspectScan(t, varsBlock, loopBody, fixture.file, patch, source)
+					if err != nil || output != "" {
+						t.Fatalf("expected no suspect line with a present patch, got %v: %q", err, output)
+					}
+					runPatchlessGateFixture(t, gate.Run, patchlessGateCase{
+						status: "modified", filename: fixture.file, source: source,
+						protectedClassifier: true, diagnostic: after.diagnostic,
+					})
+				})
+			}
+		})
+	}
+}
+
 type patchlessGateCase struct {
 	name, status, filename, source, diagnostic                   string
 	headChangesOnRead                                            string
@@ -1377,7 +1416,7 @@ esac
 		if !tc.classifierUnavailable {
 			detector := readFile(t, "inline_suppression_tracker.js")
 			if tc.legacyClassifier {
-				detector = "module.exports.testables = {scanFullFileMarkers() { return []; }};"
+				detector = "module.exports.testables = {usesLexicalCommentScan() { return true; }, scanFullFileMarkers() { return []; }};"
 			}
 			writeFile(t, env["DETECTOR_RESPONSE"], baseClassifierContents(t, detector))
 		}
