@@ -1251,7 +1251,7 @@ function rubyBindingSlashEnd(content, index, state) {
   const end = regexLiteralEnd(content, index);
   // An uncertain command regex can also be division on either side of a
   // scope change. Bindings from before that span may no longer be in scope.
-  if (end !== undefined && (end - index > 1024 || /;[ \t]*(?:end|def|class|module)\b/u.test(content.slice(index + 1, end)))) {
+  if (end !== undefined && (end - index > 1024 || /\b(?:end|def|class|module)\b/u.test(content.slice(index + 1, end)))) {
     state.locals.clear();
   }
   return end;
