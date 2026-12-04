@@ -384,6 +384,20 @@ test('trusted tracker and tree verifier distinguish language comments from liter
       'const end = "*/";',
       '}',
     ], found: [2] },
+    { file: 'assertion-division.ts', lines: [
+      'const value: number | undefined = 4; const ratio = value! / 2; // note `',
+      `const keep = true; ${js}`,
+      'const text = `fixture`;',
+    ], found: [2] },
+    { file: 'html-like-comment.js', lines: [
+      '<!-- /*',
+      `const keep = true; ${js}`,
+      'const end = "*/";',
+    ], found: [2] },
+    { file: 'literal-before-division.js', lines: [
+      `const ratio = /[/*]//2; ${js}`,
+      'const end = "*/";',
+    ], found: [1] },
     { file: 'raw.go', lines: ['package sample', 'const a = `text ' + slash + '`', 'const b = `trailing\\` ' + slash], found: [3] },
     {
       file: 'percent.rb',
