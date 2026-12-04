@@ -180,7 +180,7 @@ class BenchmarkTransitionTest(unittest.TestCase):
         with self.assertRaisesRegex(transition.TransitionError, "must be an ancestor"):
             transition.verify_transition(self.repo, base, unrelated)
 
-    def report_inputs(self, base, head, **changes):
+    def report_inputs(self, base, head, *, script=SCRIPT, admit=False, **changes):
         profile = json.dumps(transition.REPORT_GO_PROFILE)
         flags = {
             "package": transition.REPORT_PACKAGE,
@@ -197,8 +197,10 @@ class BenchmarkTransitionTest(unittest.TestCase):
         }
         flags.update(changes)
         arguments = [f"--{name}={value}" for name, value in flags.items()]
+        if admit:
+            arguments.append("--admit")
         return subprocess.run(
-            [sys.executable, str(SCRIPT), "report-inputs", "--repo", str(self.repo), base, head, *arguments],
+            [sys.executable, str(script), "report-inputs", "--repo", str(self.repo), base, head, *arguments],
             capture_output=True, text=True, check=False,
         )
 
@@ -325,3 +327,49 @@ class BenchmarkTransitionTest(unittest.TestCase):
                 base, head, _ = self.install_certificate(version=2, qualification=proof)
                 with self.assertRaisesRegex(transition.TransitionError, diagnostic):
                     transition.verify_transition(self.repo, base, head, require_qualification=True)
+
+    def test_report_admission_subprocess_reads_the_verifier_from_the_fixture_base(self):
+        if not all(Path(f"/usr/bin/{compiler}").is_file() for compiler in ("gcc", "g++")):
+            self.skipTest("native C toolchain paths are unavailable")
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        scratch_path = Path(scratch.name)
+        go = scratch_path / "go"
+        go.write_bytes(b"fixture Go launcher\n")
+        tools = scratch_path / "tools"
+        tools.mkdir()
+        for name in ("compile", "link", "asm", "cgo"):
+            (tools / name).write_bytes(f"fixture Go {name}\n".encode("ascii"))
+        verifier_path = "scripts/benchmark_transition.py"
+        self.git("checkout", "--detach", self.initial)
+        self.write(verifier_path, SCRIPT.read_text(encoding="utf-8"))
+        self.initial = self.commit("install verifier in the fixture base")
+        self.git("cherry-pick", self.move)
+        self.move = self.head()
+        proof = self.qualification()
+        for channel in proof["channels"].values():
+            channel["toolchain_sha256"] = transition.report_tools(str(go), str(tools))
+        base, head, _ = self.install_certificate(version=2, qualification=proof)
+        verifier = scratch_path / "protected-verifier.py"
+        verifier.write_bytes(self.git("cat-file", "blob", f"{base}:{verifier_path}"))
+        profile = json.dumps(dict(transition.REPORT_GO_PROFILE, GOTOOLDIR=str(tools)))
+        options = {
+            "script": verifier,
+            "base-go-profile": profile,
+            "head-go-profile": profile,
+            "go-bin": str(go),
+            "runner-image": "ubuntu26",
+            "runner-image-version": "20261129.15.1",
+        }
+        # A committed fixture supplies the source boundary for this subprocess.
+        # The production caller still authenticates the live protected ref.
+        result = self.report_inputs(base, head, admit=True, **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["qualification_artifacts"]["allocations"], proof["channels"]["stable"]["allocations"])
+
+        self.write("unreviewed.txt", "new tracked input\n")
+        changed = self.commit("change the candidate outside the qualified pair")
+        rejected = self.report_inputs(base, changed, admit=True, **options)
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertIn("candidate snapshot differs", rejected.stderr)

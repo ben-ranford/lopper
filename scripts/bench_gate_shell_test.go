@@ -91,6 +91,132 @@ func TestBenchGatePreservesPackageSplittingAndCleansFailedRun(t *testing.T) {
 	}
 }
 
+func TestBenchGateKeepsLookupDiagnosticsOutOfPackageNames(t *testing.T) {
+	t.Parallel()
+
+	for _, fixture := range []struct {
+		name        string
+		expect      string
+		diagnostic  string
+		lookupFails bool
+		moveHarness bool
+	}{
+		{
+			name:       "same workload measures despite download notice",
+			expect:     "0",
+			diagnostic: "go: downloading example.invalid/fixture v1.0.0",
+		},
+		{
+			name:        "failed lookup preserves its diagnostic",
+			expect:      "2",
+			diagnostic:  "fixture module lookup failed",
+			lookupFails: true,
+		},
+		{
+			name:        "unreviewed helper move still requires approval",
+			expect:      "2",
+			diagnostic:  "does not match the resolved head harness fingerprint",
+			moveHarness: true,
+		},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			repo, benchVars := newColdLookupBenchGateFixture(t, fixture.lookupFails, fixture.moveHarness)
+			exitCode := 0
+			if fixture.expect == "2" {
+				exitCode = 2
+			}
+			output, _ := runMakeTargetInDirExpectExitCode(t, repo, "bench-gate", benchVars, exitCode)
+			if !strings.Contains(output, fixture.diagnostic) {
+				t.Fatalf("benchmark gate did not report %q:\n%s", fixture.diagnostic, output)
+			}
+			if strings.Contains(output, "could not be resolved from package 'go: downloading") {
+				t.Fatalf("download diagnostic became a package name:\n%s", output)
+			}
+			var summaryFields []string
+			if fixture.expect == "0" {
+				summaryFields = []string{"BenchmarkColdLookup", "Base benchmarks: 1", "Head benchmarks: 1"}
+			} else if fixture.lookupFails {
+				summaryFields = []string{"head benchmark package targets could not be resolved"}
+			}
+			assertMemoryBenchArtifacts(t, repo, fixture.expect+"\n", summaryFields, nil)
+		})
+	}
+}
+
+func newColdLookupBenchGateFixture(t *testing.T, lookupFails, moveHarness bool) (string, map[string]string) {
+	t.Helper()
+
+	repo, benchVars := newBenchGateShellFixture(t)
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("resolve Go executable: %v", err)
+	}
+	if !filepath.IsAbs(goBin) {
+		t.Fatalf("expected absolute Go executable, got %q", goBin)
+	}
+	cache, err := callerGoCache()
+	if err != nil {
+		t.Fatalf("resolve benchmark fixture Go cache: %v", err)
+	}
+	home := t.TempDir()
+	failure := ""
+	if lookupFails {
+		failure = "printf '%s\\n' 'example.invalid/partial'\n  printf '%s\\n' 'fixture module lookup failed' >&2\n  exit 7\n"
+	}
+	writeExecutableFile(t, benchVars["GO_BIN"], `#!/bin/sh
+set -eu
+if [ "$#" -eq 2 ] && [ "$1" = list ] && [ "$2" = ./benchpkg ]; then
+  printf '%s\n' 'go: downloading example.invalid/fixture v1.0.0' >&2
+  `+failure+`fi
+exec `+shellQuote(goBin)+` "$@"
+`)
+	benchVars["GOENV"] = "off"
+	benchVars["GOWORK"] = "off"
+	benchVars["GOPROXY"] = "off"
+	benchVars["HOME"] = home
+	benchVars["GOCACHE"] = cache
+	benchVars["GOMODCACHE"] = filepath.Join(home, "module-cache")
+	benchVars["GITHUB_EVENT_NAME"] = ""
+	benchVars["BENCH_COUNT"] = "1"
+	benchVars["BENCH_TIME"] = "1000x"
+	writeFile(t, filepath.Join(repo, "go.mod"), "module github.com/ben-ranford/lopper\n\ngo 1.26.0\n")
+	writeBenchGateSafeioStub(t, repo)
+	writeFile(t, filepath.Join(repo, "tools", "benchdelta", "main.go"), readConfig(t, "tools/benchdelta/main.go"))
+	const benchmark = `package benchpkg
+
+import "testing"
+
+var allocated []byte
+
+func BenchmarkColdLookup(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		allocated = allocateBenchData()
+	}
+}
+`
+	benchmarkPath := filepath.Join(repo, "benchpkg", "bench_test.go")
+	writeFile(t, benchmarkPath, benchmark)
+	helperPath := filepath.Join(repo, "benchpkg", "helper_test.go")
+	writeFile(t, helperPath, "package benchpkg\n\nfunc allocateBenchData() []byte { return make([]byte, 32) }\n")
+	runGitCommand(t, repo, "add", "go.mod", "internal", "tools", "benchpkg")
+	runGitCommand(t, repo, "commit", "-m", "add offline benchmark fixture")
+	if moveHarness {
+		writeFile(t, filepath.Join(repo, "benchpkg", "render", "alloc.go"), "package render\n\nfunc Allocate() []byte { return make([]byte, 32) }\n")
+		writeFile(t, helperPath, `package benchpkg
+
+import "github.com/ben-ranford/lopper/benchpkg/render"
+
+func allocateBenchData() []byte { return render.Allocate() }
+`)
+	} else {
+		writeFile(t, filepath.Join(repo, "README.md"), "head\n")
+	}
+	runGitCommand(t, repo, "add", "README.md", "benchpkg")
+	runGitCommand(t, repo, "commit", "-m", "prepare the comparison revision")
+	benchVars["MEMORY_BENCH_BASE"] = "HEAD~1"
+	return repo, benchVars
+}
+
 func newBenchGateShellFixture(t *testing.T) (string, map[string]string) {
 	t.Helper()
 

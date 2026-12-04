@@ -368,6 +368,12 @@ report_transition_go_profile() {
 	report_transition_go "report benchmark Go configuration" env -json \
 		GOVERSION GOOS GOARCH GOHOSTOS GOHOSTARCH GOAMD64 CGO_ENABLED GOENV GOWORK GOEXPERIMENT GOFLAGS GOTOOLCHAIN GOTOOLDIR;
 };
+prefetch_reviewed_report_modules() (
+	cd "$base_tree" &&
+		report_transition_go "reviewed base module download" mod download &&
+		report_transition_go "reviewed base module verification" mod verify &&
+		report_git diff --no-ext-diff --quiet "$base_commit" -- go.mod go.sum
+);
 report_transition_godebug() {
 	report_transition_go "report benchmark GODEBUG defaults" list -test \
 		-f '{{if eq .ImportPath "github.com/ben-ranford/lopper/internal/report.test"}}found:{{.DefaultGODEBUG}}{{end}}' \
@@ -484,6 +490,12 @@ if prepare_reviewed_report && mkdir "$bench_dir/home" &&
 	report_git -c core.hooksPath=/dev/null worktree add --detach "$bench_dir/head" "$report_head" >/dev/null; then
 	head_tree="$bench_dir/head";
 	report_prepared=1;
+	if ! report_git -c core.hooksPath=/dev/null worktree add --detach "$base_tree" "$base_commit" >/dev/null; then
+		fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
+	fi;
+	if ! prefetch_reviewed_report_modules; then
+		fail_invalid_memory_gate "reviewed base modules could not be downloaded and verified with the committed inputs.";
+	fi;
 fi;
 benchmark_harness_selector_bin="$bench_dir/benchharness";
 benchmark_harness_selector_src="$bench_dir/benchharness.go";
@@ -1624,7 +1636,7 @@ set --;
 for bench_package_target in $MEMORY_BENCH_PACKAGES; do
 	set -- "$@" "$bench_package_target";
 done;
-if ! (cd "$head_tree" && GOFLAGS=-buildvcs=false run_validated_go "head benchmark package resolution" list "$@") > "$bench_packages_tmp" 2>&1; then
+if ! (cd "$head_tree" && GOFLAGS=-buildvcs=false run_validated_go "head benchmark package resolution" list "$@") > "$bench_packages_tmp"; then
 	cat "$bench_packages_tmp";
 	fail_invalid_memory_gate "head benchmark package targets could not be resolved.";
 fi;
@@ -1657,11 +1669,7 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; 
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
 	printf "  %s\n" "$definition_metadata";
 done < "$bench_definitions_tmp";
-if [ "$report_prepared" = "1" ]; then
-	if ! report_git -c core.hooksPath=/dev/null worktree add --detach "$base_tree" "$base_commit" >/dev/null; then
-		fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
-	fi;
-elif ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit" >/dev/null); then
+if [ "$report_prepared" != "1" ] && ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit" >/dev/null); then
 	fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
 fi;
 report_receipt="";
