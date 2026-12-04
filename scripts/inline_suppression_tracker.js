@@ -1873,8 +1873,8 @@ function scanHereDocumentBody(lines, document, layout, trustedData, depth) {
   }
 }
 
-function declaresTopLevelCat(line, state) {
-  if (state.quote || state.frames?.length || state.lineContinues) return false;
+function declaresTopLevelCat(line, state, depth) {
+  if (depth !== 0 || state.quote || state.frames?.length || state.lineContinues) return false;
   return /^[ \t]*cat[ \t]*\([ \t]*\)/.test(line) ||
     /^[ \t]*function[ \t]+cat(?:[ \t]*(?:[({]|$)|[ \t]+#)/.test(line);
 }
@@ -1887,7 +1887,7 @@ function scanShellSourceRange(lines, start, limit, initialState, layout, depth =
     cursor += 1;
     const line = lines[index];
     const kind = layout.payload.get(index);
-    if (depth === 0 && declaresTopLevelCat(line, state)) layout.localCat = true;
+    layout.localCat ||= declaresTopLevelCat(line, state, depth);
     const scan = scanShellLine(line, state, true, kind === 'trusted');
     state = scan.state;
     layout.incomplete ||= Boolean(state.unresolvedHereDocument);
