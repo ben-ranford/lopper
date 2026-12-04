@@ -442,6 +442,19 @@ test('literal cat heredocs are data; shell interpreter heredocs and active follo
   assert.throws(() => scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\n"), /unterminated/);
 });
 
+test('shared header extension preserves C comments around possible C++ raw literals', () => {
+  const sonar = 'NO' + 'SONAR';
+  const marker = 'NO' + 'LINT';
+  const cpp = [
+    `const char *s = R"(quoted " /* explanation ${sonar} */ )";`,
+    `const char *t = u8R"tag(quoted " /* explanation ${sonar} */ )tag";`,
+    `int real; /* explanation ${sonar} */`,
+  ].join('\n');
+  const c = `#define R\nconst char *s = R"(prefix " /* ${marker} */ "suffix)";`;
+  assert.deepEqual(scan('fixture.h', cpp).map(({ line }) => line), [3]);
+  assert.deepEqual(scan('fixture.h', c).map(({ line }) => line), [2]);
+});
+
 test('embedded native clang-tidy block directives keep their physical rows', () => {
   const clang = 'NO' + 'LINT';
   for (const path of ['example.c', 'example.cpp', 'example.hpp']) {

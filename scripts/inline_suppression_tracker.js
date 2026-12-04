@@ -889,7 +889,7 @@ function markerStartAfterPrefix(content, index, prefix) {
 
 const JAVASCRIPT_EXTENSIONS = new Set(['cjs', 'js', 'jsx', 'mjs', 'ts', 'tsx']);
 const C_FAMILY_EXTENSIONS = new Set(['c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
-const CPP_RAW_EXTENSIONS = new Set(['cc', 'cpp', 'cxx', 'hh', 'hpp']);
+const CPP_RAW_EXTENSIONS = new Set(['cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
 const REGEX_PREFIX_WORDS = new Set(['case', 'delete', 'in', 'instanceof', 'new', 'return', 'throw', 'typeof', 'void']);
 const JAVASCRIPT_CONTROL_WORDS = new Set(['catch', 'for', 'if', 'switch', 'while', 'with']);
 const JAVASCRIPT_BLOCK_WORDS = new Set(['do', 'else', 'finally', 'try']);
@@ -1251,7 +1251,9 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   if (rubyNext !== undefined) return rubyNext;
   const rawEnd = rawLiteralEnd(content, index, extension);
   if (rawEnd !== undefined) {
-    onData(index, rawEnd);
+    // A .h file can also be C. Skip speculative C++ findings but retain any
+    // comment that the existing scanner found inside the ambiguous span.
+    if (extension !== 'h') onData(index, rawEnd);
     return rawEnd;
   }
   const literalEnd = sourceLiteralEnd(content, position, extension, frame);
