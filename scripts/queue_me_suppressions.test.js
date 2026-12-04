@@ -259,6 +259,20 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       method, 'def probe(', '  q = (3)', ')', '  [4] in [decoy]',
       '  ratio = decoy %q; ' + marker, '  ;', 'end', 'text = decoy %q!"!', marker,
     ], [6, 10]],
+    ['division-crosses-method-end', [
+      method, 'def probe; [4] in [decoy]; value = 8; x = value /2; end; y = 8 /2',
+      'text = decoy %q!"!', marker,
+    ], [4]],
+    ['proven-regex-keeps-bindings', [
+      'q = 3; [4] in [n]; value = /; end;/; ratio = n %q; ' + marker, ';',
+    ], [1]],
+    ['endless-delimiter-character', [
+      method, 'def probe = ([4] in [decoy]; puts ?{)', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['endless-remainder-after-character', [
+      method, 'def probe = ([4] in [decoy]; puts ?{; q = 3;',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [3, 6]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

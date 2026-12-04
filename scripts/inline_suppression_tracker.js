@@ -1234,25 +1234,40 @@ function observeRubyStatementBoundary(content, position, state) {
   return true;
 }
 
-function rubyBindingLiteralEnd(content, index) {
+function rubyBindingSlashEnd(content, index, state) {
+  if (rubyValueContext(content, index)) return regexLiteralEnd(content, index);
+  if (!/[ \t]/u.test(content[index - 1] ?? '') || /\s/u.test(content[index + 1] ?? ' ')) return undefined;
+  const end = regexLiteralEnd(content, index);
+  // An uncertain command regex can also be division on either side of a
+  // scope change. Bindings from before that span may no longer be in scope.
+  if (end !== undefined && (end - index > 1024 || /;[ \t]*(?:end|def|class|module)\b/u.test(content.slice(index + 1, end)))) {
+    state.locals.clear();
+  }
+  return end;
+}
+
+function rubyBindingLiteralEnd(content, index, state) {
+  if (content[index] === '?' && sourceTokenBoundary(content, index)) {
+    const character = matchAt(RUBY_PATTERN_CHARACTER, content, index)?.[0];
+    return character ? index + character.length : undefined;
+  }
   if (content[index] === '`' && /[ \t]/u.test(content[index - 1] ?? ' ')) {
     return escapedLiteralEnd(content, index, false, true);
   }
-  if (content[index] !== '/') return undefined;
-  const command = ' \t'.includes(content[index - 1] ?? '') && !/\s/u.test(content[index + 1] ?? ' ');
-  // An ambiguous slash can hide source text from binding inference. Leave
-  // comment detection to the repository's existing Ruby scanner.
-  return command || rubyValueContext(content, index) ? regexLiteralEnd(content, index) : undefined;
+  return content[index] === '/' ? rubyBindingSlashEnd(content, index, state) : undefined;
 }
 
 function observeRubyBinding(content, position, state) {
   const { index } = position;
   const char = content[index];
   if (index < state.ignoreThrough || observeRubyStatementBoundary(content, position, state)) return;
+  const literalEnd = rubyBindingLiteralEnd(content, index, state);
+  if (literalEnd !== undefined) {
+    state.ignoreThrough = literalEnd;
+    return;
+  }
   if (rubyContinuationMarker(content, index, char)) position.rubyContinuation = index;
   observeRubyContainer(content, index, char, state);
-  const literalEnd = rubyBindingLiteralEnd(content, index);
-  if (literalEnd !== undefined) state.ignoreThrough = literalEnd;
   if (!'=bcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   const before = content.slice(Math.max(state.statement, index - 1024), index);
