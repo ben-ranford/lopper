@@ -83,6 +83,12 @@ func TestCIWorkflowSuspectScanUsesCompleteHereDocument(t *testing.T) {
 			want:  "build.sh\x015\x01" + nestedCaseHeredocArm + marker + "\n",
 		},
 		{
+			name:  "legacy arithmetic shift retains the next comment",
+			patch: "@@ -2 +2 @@\n-old\n+" + legacyShiftComment + "\n",
+			blob:  legacyShiftSource,
+			want:  "build.sh\x012\x01" + legacyShiftComment + "\n",
+		},
+		{
 			name: "outer redirect waits for the command substitution to close",
 			patch: "@@ -2 +2 @@\n-old command\n+printf /dev/null; " + marker + "\n" +
 				"@@ -4 +4 @@\n-old body\n+data; " + marker + "\n",
@@ -186,6 +192,8 @@ func TestCIWorkflowPatchlessScanUsesCompleteHereDocument(t *testing.T) {
 			source: outputProcessHeredocCase, diagnostic: "could not establish complete marker evidence"},
 		{name: "function case", filename: "build.sh", status: "modified",
 			source: functionHeredocCase, diagnostic: "could not establish complete marker evidence"},
+		{name: "legacy arithmetic shift", filename: "build.sh", status: "modified",
+			source: legacyShiftSource, diagnostic: "could not establish complete marker evidence"},
 		{name: "argument comment with pending outer redirect", filename: "build.sh", status: "modified",
 			source: ownedHeredocSource, diagnostic: "could not establish complete marker evidence"},
 		{name: "only the outer body contains a marker", filename: "build.sh", status: "modified",

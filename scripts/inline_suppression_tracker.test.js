@@ -746,6 +746,21 @@ test('here-document classification follows ordinary Bash data and command substi
   }
 });
 
+test('legacy Bash shifts keep comments and allow real following heredocs', () => {
+  const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
+    input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+  });
+  const marker = '#no' + 'lint';
+  const shell = "printf '%s\\n' $[3 << true ]\nprintf ready; # ordinary comment\ntrue\n";
+  assert.equal(run(shell), '3\nready');
+  assert.deepEqual(testables.scanFullFileMarkers(shell.replace('# ordinary comment', marker), 'build.sh'), [2]);
+
+  const controls = "numbers=(2); cat <<END\n$[numbers[0] << 1]\ndata; # ordinary comment\nEND\n: # final comment\n";
+  assert.equal(run(controls), '4\ndata; # ordinary comment\n');
+  const withMarkers = controls.replace('# ordinary comment', marker).replace('# final comment', marker);
+  assert.deepEqual(testables.scanFullFileMarkers(withMarkers, 'build.sh'), [5]);
+});
+
 test('continued here-document bodies retain potential comments at their physical locations', () => {
   const marker = '#no' + 'lint';
   const executable = 'cat <<END\n$\\\n(\nprintf hello; ' + marker + '\n)\nEND\n: ' + marker + '\n';

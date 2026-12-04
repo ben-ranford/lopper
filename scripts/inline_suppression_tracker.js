@@ -396,6 +396,22 @@ function shellExpansionWidth(content, index, state) {
   return kind === 'arithmetic' ? 3 : 2;
 }
 
+// Keep shifts inside Bash's bracket arithmetic out of the redirection scan.
+function legacyShellArithmeticWidth(content, index, state) {
+  const char = content[index];
+  const frame = state.frames.at(-1);
+  if (char === '$' && content[index + 1] === '[') {
+    makeShellWordIneligible(state);
+    enterShellExpansion(state, 'legacy-arithmetic');
+    return 2;
+  }
+  if (frame?.kind !== 'legacy-arithmetic' || state.quote) return undefined;
+  if (char === '[') enterShellExpansion(state, 'legacy-arithmetic');
+  else if (char === ']') closeShellFrame(state, frame);
+  else return undefined;
+  return 1;
+}
+
 function closeShellFrame(state, frame) {
   if (frame.pendingHereDocuments) state.unresolvedHereDocument = true;
   state.frames.pop();
@@ -526,7 +542,8 @@ function advanceShellSyntax(content, index, state, expansionClosers) {
     enterShellExpansion(state, 'arithmetic-command');
     return 2;
   }
-  return shellExpansionWidth(content, index, state) ?? advanceShellFrame(content, index, state, expansionClosers);
+  return legacyShellArithmeticWidth(content, index, state) ?? shellExpansionWidth(content, index, state) ??
+    advanceShellFrame(content, index, state, expansionClosers);
 }
 
 function takeShellHereDocuments(state, lineContinues) {

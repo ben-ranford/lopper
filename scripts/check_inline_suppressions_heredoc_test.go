@@ -81,6 +81,17 @@ const outputProcessHeredocCase = "cat <<END\n$(\nprintf hello > >(\ncase b in\na
 const functionHeredocCase = "cat <<END\n$(\nchoose() { case b in\na) :;;\n" +
 	nestedCaseHeredocArm + nestedCaseHeredocMarker + "\n;;\nesac; }\nchoose\n)\nEND\n"
 
+const legacyShiftComment = "printf ready; " + nestedCaseHeredocMarker
+const legacyShiftSource = ": $[3 << true ]\n" + legacyShiftComment + "\ntrue\n"
+
+func TestInlineSuppressionCheckRetainsCommentAfterLegacyShift(t *testing.T) {
+	t.Parallel()
+	const tracked = legacyShiftComment + " rationale=temporary shell parser mismatch; owner=@security; remove-when=parser fixed"
+	before := strings.Replace(legacyShiftSource, legacyShiftComment, "printf waiting;", 1)
+	after := strings.Replace(legacyShiftSource, legacyShiftComment, tracked, 1)
+	assertSuppressionDetectedWithContext(t, "build.sh", before, after, tracked)
+}
+
 func TestInlineSuppressionCheckRetainsCaseHeredocComments(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, source, arm string }{
