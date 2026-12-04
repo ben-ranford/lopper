@@ -40,12 +40,12 @@ func TestCIWorkflowSuspectScanUsesCompleteHereDocument(t *testing.T) {
 		},
 		{
 			name: "inner redirect consumes its own body while outer redirect remains pending",
-			patch: "@@ -3 +3 @@\n-old inner body\n+inner; " + marker + "\n" +
-				"@@ -5 +5 @@\n-old command\n+printf /dev/null; " + marker + "\n" +
-				"@@ -7 +7 @@\n-old outer body\n+outer; " + marker + "\n",
+			patch: "@@ -2 +2 @@\n-old inner body\n+inner; " + marker + "\n" +
+				"@@ -4 +4 @@\n-old command\n+printf /dev/null; " + marker + "\n" +
+				"@@ -6 +6 @@\n-old outer body\n+outer; " + marker + "\n",
 			blob: "cat <<OUTER \"$(cat <<'INNER' >/dev/null\ninner; " + marker +
 				"\nINNER\nprintf /dev/null; " + marker + "\n)\"\nouter; " + marker + "\nOUTER\n",
-			want: "build.sh\x015\x01printf /dev/null; " + marker + "\n",
+			want: "build.sh\x014\x01printf /dev/null; " + marker + "\n",
 		},
 		{
 			name:  "continued opener retains exact executable comment row",

@@ -382,14 +382,20 @@ test('nested cases in an unquoted here-document leave the outer arm executable',
 
 test('a pending outer here-document does not hide a real comment inside an argument', async () => {
   const marker = '#no' + 'lint';
-  const source = 'cat <<END "$(\nprintf /dev/null; ' + marker +
-    `\n)"\ndata\nEND\ncat <<'LITERAL'\ntext; ` + marker + '\nLITERAL\n';
+  const quoted = 'cat <<END "$(\nprintf /dev/null; ' + marker + '\n)"\ndata\nEND\n';
+  const hold = /possible suppression in executable string interpolation in build\.sh/;
+  assert.throws(() => scan('build.sh', quoted), hold);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': quoted }).args), hold);
+
+  const literal = `cat <<'LITERAL'\ntext; ${marker}\nLITERAL\n`;
+  const source = 'cat <<END $(\nprintf /dev/null; ' + marker + '\n)\ndata\nEND\n' + literal;
   assert.deepEqual(scan('build.sh', source).map(({ line }) => line), [2]);
   await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), /build\.sh:2/);
+  assert.deepEqual(scan('build.sh', literal), []);
 
-  const nested = `cat <<OUTER "$(cat <<'INNER' >/dev/null\ninner\nINNER\nprintf /dev/null; ` +
-    marker + '\n)"\nouter\nOUTER\n';
-  assert.deepEqual(scan('build.sh', nested).map(({ line }) => line), [5]);
+  const nested = `cat <<OUTER $(cat <<'INNER' >/dev/null\ninner\nINNER\nprintf /dev/null; ` +
+    marker + '\n)\nouter\nOUTER\n';
+  assert.deepEqual(scan('build.sh', nested).map(({ line }) => line), [4]);
 
   // The outer cat has an argument, so its body remains ambiguous to the queue.
   const ambiguous = source.replace('data\n', 'data; ' + marker + '\n');

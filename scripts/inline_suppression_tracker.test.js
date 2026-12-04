@@ -803,7 +803,7 @@ test('here-document bodies begin at the newline of their owning command', () => 
   const markedBody = reviewSource.replace('data\n', 'data; ' + marker + '\n');
   const nested = `cat <<OUTER "$(cat <<'INNER' >/dev/null\ninner; ` + marker +
     '\nINNER\nprintf /dev/null; ' + marker + '\n)"\nouter; ' + marker + '\nOUTER\n';
-  for (const [source, locations] of [[reviewSource, [2]], [markedBody, [2]], [nested, [5]]]) {
+  for (const [source, locations] of [[reviewSource, [2]], [markedBody, [2]], [nested, [4]]]) {
     assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
       input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
     }), '', source);
