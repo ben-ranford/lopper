@@ -1129,7 +1129,7 @@ function observeRubyBindingBoundary(content, index, word, before, state) {
   }
   if (word !== 'end') return;
   state.forHeaderDepth = undefined;
-  if (!state.control) state.locals.clear();
+  state.locals.clear();
   if (state.control?.word === 'begin') state.rightward = index + word.length;
   state.control = undefined;
 }
