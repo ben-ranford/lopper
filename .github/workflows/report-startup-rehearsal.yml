@@ -1,0 +1,62 @@
+name: report startup qualification
+
+on:
+  push:
+    branches:
+      - bug/2091-hosted-startup-qualification
+
+permissions: {}
+
+jobs:
+  observe:
+    name: Report startup (${{ matrix.channel }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, rolling]
+    env:
+      BASE_REVISION: 3dd83da0a81dde3e90e51c31ba2ce38bf2363967
+      HEAD_REVISION: 5d722edb4c66a1cc287021e931ce3dcabdf00f6b
+      CHANNEL: ${{ matrix.channel }}
+    steps:
+      - name: Check out qualification tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: qualification
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_REVISION }}
+          path: before
+          persist-credentials: false
+      - name: Check out the report move
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_REVISION }}
+          path: after
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: before/go.mod
+          cache: false
+      - name: Verify snapshot identity fixtures
+        working-directory: qualification
+        run: python3 -B -m unittest -v scripts/benchmark_transition_test.py
+      - name: Compare actual report startup
+        run: |
+          python3 -B qualification/scripts/report_startup_qualification.py \
+            --go "$(command -v go)" --channel "$CHANNEL" \
+            --base before --base-revision "$BASE_REVISION" \
+            --head after --head-revision "$HEAD_REVISION" > "$RUNNER_TEMP/report-startup.json"
+      - name: Preserve observations
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: report-startup-${{ matrix.channel }}
+          path: ${{ runner.temp }}/report-startup.json
+          if-no-files-found: error
