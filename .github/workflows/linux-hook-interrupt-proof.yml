@@ -1,0 +1,96 @@
+name: Linux hook interrupt comparison
+
+on:
+  push:
+    branches:
+      - bug/1905-linux-hook-interrupt-proof
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Linux hook interrupt (${{ matrix.subject }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - subject: Alpine PR
+            revision: 3086b07daf527df09d3a15f42575609d5f2c2a00
+            expect: fail
+          - subject: preflight custody PR 2075
+            revision: 5b902d0d7e85a24b35e0004f396fa0bf122e5ac0
+            expect: pass
+    env:
+      HEAD: ${{ matrix.revision }}
+      EXPECTED_CUSTODY: ${{ matrix.expect }}
+      WITNESS: 5b902d0d7e85a24b35e0004f396fa0bf122e5ac0
+      BUILD_CHANNEL: rolling
+    steps:
+      - name: Check out the exact subject
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record subject and tools
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD"
+          git show -s --format='%H %T'
+          git rev-parse HEAD:scripts/hook-config-preflight.sh
+          git rev-parse HEAD:scripts/pre_commit_hook_preflight_timeout_test.go
+          cat /etc/os-release
+          bash --version
+          cmp --version
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Repeat the original test with rolling linkage and atomic coverage
+        id: stock
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/hook-proof"
+          go test -json -count=8 -timeout=9m -covermode=atomic \
+            -ldflags '-X github.com/ben-ranford/lopper/internal/version.buildChannel=rolling' \
+            ./scripts -run '^TestHooksInstallInterruptCleansPreflightAndRollsBackState$' \
+            | tee "$RUNNER_TEMP/hook-proof/stock.jsonl"
+      - name: Apply only the existing deterministic witness
+        if: ${{ !cancelled() }}
+        run: |
+          git fetch --no-tags origin "$WITNESS"
+          git show "$WITNESS:scripts/hook_preflight_timeout_unix_test.go" > scripts/hook_preflight_timeout_unix_test.go
+          test "$(git hash-object scripts/hook_preflight_timeout_unix_test.go)" = "$(git rev-parse "$WITNESS:scripts/hook_preflight_timeout_unix_test.go")"
+          test "$(git hash-object scripts/hook-config-preflight.sh)" = "$(git rev-parse HEAD:scripts/hook-config-preflight.sh)"
+      - name: Check ownership when the comparison is interrupted twice
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          folder="$RUNNER_TEMP/hook-proof"
+          status=0
+          go test -json -count=3 -timeout=3m -covermode=atomic \
+            -ldflags '-X github.com/ben-ranford/lopper/internal/version.buildChannel=rolling' \
+            ./scripts -run '^TestHookPreflightRepeatedOwnershipInterruptCleansAnchor$' \
+            > "$folder/custody.jsonl" || status=$?
+          jq -rs '.[] | select(.Test and (.Action == "pass" or .Action == "fail" or .Action == "output")) | .Output // (.Action + " " + .Test)' "$folder/custody.jsonl"
+          expected=3
+          if [[ "$EXPECTED_CUSTODY" == fail ]]; then
+            test "$status" -eq 1
+            jq -es --argjson count "$expected" '[.[]|select(.Action=="fail" and .Test=="TestHookPreflightRepeatedOwnershipInterruptCleansAnchor")]|length == $count' "$folder/custody.jsonl"
+            jq -es --argjson count "$expected" '[.[]|select(.Action=="output" and (.Output|test("owned anchor [0-9]+ survived interruption")))]|length == $count' "$folder/custody.jsonl"
+          else
+            test "$status" -eq 0
+            jq -es --argjson count "$expected" '[.[]|select(.Action=="pass" and .Test=="TestHookPreflightRepeatedOwnershipInterruptCleansAnchor")]|length == $count' "$folder/custody.jsonl"
+          fi
+      - name: Preserve test receipts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: linux-hook-${{ matrix.expect }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hook-proof/
+          if-no-files-found: error
