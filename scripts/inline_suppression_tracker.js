@@ -936,7 +936,8 @@ function headerRequiresRawString(content, start, rawEnd) {
       if (end === undefined) {
         const newline = content.indexOf('\n', cursor);
         const physicalLines = content.slice(start, newline < 0 ? content.length : newline + 1);
-        return !/(?:\\|\?\?\/)\r?\n/.test(physicalLines);
+        // Trigraph conversion and escaped newlines can change C token boundaries.
+        return !/\?\?\/|\\[ \t\v\f]*\r?\n/.test(physicalLines);
       }
       cursor = end;
     } else if (content[cursor] === "'") {

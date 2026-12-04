@@ -54,6 +54,8 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 		{"multiline-header.h", "const char *s = R\"tag(first\n/* explanation " + sonar + " */\n)tag\";\n" +
 			"int real; /* explanation " + sonar + " */\n", []int{4}},
 		{"spliced-header.h", "#define R\r\nconst char *s = R\"(prefix \" /* explanation " + clang + metadata + "; */ \"su\\\r\nffix)\" \"extra\";\r\n", []int{2}},
+		{"trigraph-header.h", "#define R\nconst char *s = R\"(prefix \" /* explanation " + clang + metadata + "; */ \"escaped ??/\" still text)\";\n", []int{2}},
+		{"gnu-splice-header.h", "#define R\nconst char *s = R\"(prefix \" /* explanation " + clang + metadata + "; */ \"su\\ \t\nffix)\";\n", []int{2}},
 		{"raw.rs", "const S: &str = r##\"quote \" " + slash + " \"# still raw\"##;\nconst T: &str = r#\"ordinary\"#; " + slash + "\n", []int{2}},
 		{"carry.js", "class Example {\n #value = 1;\n display() {\n this.#value; const text = `\n " + js + "\n`; " + js + "\n return text;\n }\n}\n", []int{6}},
 		{"metadata.js", "const text = 'literal //" + "no" + "lint rationale=example text; owner=@sample; remove-when=example ends'; " + js + "\n", []int{1}},
