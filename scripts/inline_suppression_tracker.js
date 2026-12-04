@@ -1280,7 +1280,7 @@ function rubyBindingLiteralEnd(content, position, state) {
     const character = rubyCharacterMatch(content, index)?.[0];
     return character ? index + character.length : undefined;
   }
-  if (char === '/' || (char === '`' && /[ \t]/u.test(content[index - 1] ?? ' '))) {
+  if (char === '/' || (char === '`' && (rubyValueContext(content, index) || /[ \t]/u.test(content[index - 1] ?? ' ')))) {
     return rubyBindingCommandEnd(content, position, state);
   }
   return undefined;

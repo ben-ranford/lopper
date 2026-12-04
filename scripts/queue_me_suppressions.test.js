@@ -305,6 +305,12 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       method, `def ${name}; true; end`, 'def probe', '  [4] in [decoy]', `  ${name}`, 'end',
       'text = decoy %q!"!', marker,
     ], [8]]),
+    ['backtick-parenthesized-command-argument', [
+      method, 'puts(`[4] in [decoy];`)', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['real-pattern-after-parenthesized-backtick', [
+      'q = 3; puts(`literal`); [4] in [n]', 'ratio = n %q; ' + marker, ';',
+    ], [2]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
