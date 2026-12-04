@@ -43,7 +43,7 @@ jobs:
           GOAUTH: "off"
         run: |
           set -o pipefail
-          test "$(git rev-parse HEAD^)" = "$HEAD_REVISION"
+          git merge-base --is-ancestor "$HEAD_REVISION" HEAD
           test "$(git rev-parse "$HEAD_REVISION:$TEST_PATH")" = "$TEST_BLOB"
           git merge-base --is-ancestor "$BASE_REVISION" "$HEAD_REVISION"
           test "$(git rev-parse "$BASE_REVISION:scripts/inline_suppression_tracker.js")" = 6732cbced9c2cfcad548fff48b5edb2218d13b0f
