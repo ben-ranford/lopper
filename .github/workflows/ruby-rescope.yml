@@ -1,0 +1,104 @@
+name: Qualify Ruby marker reconciliation
+
+on:
+  push:
+    branches:
+      - bug/2088-hosted-ruby-unsupported-suffix-compare
+
+permissions: {}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      FIXTURES: cb50320e6869c4ac6290b39569580a691655ac98
+      PARENT: 9a270cdb3ec78727c314eb2f91fafc91dd73a045
+      PROTECTED: eea41e66eabd413bd1280fa95a560cc625a314f6
+    steps:
+      - name: Check out the qualification branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the repository Node version
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Set up the Ruby version from the bug report
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38
+        with:
+          ruby-version: 4.0.10
+      - name: Compare parent, prior scanner, and exact candidate
+        shell: bash
+        run: |
+          proof="$RUNNER_TEMP/ruby-comparison"
+          mkdir "$proof"
+          test "$(ruby -e 'print RUBY_VERSION')" = 4.0.10
+          candidate="$(git rev-parse HEAD^)"
+          git merge-base --is-ancestor "$PARENT" "$candidate"
+          test "$candidate" = 17c69a5b947b6c9ad9e02443f0e2cdc2732dfa3f
+          git merge-base --is-ancestor "$PARENT" "$candidate"
+          test "$(git rev-parse "$candidate:scripts/inline_suppression_tracker.js")" = 12be083f26488f311afa484b207568258121ec0a
+
+          for revision in "$PARENT" 303d2428fd5461472957da81b005282069e8e6ed 8df97582068747bda97df98c1259d04989809163 afb02452321a97ac9fd5d1e0486526162a7e18df 2b9a0811b61e0b7a10b0d1c4ba4c2e65ab7a4928 "$candidate"; do
+            sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-proof.XXXXXX")"
+            mkdir "$sandbox/scripts"
+            for file in queue_me_suppressions.js check-inline-suppressions.sh inline_suppression_tracker_cli.mjs inline_suppression_tracker.js; do
+              if test "$revision" = "$PROTECTED" && test "$file" = inline_suppression_tracker_cli.mjs; then
+                if ! git cat-file -e "$revision:scripts/$file" 2>/dev/null; then continue; fi
+              fi
+              git show "$revision:scripts/$file" > "$sandbox/scripts/$file"
+              test "$(git hash-object "$sandbox/scripts/$file")" = "$(git rev-parse "$revision:scripts/$file")"
+            done
+            git show "$FIXTURES:scripts/queue_me_suppressions.test.js" > "$sandbox/scripts/queue_me_suppressions.test.js"
+            node scripts/qualify_ruby_raw_percent.cjs "$sandbox" "$proof/$revision-percent-eligibility.json"
+            for corpus in rescope rescope_boundaries; do
+              fixture_sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-fixtures.XXXXXX")"
+              cp -R "$sandbox/scripts" "$fixture_sandbox/"
+              output="$proof/$revision-$corpus.json"
+              env -i PATH="$PATH" LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+                node "scripts/qualify_ruby_$corpus.cjs" "$fixture_sandbox" "$revision" "$output" > /dev/null || test "$?" -eq 1
+              jq -e --arg revision "$revision" --arg corpus "$corpus" '
+                .candidate == $revision and
+                (.fixtures | length == (if $corpus == "rescope" then 164 else 4 end)) and
+                all(.fixtures[]; .native.ripper.suppressions == .expected and .native.prism.suppressions == .expected) and
+                all(.fixtures[]|select(has("expectedCommentColumns"));
+                  .native.ripper.commentColumns == .expectedCommentColumns and
+                  .native.prism.commentColumns == .expectedCommentColumns)
+              ' "$output"
+              jq -r '"\(.candidate) \(.passed)/\(.fixtures|length) " + ([.fixtures[] | select(.pass==false) | .file] | join(", "))' "$output"
+            done
+          done
+          jq -e '
+            [.fixtures[] | select(.file == "ruby-control-prefix-hash-label-begin.rb")] |
+            length == 1 and all(.[]; .fullFile != .expected and .tracker != .expected and .staged != .expected)
+          ' "$proof/8df97582068747bda97df98c1259d04989809163-rescope.json"
+          jq -e '
+            [.fixtures[] | select(.file == "ruby-control-prefix-hash-label-begin.rb")] |
+            length == 1 and all(.[]; .fullFile == .expected and .tracker == .expected and .staged == .expected and .queue == .expected)
+          ' "$proof/$PARENT-rescope.json"
+          jq -e '([.fixtures[] | select(.pass == false and .file != "ruby-command-percent-after-division.rb") | .file] | sort) ==
+            ["ruby-command-quoted-percent-no-pattern.rb","ruby-reconciled-double-quote.rb","ruby-reconciled-interpolation.rb","ruby-reconciled-single-quote.rb"]' "$proof/$candidate-rescope.json"
+          jq -e '.passed == 4' "$proof/$candidate-rescope_boundaries.json"
+          jq -e '
+            .ordinaryCommand.supplementalSpan and
+            (.unclassifiedCommandPercent.supplementalSpan | not) and
+            (.unclassifiedBarePercent.supplementalSpan | not) and
+            .spacedModulo.supplementalSpan and .compactModulo.supplementalSpan and
+            .confirmedAfterRawPercent.supplementalSpan and
+            .knownPatternRemainder.supplementalSpan and .knownPatternRemainder.operatorOffset == 36
+          ' "$proof/$candidate-percent-eligibility.json"
+          jq -e '.fixtures[] | select(.file == "ruby-command-regex-before-true-remainder.rb") |
+            .observedOperatorOffset == -1 and .fullFile == [5] and .staged == [5] and .tracker == [5] and .queue == [5]
+          ' "$proof/$candidate-rescope.json"
+      - name: Upload the Ruby results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ruby-rescope-matrix
+          path: ${{ runner.temp }}/ruby-comparison
+          if-no-files-found: error
