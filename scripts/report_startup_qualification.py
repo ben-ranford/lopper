@@ -80,8 +80,6 @@ def git(checkout, *args):
             command_args = ("rev-parse", "--verify", "--end-of-options", token)
         case ("status", "--porcelain", "--untracked-files=all", "--ignored=matching"):
             command_args = ("status", "--porcelain", "--untracked-files=all", "--ignored=matching")
-        case ("merge-base", base, head) if all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
-            command_args = ("merge-base", base, head)
         case ("hash-object", path) if Path(path) == checkout / "scripts" / "bench-gate.sh":
             command_args = ("hash-object", "--", str(checkout / "scripts" / "bench-gate.sh"))
         case _:
@@ -275,17 +273,28 @@ def observe(go, checkout, scratch, moved, build_channel):
     }
 
 
-def qualify(args):
-    base, head, go = (Path(value).resolve(strict=True) for value in (args.base, args.head, args.go))
-    require(base != head and args.base_revision != args.head_revision, "distinct checkouts and commits required")
-    base_inputs = checked_inputs(base, args.base_revision)
-    require(base_inputs == checked_inputs(head, args.head_revision), "benchmark, go.mod or go.sum changed")
+def measure(args):
+    checkout = Path("/source")
+    inputs = checked_inputs(checkout, args.revision)
     build_channel = "dev" if args.channel == "stable" else "rolling"
     with qualification_scratch("lopper-report-startup-") as root:
-        (root / "base").mkdir()
-        (root / "head").mkdir()
-        before = observe(str(go), base, root / "base", False, build_channel)
-        after = observe(str(go), head, root / "head", True, build_channel)
+        scratch = root / args.side
+        scratch.mkdir()
+        observations = observe(str(GO_LAUNCHER), checkout, scratch, args.side == "head", build_channel)
+    require(checked_inputs(checkout, args.revision) == inputs, "source changed during startup probe")
+    return {"revision": args.revision, "inputs": inputs, "channel": args.channel, "startup": observations}
+
+
+def qualify(args):
+    base = json.loads(Path("/evidence/startup-base.json").read_text())
+    head = json.loads(Path("/evidence/startup-head.json").read_text())
+    require(args.base_revision != args.head_revision, "distinct commits required")
+    require((base["revision"], head["revision"]) == (args.base_revision, args.head_revision),
+            "unexpected startup revisions")
+    require(base["channel"] == head["channel"] == args.channel, "startup channels differ")
+    require(base["inputs"] == head["inputs"], "benchmark, go.mod or go.sum changed")
+    build_channel = "dev" if args.channel == "stable" else "rolling"
+    before, after = base["startup"], head["startup"]
     for key in ("toolchain", "defaultGODEBUG", "runtimeLoader", "runtimeOpenedFiles"):
         require(before[key] == after[key], f"{key} changed")
     same_native_inputs(before["plainStartup"], after["plainStartup"])
@@ -294,28 +303,28 @@ def qualify(args):
     for initializer in sorted(INITIALIZERS):
         require(before["observations"]["initializers"][initializer] == after["observations"]["initializers"][initializer],
                 f"startup observation changed for {initializer}")
-    require(checked_inputs(base, args.base_revision) == base_inputs, "base source changed during startup probe")
-    require(checked_inputs(head, args.head_revision) == base_inputs, "head source changed during startup probe")
     return {
         "schema": "report-startup-observations-v2",
         "baseRevision": args.base_revision, "headRevision": args.head_revision,
-        "channel": args.channel, "buildChannel": build_channel, "commonInputBlobs": base_inputs,
+        "channel": args.channel, "buildChannel": build_channel, "commonInputBlobs": base["inputs"],
         "base": before, "head": after,
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--go", required=True, choices=(str(GO_LAUNCHER),))
-    parser.add_argument("--base", required=True)
-    parser.add_argument("--head", required=True)
-    parser.add_argument("--base-revision", required=True)
-    parser.add_argument("--head-revision", required=True)
     parser.add_argument("--channel", required=True, choices=("stable", "rolling"))
+    commands = parser.add_subparsers(dest="command", required=True)
+    probe = commands.add_parser("measure")
+    probe.add_argument("--revision", required=True)
+    probe.add_argument("--side", required=True, choices=("base", "head"))
+    combine = commands.add_parser("compare")
+    combine.add_argument("--base-revision", required=True)
+    combine.add_argument("--head-revision", required=True)
     args = parser.parse_args()
     try:
-        receipt = qualify(args)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        receipt = measure(args) if args.command == "measure" else qualify(args)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Report startup qualification failed: {error}", file=sys.stderr)
         return 1
     print(json.dumps(receipt, indent=2, sort_keys=True))
