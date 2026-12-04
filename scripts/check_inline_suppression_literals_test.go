@@ -156,6 +156,15 @@ func TestInlineSuppressionCheckPreservesRubyCharacterPatterns(t *testing.T) {
 	})
 }
 
+func TestInlineSuppressionCheckKeepsRubySafeNavigationBindingsLocal(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	source := "def decoy(text = nil); text; end\ndef probe = 4\n  &.+(([4] in [decoy]) && decoy)\n" +
+		"text = decoy %q!'\n!;\n" + annotation + "\n"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"safe-navigation.rb", source, []int{6}},
+	})
+}
+
 func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
 	t.Helper()
 	repo := newInlineSuppressionRepo(t)

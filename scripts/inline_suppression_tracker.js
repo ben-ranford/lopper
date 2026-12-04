@@ -1391,7 +1391,8 @@ function finishRubyEndlessMethod(content, index, ruby) {
     const preceding = content.slice(content.lastIndexOf('\n', end - 1) + 1, end);
     if (!preceding.trim() || RUBY_ENDLESS_CONTINUATION.test(preceding)) return;
     const following = rubyPatternKeyEnd(content, index + 1, false);
-    if (content[following] === '.' && !content.startsWith('..', following)) return;
+    if (content.startsWith('&.', following) ||
+        (content[following] === '.' && !content.startsWith('..', following))) return;
   } else if (!';)]}'.includes(char)) {
     return;
   }

@@ -739,6 +739,14 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       'case ["d", 4]; in [?\\u{64}, bound]; end',
       'q = 3; ratio = bound %q; ' + hash,
     ], found: [5, 7] },
+    { file: 'ruby-safe-navigation-keeps-method-binding-local.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe = 4',
+      '  &.+(([4] in [decoy]) && decoy)',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [6] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
