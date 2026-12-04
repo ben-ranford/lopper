@@ -9,9 +9,9 @@ output=${4:?absolute output directory required}
 [[ $output == /* && ! -e $output ]]
 [[ $(git rev-parse HEAD) == "$base" ]]
 root=$(pwd -P)
-test -z "$(git status --porcelain --untracked-files=all --ignored=matching)"
+[[ -z "$(git status --porcelain --untracked-files=all --ignored=matching)" ]]
 python3 -B scripts/benchmark_transition.py verify "$base" "$head"
-test "$(git show "$base:.github/benchmark-transition.json" | jq -er '.version')" = 1
+[[ $(git show "$base:.github/benchmark-transition.json" | jq -er '.version') == 1 ]]
 
 scratch=$(mktemp -d)
 image="lopper-report-qualification:run-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-$channel"

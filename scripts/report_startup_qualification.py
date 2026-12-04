@@ -7,14 +7,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 
-from report_qualification_sandbox import GO, MODULES, controller_scratch
+from report_qualification_sandbox import (
+    ENV_FIELDS, GO, GO_LAUNCHER, MODULES, REPORT, controller_scratch, qualification_scratch,
+)
 from report_startup_inputs import (
     compare_overlay, elf_loader, opened_files, run_with_startup_trace, same_native_inputs, startup_inventory,
 )
 
-REPORT = "github.com/ben-ranford/lopper/internal/report"
 REPORT_PATH = "internal/report"
 TEST = "^TestLopperReportStartupQualification$"
 PREFIX = "LOPPER_REPORT_STARTUP "
@@ -64,14 +64,32 @@ def require(condition, message):
 
 
 def command(args, directory, environment=None):
+    if args[0] != str(GO_LAUNCHER):
+        raise ValueError("unexpected report qualification program")
     return subprocess.run(
-        args, cwd=directory, env=environment, text=True, check=True,
+        [GO_LAUNCHER, *args[1:]], cwd=directory, env=environment, text=True, check=True,
         stdout=subprocess.PIPE, timeout=900,
     ).stdout
 
 
 def git(checkout, *args):
-    return command(["git", "--no-replace-objects", *args], checkout)
+    match args:
+        case ("rev-parse", ("--show-toplevel" | "HEAD" | "HEAD^{tree}") as token):
+            command_args = ("rev-parse", token)
+        case ("rev-parse", token) if re.fullmatch(r"[0-9a-f]{40}:[A-Za-z0-9_./-]+", token):
+            command_args = ("rev-parse", "--end-of-options", token)
+        case ("status", "--porcelain", "--untracked-files=all", "--ignored=matching"):
+            command_args = ("status", "--porcelain", "--untracked-files=all", "--ignored=matching")
+        case ("merge-base", base, head) if all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+            command_args = ("merge-base", base, head)
+        case ("hash-object", path) if Path(path) == checkout / "scripts" / "bench-gate.sh":
+            command_args = ("hash-object", "--", str(checkout / "scripts" / "bench-gate.sh"))
+        case _:
+            raise ValueError("unexpected report qualification Git operation")
+    return subprocess.run(
+        ["/usr/bin/git", "--no-replace-objects", *command_args], cwd=checkout, text=True, check=True,
+        stdout=subprocess.PIPE, timeout=900,
+    ).stdout
 
 
 def checked_inputs(checkout, revision):
@@ -175,7 +193,7 @@ def controlled_environment(scratch):
 
 def toolchain_identity(go, checkout, environment):
     identity = json.loads(command(
-        [go, "env", "-json", *EXPECTED_TOOLCHAIN, "GOAMD64", "GOEXPERIMENT", "GOTOOLDIR"],
+        [go, "env", "-json", *ENV_FIELDS],
         checkout, environment,
     ))
     require(all(identity[key] == value for key, value in EXPECTED_TOOLCHAIN.items()),
@@ -220,7 +238,7 @@ def observe(go, checkout, scratch, moved, build_channel):
     package_dir = checkout / REPORT_PATH
     plain_binary = scratch / "report-uninstrumented.test"
     command([go, "test", *linker, "-c", "-o", str(plain_binary), REPORT], checkout, environment)
-    loader = elf_loader(command, plain_binary, package_dir, environment)
+    loader = elf_loader(plain_binary, package_dir, environment)
     trace_path = scratch / "runtime-files.log"
     one_iteration = ["-test.run", "^$", "-test.bench", "^BenchmarkFormatLargeTable$",
                      "-test.benchtime", "1x", "-test.count", "1"]
@@ -263,9 +281,7 @@ def qualify(args):
     base_inputs = checked_inputs(base, args.base_revision)
     require(base_inputs == checked_inputs(head, args.head_revision), "benchmark, go.mod or go.sum changed")
     build_channel = "dev" if args.channel == "stable" else "rolling"
-    with tempfile.TemporaryDirectory(prefix="lopper-report-startup-") as temp:
-        root = Path(temp)
-        controller_scratch(root)
+    with qualification_scratch("lopper-report-startup-") as root:
         (root / "base").mkdir()
         (root / "head").mkdir()
         before = observe(str(go), base, root / "base", False, build_channel)
@@ -290,7 +306,7 @@ def qualify(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--go", required=True, help="path to the provisioned Go executable")
+    parser.add_argument("--go", required=True, choices=(str(GO_LAUNCHER),))
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
     parser.add_argument("--base-revision", required=True)

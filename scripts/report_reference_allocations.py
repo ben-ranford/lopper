@@ -8,9 +8,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 
-from report_qualification_sandbox import controller_scratch
+from report_qualification_sandbox import qualification_scratch
 from report_startup_qualification import checked_inputs, command, controlled_environment, git, require, toolchain_identity
 
 
@@ -55,8 +54,12 @@ def report_harness(log):
 
 
 def check_benchmark_samples(results):
-    rows = re.findall(r"^(Benchmark\w+)(?:-\d+)?\s+\d+\s+.* B/op\s+\d+ allocs/op\s*$",
-                      results, re.MULTILINE)
+    rows = []
+    for line in results.splitlines():
+        if line.startswith("Benchmark"):
+            fields = line.split()
+            require(len(fields) == 8 and fields[3::2] == ["ns/op", "B/op", "allocs/op"], "invalid stock sample")
+            rows.append(fields[0].partition("-")[0])
     require(Counter(rows) == {name: COUNT for names in WORKLOADS.values() for name in names},
             "incomplete stock benchmark samples")
 
@@ -77,9 +80,7 @@ def measure(args):
     script_blob = git(before, "rev-parse", f"{args.base_revision}:scripts/bench-gate.sh").strip()
     require(git(before, "hash-object", str(script)).strip() == script_blob, "base gate script differs from Git")
     fingerprints = {}
-    with tempfile.TemporaryDirectory(prefix="lopper-report-reference-") as scratch:
-        root = Path(scratch)
-        controller_scratch(root)
+    with qualification_scratch("lopper-report-reference-") as root:
         for side, checkout, revision in (("base", before, args.base_revision), ("head", after, args.head_revision)):
             require(checked_inputs(checkout, revision) == startup["commonInputBlobs"], "source inputs changed")
             side_root = root / side
