@@ -988,6 +988,29 @@ test('seeds quote state from the complete head file across a diff context gap', 
   assert.match(harness.calls.created[0].body, /Location: `main\.js:7`/);
 });
 
+test('keeps a Ruby command literal opaque when its opener is outside the diff', async () => {
+  const marker = '# ' + 'no' + 'qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const fullFile = [
+    'run = false', 'if run', '  payload = `ordinary text', '  more text',
+    '  more text', '  more text', '  more text', '  ' + marker, '  literal end`',
+    'end', marker, '',
+  ].join('\n');
+  const patch = [
+    '@@ -8,4 +8,4 @@',
+    '-  replace text', '+  ' + marker, '   literal end`', ' end',
+    '-# replace outside', '+' + marker, '',
+  ].join('\n');
+  const harness = makeHarness({
+    files: [{ filename: 'command.rb', status: 'modified', patch }],
+    fullFileContents: { 'command.rb': fullFile },
+  });
+
+  await trackInlineSuppressions(harness.args);
+
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `command\.rb:11`/);
+});
+
 test('recognizes a marker on the line after an ordinary comment containing an apostrophe', async () => {
   // An apostrophe inside a genuine line comment (e.g. "don't") is comment
   // prose, not code; it must not be treated as opening a string that

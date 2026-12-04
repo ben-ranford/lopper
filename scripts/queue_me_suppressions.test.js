@@ -500,6 +500,20 @@ test('trusted tracker and tree verifier distinguish language comments from liter
       `const ratio = /[/*]//2; ${js}`,
       'const end = "*/";',
     ], found: [1] },
+    { file: 'ruby-assigned-backticks.rb', lines: [
+      'prefix = $`', hash, 'other = $`', 'value = ?`', hash, 'other = ?`',
+      'if false; payload = `ordinary text', hash, 'literal end`; end', hash,
+    ], found: [2, 5, 10] },
+    ...['payload=', 'payload= ', 'payload =', 'payload = '].map((assignment) => ({
+      file: 'ruby-command-layout.rb', lines: [
+        'if false; ' + assignment + '`ordinary text', hash, 'literal end`; end',
+        'if false', '  ' + assignment + '`', hash, 'literal end`', 'end', hash,
+      ], found: [9],
+    })),
+    { file: 'ruby-continued-setter-alias.rb', lines: [
+      'class Example', '  alias', '    foo= `', '  value = 1 ' + hash,
+      '  alias # name continues', '    # note', '    bar= `', '  value = 2 ' + hash, 'end',
+    ], found: [4, 8] },
     { file: 'raw.go', lines: ['package sample', 'const a = `text ' + slash + '`', 'const b = `trailing\\` ' + slash], found: [3] },
     {
       file: 'percent.rb',
