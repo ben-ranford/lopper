@@ -1627,8 +1627,10 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   const end = escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
-  // The ordinary close may be a quote inside an unmodeled Ruby interpolation.
-  if (extension === 'rb' && position.rubyBindings && char === '"' && rubySpanMayInterpolate(content, index, end)) {
+  // A quote attached to an identifier or sigil may belong to that token.
+  // A double-quote span can also end inside an unmodeled interpolation.
+  if (extension === 'rb' && position.rubyBindings && (!sourceTokenBoundary(content, index) ||
+      (char === '"' && rubySpanMayInterpolate(content, index, end)))) {
     stopRubyBindingEvidence(position, content.length);
   }
   return end;

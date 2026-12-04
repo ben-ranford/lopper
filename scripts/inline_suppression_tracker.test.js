@@ -2091,6 +2091,22 @@ test('Ruby optional method evidence requires a delimited header', () => {
   }
 });
 
+test('Ruby optional bindings stop when a quote is attached to a token', () => {
+  for (const quote of ["'", '"']) {
+    for (const [expression, carriesEvidence] of [
+      [`label = ${quote}plain words${quote}`, true],
+      [`label = $${quote}; other = $${quote}`, false],
+    ]) {
+      const source = [
+        '[4] in [bound]', 'q = 3', expression, 'amount = bound %q; # ordinary arithmetic', ';',
+      ].join('\n');
+      const observer = { index: -1 };
+      testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+      assert.equal(observer.index, carriesEvidence ? source.indexOf('%q;') : -1, expression);
+    }
+  }
+});
+
 test('Ruby method header lookup stays within its bounded source prefix', () => {
   const marker = '# NO' + 'SONAR';
   const generated = 'def measure(q = 3) = q; def label(value); value; end; # ' + 'documentation '.repeat(96);
