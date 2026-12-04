@@ -1306,7 +1306,8 @@ function advanceSourcePosition(content, position, end) {
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
   if (frame === undefined && rubyBindings) observeRubyBinding(content, position, rubyBindings);
-  const backtick = content[index] === '`' && !':$?'.includes(content[index - 1] ?? ' ');
+  const backtick = content[index] === '`' && rubyValueContext(content, index) &&
+    !':$?'.includes(content[index - 1] ?? ' ');
   const percent = content[index] === '%' && !(frame === undefined && rubyPatternRemainder(content, index, rubyBindings))
     ? rubyPercentFrame(content, index) : undefined;
   const literal = backtick

@@ -119,6 +119,12 @@ test('Ruby pattern remainder and literal suppression markers retain their native
   }
 });
 
+test('Ruby backtick method names preserve real comments', () => {
+  const marker = '# ' + 'no' + 'qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const lines = ['class Example', '  def `(command)', '    command ' + marker, '  end', 'end'];
+  assert.deepEqual(scan('ruby-backtick-method.rb', lines.join('\n') + '\n').map(({ line }) => line), [3]);
+});
+
 test('audits every immutable blob using one bounded batch and two tree API calls', async () => {
   const harness = fixture({ 'main.go': 'package main\n', 'renamed/unchanged.go': 'package lib\n' });
   const evidence = await verifySuppressions(harness.args);
