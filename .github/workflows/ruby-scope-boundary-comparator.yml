@@ -15,7 +15,8 @@ jobs:
       contents: read
     env:
       PRIOR: cb50320e6869c4ac6290b39569580a691655ac98
-      BASE: 998873dd5bfb500a6c28af5e1c6933782d3979fc
+      BASE: 0288a4974b5fff8028e2e3396c6f1cd9ce8514ff
+      PROTECTED: eea41e66eabd413bd1280fa95a560cc625a314f6
     steps:
       - name: Check out the qualification branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -36,7 +37,7 @@ jobs:
         shell: bash
         run: |
           test "$(ruby -e 'print RUBY_VERSION')" = 4.0.10
-          for revision in "$BASE" "$PRIOR"; do
+          for revision in "$PROTECTED" "$BASE" "$PRIOR"; do
             sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-scope.XXXXXX")"
             mkdir "$sandbox/scripts"
             for file in queue_me_suppressions.js check-inline-suppressions.sh inline_suppression_tracker_cli.mjs inline_suppression_tracker.js; do
