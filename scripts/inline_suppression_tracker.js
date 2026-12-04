@@ -1566,12 +1566,20 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
   return index + 1;
 }
 
+function rubyProvenBacktickName(content, position) {
+  const { index, rubyBindings, rubyReceiver } = position;
+  if (content[index] !== '`' || !rubyBindings) return false;
+  const parameters = rubyBindings.methodParameters;
+  return rubyPreviousCodeIndex(content, index, position) === rubyReceiver ||
+    (parameters > index && /^[ \t]*$/u.test(content.slice(index + 1, parameters)));
+}
+
 function rubyAmbiguousDelimiterEnd(content, position) {
   const end = content[position.index] === '`' ? rubyOpaqueAssignedBacktickEnd(content, position) : undefined;
   // A raw delimiter can leave command or regex context uncertain across lines.
   if (end === undefined) {
     position.rubyCommandPercentUncertain = true;
-    stopRubyBindingEvidence(position, content.length);
+    if (!rubyProvenBacktickName(content, position)) stopRubyBindingEvidence(position, content.length);
   }
   return end;
 }
