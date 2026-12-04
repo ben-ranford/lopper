@@ -1596,7 +1596,7 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
         !hasSimpleJavaScriptAssignment(content, position)) return null;
     return end;
   }
-  if (extension === 'rb' && '/`'.includes(char)) return rubyAmbiguousDelimiterEnd(content, position);
+  if (extension === 'rb' && '/`%'.includes(char)) return rubyAmbiguousDelimiterEnd(content, position);
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
