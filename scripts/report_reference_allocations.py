@@ -22,6 +22,8 @@ WORKLOADS = {
 }
 COUNT = 3
 DURATION = "200ms"
+SOURCE = Path("/source")
+STOCK_SIDES = ("base", "head", "uncertified")
 
 
 REPORT_PACKAGE = "github.com/ben-ranford/lopper/internal/report"
@@ -65,13 +67,14 @@ def check_benchmark_samples(results):
 
 
 def measure(args):
-    checkout = Path("/source")
+    checkout = SOURCE
+    side = next(name for name in STOCK_SIDES if name == args.side)
     output = Path("/out")
     inputs = checked_inputs(checkout, args.revision)
     build_channel = "dev" if args.channel == "stable" else "rolling"
-    refusal = args.side == "uncertified"
+    refusal = side == "uncertified"
     with qualification_scratch("lopper-report-reference-") as root:
-        scratch = root / ("head" if refusal else args.side)
+        scratch = root / ("head" if refusal else side)
         scratch.mkdir()
         environment = controlled_environment(scratch)
         toolchain = toolchain_identity(str(GO_LAUNCHER), checkout, environment)
@@ -80,22 +83,22 @@ def measure(args):
             GO_LAUNCHER, Path("/controller/scripts/bench-gate.sh"), checkout, environment,
             build_channel, args.base_revision, scratch / "stock",
         )
-        (output / f"{args.side}-stock.log").write_text(run.stdout)
-        (output / f"{args.side}-stock-summary.md").write_bytes(summary.read_bytes())
+        (output / f"{side}-stock.log").write_text(run.stdout)
+        (output / f"{side}-stock-summary.md").write_bytes(summary.read_bytes())
         fingerprint = report_harness(run.stdout)
         if refusal:
             require(run.returncode == code == 2 and "does not match the resolved head harness fingerprint" in run.stdout,
                     "uncertified stock comparator did not stop at the report harness mismatch")
             require(not any(item.exists() for item in outputs.values()), "uncertified stock gate emitted benchmark data")
         else:
-            require(run.returncode == code == 0, f"stock {args.side} benchmark self-comparison failed")
-            results = outputs[args.side].read_text()
+            require(run.returncode == code == 0, f"stock {side} benchmark self-comparison failed")
+            results = outputs[side].read_text()
             check_benchmark_samples(results)
-            (output / f"{args.side}.out").write_text(results)
+            (output / f"{side}.out").write_text(results)
         require(checked_inputs(checkout, args.revision) == inputs, "source changed during stock gate")
     receipt = {
         "revision": args.revision, "tree": git(checkout, "rev-parse", "HEAD^{tree}").strip(),
-        "side": args.side, "channel": args.channel, "toolchain": toolchain, "inputs": inputs,
+        "side": side, "channel": args.channel, "toolchain": toolchain, "inputs": inputs,
         "fingerprint": fingerprint, "status": code,
     }
     (output / "stock.json").write_text(json.dumps(receipt) + "\n")
@@ -137,9 +140,9 @@ def qualify(args):
     require((startup["baseRevision"], startup["headRevision"], startup["channel"], startup["buildChannel"]) ==
             (args.base_revision, args.head_revision, args.channel, build_channel), "startup receipt mismatch")
     receipts = combine_stock(startup, args.channel, args.base_revision, args.head_revision)
-    script = Path("/source/scripts/bench-gate.sh")
-    script_blob = git(Path("/source"), "rev-parse", f"{args.base_revision}:scripts/bench-gate.sh").strip()
-    require(git(Path("/source"), "hash-object", str(script)).strip() == script_blob,
+    script = SOURCE / "scripts/bench-gate.sh"
+    script_blob = git(SOURCE, "rev-parse", f"{args.base_revision}:scripts/bench-gate.sh").strip()
+    require(git(SOURCE, "hash-object", str(script)).strip() == script_blob,
             "base gate script differs from Git")
     require(script.read_bytes() == Path("/controller/scripts/bench-gate.sh").read_bytes(),
             "controller gate script differs from the base")
@@ -149,7 +152,7 @@ def qualify(args):
         status = subprocess.run(
             ["/helpers/benchdelta", "-base", "/out/base.out", "-head", "/out/head.out",
              "-max-bytes-pct", "15", "-max-allocs-pct", "10"],
-            cwd="/source", env={"LC_ALL": "C", "TZ": "UTC"}, stdout=summary_file, check=False, timeout=900,
+            cwd=SOURCE, env={"LC_ALL": "C", "TZ": "UTC"}, stdout=summary_file, check=False, timeout=900,
         ).returncode
     (output / "status.txt").write_text(f"{status}\n")
     receipt = {
@@ -180,7 +183,7 @@ if __name__ == "__main__":
     commands = parser.add_subparsers(dest="command", required=True)
     probe = commands.add_parser("measure")
     probe.add_argument("--revision", required=True)
-    probe.add_argument("--side", required=True, choices=("base", "head", "uncertified"))
+    probe.add_argument("--side", required=True, choices=STOCK_SIDES)
     combine = commands.add_parser("compare")
     combine.add_argument("--head-revision", required=True)
     args = parser.parse_args()
