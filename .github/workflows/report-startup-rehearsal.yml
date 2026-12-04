@@ -74,6 +74,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/allocations"
           GO_BIN="$(command -v go)"
           export MEMORY_BENCH_BASE="$BASE_REVISION" GO_BIN
+          (
+            cd ../before
+            "$GO_BIN" mod download
+            "$GO_BIN" mod verify
+            git diff --exit-code -- go.mod go.sum
+          )
           export BENCH_BASE_OUTPUT="$RUNNER_TEMP/allocations/base.out"
           export BENCH_HEAD_OUTPUT="$RUNNER_TEMP/allocations/head.out"
           export MEMORY_BENCH_STATUS="$RUNNER_TEMP/allocations/status.txt"
