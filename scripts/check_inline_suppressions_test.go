@@ -1278,6 +1278,12 @@ func esacBoundaryCases() []shellBoundaryCase {
 
 func shellBoundaryCases() []shellBoundaryCase {
 	return append([]shellBoundaryCase{
+		{"later outer pattern", "value=$(case x in first) case y in inside) :;; esac;;\n", "x)#", "printf selected;; esac)\n", true},
+		{"later outer optional pattern", "value=$(case x in (first) case y in (inside) :;; esac;;\n", "(x)#", "printf selected;; esac)\n", true},
+		{"three nested cases", "value=$(case x in first) case y in middle) case z in inner) :;; esac;; esac;;\n", "x)#", "printf selected;; esac)\n", true},
+		{"nested plus subshell", "value=$(case x in first) (case y in inner) :;; esac);;\n", "x)#", "printf selected;; esac)\n", true},
+		{"inside inner pattern", "value=$(case x in x) case y in\n", "y)#", "printf selected;; esac;; esac)\n", true},
+		{"nested case suffix", "", "value=$(case x in x) case y in y) printf selected;; esac;; other) :;; esac)#", "", false},
 		{"command", "", "v=$(printf hi)#", "", false},
 		{"arithmetic", "", "v=$((1+2))#", "", false},
 		{"nested command", "", "v=$(printf %s $(printf hi))#", "", false},
