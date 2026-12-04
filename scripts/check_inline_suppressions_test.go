@@ -1278,6 +1278,10 @@ func esacBoundaryCases() []shellBoundaryCase {
 
 func shellBoundaryCases() []shellBoundaryCase {
 	return append([]shellBoundaryCase{
+		{"function body", "value=$(choose() case choice in\n", "choice)#", "printf selected;; esac; choose)\n", true},
+		{"function body with blanks", "value=$(choose \t( ) case choice in\n", "choice)#", "printf selected;; esac; choose)\n", true},
+		{"function body on next line", "value=$(choose ()\ncase choice in\n", "choice)#", "printf selected;; esac; choose)\n", true},
+		{"completed function", "", "value=$(choose() case choice in choice) printf selected;; esac; choose)#", "", false},
 		{"later outer pattern", "value=$(case x in first) case y in inside) :;; esac;;\n", "x)#", "printf selected;; esac)\n", true},
 		{"later outer optional pattern", "value=$(case x in (first) case y in (inside) :;; esac;;\n", "(x)#", "printf selected;; esac)\n", true},
 		{"three nested cases", "value=$(case x in first) case y in middle) case z in inner) :;; esac;; esac;;\n", "x)#", "printf selected;; esac)\n", true},
