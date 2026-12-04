@@ -62,7 +62,7 @@ jobs:
           docker buildx build --platform "linux/$ARCH" --load --pull --progress plain --file Dockerfile \
             --metadata-file "$EVIDENCE/build-metadata.json" --build-arg VERSION=v1.8.14 \
             --build-arg "GIT_COMMIT=$SUBJECT" --build-arg BUILD_DATE=2026-12-04T00:00:00Z \
-            --build-arg BUILD_CHANNEL=stable --tag "$IMAGE" . 2>&1 | tee "$EVIDENCE/build.log"
+            --build-arg BUILD_CHANNEL=release --tag "$IMAGE" . 2>&1 | tee "$EVIDENCE/build.log"
           docker image inspect "$IMAGE" > "$EVIDENCE/image.json"
           jq -e --arg arch "$ARCH" --slurpfile base "$EVIDENCE/alpine-layers.json" '
             .[0] | .Os == "linux" and .Architecture == $arch
@@ -95,7 +95,7 @@ jobs:
             test -s /etc/ssl/certs/ca-certificates.crt
           ' > "$EVIDENCE/runtime.txt"
           image_run "$IMAGE" --version > "$EVIDENCE/version.txt"
-          grep -Fx "lopper 1.8.14 (commit $SUBJECT, built 2026-12-04T00:00:00Z, channel stable)" "$EVIDENCE/version.txt"
+          grep -Fx "lopper 1.8.14 (commit $SUBJECT, built 2026-12-04T00:00:00Z, channel release)" "$EVIDENCE/version.txt"
           image_run "$IMAGE" --help > "$EVIDENCE/help.txt"
           grep -Fi 'analyse' "$EVIDENCE/help.txt"
           readonly mount="type=bind,source=$fixture,destination=/repo,readonly"
@@ -112,10 +112,10 @@ jobs:
           ' > "$EVIDENCE/read-only.txt" 2>&1
           test ! -e "$fixture/write-control"
           rm -rf -- "$fixture"
-          docker image rm "$IMAGE"
-          docker image rm "docker.io/library/alpine@$BASE_DIGEST"
           docker ps -aq --filter ancestor="$IMAGE" > "$EVIDENCE/remaining-containers.txt"
           test ! -s "$EVIDENCE/remaining-containers.txt"
+          docker image rm "$IMAGE"
+          docker image rm "docker.io/library/alpine@$BASE_DIGEST"
       - name: Preserve image evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
