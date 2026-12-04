@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  BASE_REVISION: 14b310dfdfcd02a532802275ac5ea9d4aaf35ab6
-  HEAD_REVISION: 29bf0398fb313a6593fb36d4155bfd2ab936298d
+  BASE_REVISION: b58697b0ca2d08d3960d9e69397c7f5f2029129d
+  HEAD_REVISION: e3c1c8a9734814aef40ac9aa414472b86f0daee7
 
 jobs:
   measure:
@@ -47,7 +47,7 @@ jobs:
       - name: Provision Linux measurement tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y bubblewrap strace
+          sudo apt-get install --no-install-recommends -y strace
       - name: Run the production launcher on the reviewed fixture
         env:
           CHANNEL: ${{ matrix.channel }}
