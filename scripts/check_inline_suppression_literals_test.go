@@ -45,6 +45,10 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 		{"percent.rb", "bits = 2\nshifted = 1 <<bits\nshifted = shifted<<bits\n@shifted = shifted << bits\nshifted = @shifted <<bits\n" +
 			"text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{7}},
 		{"raw.cpp", "const auto s = R\"tag(quote \" " + slash + ")other\" still raw)tag\";\nconst auto t = R\"(data)\"; " + slash + "\n", []int{2}},
+		{"raw-header.h", "const char *s = R\"(quoted \" /* explanation " + sonar + " */ )\";\n" +
+			"const char *t = u8R\"tag(quoted \" /* explanation " + sonar + " */ )tag\";\n" +
+			"int real; /* explanation " + sonar + " */\n", []int{3}},
+		{"c-header.h", "#define R\nconst char *s = R\"(prefix \" /* " + clang + metadata + "; */ \"suffix)\";\n", []int{2}},
 		{"raw.rs", "const S: &str = r##\"quote \" " + slash + " \"# still raw\"##;\nconst T: &str = r#\"ordinary\"#; " + slash + "\n", []int{2}},
 		{"carry.js", "class Example {\n #value = 1;\n display() {\n this.#value; const text = `\n " + js + "\n`; " + js + "\n return text;\n }\n}\n", []int{6}},
 		{"metadata.js", "const text = 'literal //" + "no" + "lint rationale=example text; owner=@sample; remove-when=example ends'; " + js + "\n", []int{1}},
