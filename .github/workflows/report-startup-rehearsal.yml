@@ -48,7 +48,9 @@ jobs:
           cache: false
       - name: Verify snapshot identity fixtures
         working-directory: qualification
-        run: python3 -B -m unittest -v scripts/benchmark_transition_test.py
+        run: |
+          python3 -B -m unittest -v scripts/benchmark_transition_test.py
+          python3 -B scripts/reuse_policy_review_test.py
       - name: Compare actual report startup
         run: |
           python3 -B qualification/scripts/report_startup_qualification.py \
