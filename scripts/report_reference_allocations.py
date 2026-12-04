@@ -112,12 +112,12 @@ def measure(args):
         require(checked_inputs(after, args.head_revision) == startup["commonInputBlobs"], "source changed during stock gate")
 
         # Compare the selected raw outputs from the two independent exact checkout measurements.
-        status = subprocess.run(
-            ["/helpers/benchdelta", "-base", str(output / "base.out"),
-             "-head", str(output / "head.out"), "-max-bytes-pct", "15", "-max-allocs-pct", "10",
-             "-summary-out", str(output / "summary.md")],
-            cwd=before, env=controlled_delta_environment(root), check=False, timeout=900,
-        ).returncode
+        with (output / "summary.md").open("xb") as summary_file:
+            status = subprocess.run(
+                ["/helpers/benchdelta", "-base", str(output / "base.out"),
+                 "-head", str(output / "head.out"), "-max-bytes-pct", "15", "-max-allocs-pct", "10"],
+                cwd=before, env=controlled_delta_environment(root), stdout=summary_file, check=False, timeout=900,
+            ).returncode
     (output / "status.txt").write_text(f"{status}\n")
     receipt = {
         "schema": "report-independent-allocations-v2",

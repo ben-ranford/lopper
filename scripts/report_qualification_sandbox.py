@@ -168,25 +168,24 @@ def startup_flags(args):
 
 
 def stock_operations():
-    for operation in (("version",), ("env", "GOVERSION"), ("env", "GOROOT"),
-                      ("env", "-json", *ENV_FIELDS), ("mod", "verify"),
-                      ("list", "./internal/lang/shared", "./internal/report")):
-        yield operation
+    yield from (
+        ("version",), ("env", "GOVERSION"), ("env", "GOROOT"),
+        ("env", "-json", *ENV_FIELDS), ("mod", "verify"),
+        ("list", "./internal/lang/shared", "./internal/report"),
+    )
     for package in PACKAGES:
-        for operation in (
+        yield from (
             ("list", "-json", package),
             ("list", "-f", "{{.ImportPath}}", package),
             ("list", "-f", "{{.Dir}}", package),
             ("list", "-test", "-f", TEST_FILES, package),
-        ):
-            yield operation
+        )
         for flags in LINKER_FLAGS:
             test = ("test", "-ldflags", flags, "-run", "^$")
-            for operation in (
+            yield from (
                 (*test, "-list", "^Benchmark", package),
                 (*test, "-bench", BENCHMARKS[package], "-benchmem", "-count=3", "-benchtime=200ms", package),
-            ):
-                yield operation
+            )
 
 
 def stock_arguments(args):

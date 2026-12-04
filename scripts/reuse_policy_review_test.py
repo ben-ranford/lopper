@@ -196,7 +196,7 @@ class PolicyPathTests(unittest.TestCase):
                      ".github/workflows/protected-report-qualification.yml", "scripts/report-qualification-go",
                      "scripts/run-report-qualification.sh", "scripts/report_qualification_sandbox.py",
                      "scripts/report_reference_allocations.py", "scripts/report_startup_inputs.py",
-                     "scripts/report_startup_qualification.py", "scripts/testdata/report_startup/report_test.go",
+                     "scripts/report_startup_qualification.py", "scripts/testdata/report_startup/report_test.go.txt",
                      "scripts/verify_report_qualification.py", "scripts/download_report_qualification.py"):
             with self.subTest(path=path):
                 self.assertTrue(policy.is_policy_path(path))
