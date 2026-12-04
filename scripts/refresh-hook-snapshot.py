@@ -185,6 +185,24 @@ def set_location(config, receipt):
     git("config", "--file", config, "--no-includes", "--replace-all", LOCATION, receipt)
 
 
+def retire_owned_selection(candidate, config, selected, contents):
+    record = git("config", "--file", candidate, "--no-includes", "--null", "--get-all",
+                 LOCATION, missing_ok=True)
+    if record != os.fsencode(location_receipt(contents, selected)) + b"\0":
+        return
+    direct = git("config", "--file", candidate, "--no-includes", "--null", "--get-all",
+                 KEY, missing_ok=True)
+    encoded = os.fsencode(selected)
+    if direct is None or direct.split(b"\0")[:-1].count(encoded) != 1:
+        return
+    # An include can select the same string without proving the direct entry owns the selection.
+    active = git("config", "--null", "--show-origin", "--get", KEY)
+    origin, _, effective = active.partition(b"\0")
+    if (effective == encoded + b"\0" and origin.startswith(b"file:") and
+            os.path.samefile(os.fsdecode(origin[5:]), config)):
+        git("config", "--file", candidate, "--no-includes", "--fixed-value", "--unset", KEY, selected)
+
+
 def new_generation(managed):
     while True:
         directory = managed / ("snapshot-" + secrets.token_hex(4))
@@ -221,6 +239,8 @@ def refresh(local, effective):
         return local
 
     def edit(candidate):
+        if local == effective == old_dir.as_posix():
+            retire_owned_selection(candidate, config, local, prior_record[1])
         stage_activation(candidate, selected)
         set_location(candidate, receipt)
 

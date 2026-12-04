@@ -82,6 +82,34 @@ func TestHooksRefreshAfterRelativeConfigInclude(t *testing.T) {
 	if got := strings.TrimSpace(runCommand(t, repo, "git", "config", "--file", include, "--get", "core.hooksPath")); got != previous {
 		t.Fatalf("included setting changed to %q", got)
 	}
+	if got := runCommand(t, repo, "git", "config", "--local", "--get-all", "core.hooksPath"); got != previous+"\n"+selected+"\n" {
+		t.Fatalf("refresh changed the included selection's direct history: %q", got)
+	}
+}
+
+func TestHooksRefreshKeepsUnprovenPreviousSelections(t *testing.T) {
+	for _, name := range []string{"no-receipt", "duplicate-path"} {
+		t.Run(name, func(t *testing.T) {
+			repo := newHookFixture(t)
+			previous := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+			want := previous + "\n"
+			switch name {
+			case "no-receipt":
+				runCommand(t, repo, "git", "config", "--local", "--unset", "lopper.managedHookLocation")
+			case "duplicate-path":
+				runCommand(t, repo, "git", "config", "--local", "--add", "core.hooksPath", previous)
+				want += previous + "\n"
+			}
+			writeFileMode(t, filepath.Join(repo, ".githooks", "pre-commit"), "#!/bin/sh\n# new generation\n", 0o755)
+
+			runCommand(t, repo, "make", "hooks-install")
+			selected := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+			got := runCommand(t, repo, "git", "config", "--local", "--get-all", "core.hooksPath")
+			if selected == previous || got != want+selected+"\n" {
+				t.Fatalf("refresh selected %q and left local paths %q, want %q", selected, got, want+selected+"\n")
+			}
+		})
+	}
 }
 
 func TestHooksRefreshKeepsConfigWhenWorktreeSelectsPriorHook(t *testing.T) {
