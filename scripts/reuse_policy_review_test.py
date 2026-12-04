@@ -190,6 +190,12 @@ class PolicyPathTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(policy.is_policy_path(path))
 
+    def test_report_benchmark_transition_paths_require_review(self):
+        for path in (".github/benchmark-transition.json", "scripts/bench-gate.sh",
+                     "scripts/bench-gate-pr-base.sh", "scripts/benchmark_transition.py"):
+            with self.subTest(path=path):
+                self.assertTrue(policy.is_policy_path(path))
+
     def test_unrelated_paths_do_not_create_a_global_review_rule(self):
         for path in ("README.md", "internal/app/main.go", "docs/guide.md",
                      "go.module", "Makefile.example", "docs/CODEOWNERS.md",
