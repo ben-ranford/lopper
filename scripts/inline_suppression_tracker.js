@@ -1169,7 +1169,7 @@ function rubyBindingStart(content, index, word, before, state) {
       return false;
     }
     const arm = state.control?.word === 'case' && before.trim() === '';
-    return arm || (/[)\]}0-9][ \t]+$/u.test(before) && !/\bfor\b/u.test(before));
+    return arm || rubyStandaloneReceiver(before);
   }
   const container = state.containers.at(-1);
   if (!content.startsWith('=>', index) || (container && !container.allowsStandalone)) return false;
