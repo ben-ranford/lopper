@@ -1,0 +1,144 @@
+name: Rehearse report benchmark qualification
+
+on:
+  push:
+    branches:
+      - feat/2115-hosted-qualification-rehearsal
+
+permissions:
+  contents: read
+
+env:
+  BASE_REVISION: 14b310dfdfcd02a532802275ac5ea9d4aaf35ab6
+  HEAD_REVISION: 29bf0398fb313a6593fb36d4155bfd2ab936298d
+
+jobs:
+  measure:
+    name: Rehearsal measurement (${{ matrix.channel }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, rolling]
+    steps:
+      - name: Check out the reviewed fixture base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_REVISION }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the fixture source pair and reject production admission
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE_REVISION"
+          git cat-file -e "$HEAD_REVISION^{commit}"
+          python3 -B scripts/benchmark_transition.py verify "$BASE_REVISION" "$HEAD_REVISION"
+          if python3 -B scripts/benchmark_transition.py verify --require-qualification \
+            "$BASE_REVISION" "$HEAD_REVISION" 2> "$RUNNER_TEMP/admission.log"; then
+            echo "::error::Rehearsal certificate unexpectedly passed production admission."
+            exit 1
+          fi
+          grep -F "benchmark certificate is missing the independent report qualification" "$RUNNER_TEMP/admission.log"
+      - name: Provision Linux measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y bubblewrap strace
+      - name: Run the production launcher on the reviewed fixture
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: scripts/run-report-qualification.sh "$BASE_REVISION" "$HEAD_REVISION" "$CHANNEL" "$RUNNER_TEMP/report-results"
+      - name: Preserve the startup receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: report-startup-${{ matrix.channel }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report-results/report-startup-${{ matrix.channel }}/
+          if-no-files-found: error
+      - name: Preserve the allocation receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: report-allocations-${{ matrix.channel }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report-results/report-allocations-${{ matrix.channel }}/
+          if-no-files-found: error
+
+  fixtures:
+    name: Verifier and source snapshot fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the reviewed fixture base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_REVISION }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run verifier and snapshot tests
+        run: python3 -B -m unittest -v scripts.verify_report_qualification_test scripts.benchmark_transition_test
+
+  verify:
+    name: Rehearsal verification on a clean runner
+    needs: measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the reviewed fixture base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_REVISION }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the production downloader rejects a branch rehearsal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if python3 -B scripts/download_report_qualification.py --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" --base "$BASE_REVISION" \
+            --destination "$RUNNER_TEMP/rejected-rehearsal" 2> "$RUNNER_TEMP/rejected.log"; then
+            echo "::error::Protected downloader accepted branch rehearsal evidence."
+            exit 1
+          fi
+          grep -F 'ValueError: unexpected source run for measurement artifact' "$RUNNER_TEMP/rejected.log"
+      - name: Download this rehearsal attempt's measurement receipts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: report-*-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report-results
+      - name: Verify both profiles independently on the reviewed fixture
+        shell: bash
+        env:
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          receipts="$RUNNER_TEMP/report-results"
+          for channel in stable rolling; do
+            for kind in startup allocations; do
+              folder="$receipts/report-$kind-$channel"
+              mv "$folder-attempt-$ATTEMPT" "$folder"
+            done
+          done
+          python3 -B scripts/verify_report_qualification.py \
+            --repo . --base "$BASE_REVISION" --head "$HEAD_REVISION" \
+            --run-id "$GITHUB_RUN_ID" --workflow-sha "$BASE_REVISION" \
+            --artifacts "$receipts" | tee "$RUNNER_TEMP/rehearsal-receipt.json"
+      - name: Preserve the branch-only verification receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: report-qualification-rehearsal-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rehearsal-receipt.json
+          if-no-files-found: error
