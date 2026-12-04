@@ -655,7 +655,7 @@ esac
 `
 	writeFileMode(t, filepath.Join(binDir, "gh"), fakeGH, 0o755)
 	responsePath := filepath.Join(dir, "detector.json")
-	writeFile(t, responsePath, baseClassifierContents(t))
+	writeFile(t, responsePath, baseClassifierContents(t, readFile(t, "inline_suppression_tracker.js")))
 
 	script := "set -euo pipefail\n" + varsBlock + "\nfile_json=" + shellQuote(string(fileJSON)) + "\n" + loopBody
 	env := map[string]string{
@@ -672,16 +672,16 @@ esac
 	return runShellCommand(dir, script, env)
 }
 
-func baseClassifierContents(t *testing.T) string {
+func baseClassifierContents(t *testing.T, detector string) string {
 	t.Helper()
-	const detectorName = "inline_suppression_tracker.js"
-	detector := readFile(t, detectorName)
-	oid, err := exec.Command("git", "hash-object", detectorName).Output()
+	hash := exec.Command("git", "hash-object", "--stdin", "--no-filters")
+	hash.Stdin = strings.NewReader(detector)
+	oid, err := hash.Output()
 	if err != nil {
 		t.Fatalf("hash classifier fixture: %v", err)
 	}
 	sourceJSON, err := json.Marshal(map[string]any{
-		"type": "file", "path": "scripts/" + detectorName, "encoding": "base64",
+		"type": "file", "path": "scripts/inline_suppression_tracker.js", "encoding": "base64",
 		"content": base64.StdEncoding.EncodeToString([]byte(detector)),
 		"sha":     strings.TrimSpace(string(oid)), "size": len(detector),
 	})
@@ -1243,16 +1243,20 @@ func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 	const marker = "package main\nconst answer = 42 //nolint\n"
 	// The prefix update is ordinary JavaScript. Its following template
 	// literal contains text that resembles diff metadata and a comment.
-	const rawLines = "let count = 0;\n++ count; const message = `example\r\n\n@@ details\n// @ts-ignore is plain text\n`;\nvoid message;"
+	const rawLines = "let count = 0;\n++ count; const message = `example\r\n\n@@ details\n// @" + "ts" + "-ignore is plain text\n`;\nvoid message;"
+	const shellRecords = "message='example\r\n\n++ content\n@@ details\n'; printf '%s\\n' \"$message\""
+	const requireLexical = "Missing patch requires a protected classifier with lexical support for this file."
 	for _, tc := range []patchlessGateCase{
 		{name: "complete marker-free source", status: "modified", source: clean},
-		{name: "source scan preserves template state", status: "modified", filename: "main.js", source: rawLines},
+		{name: "default base marker-free with unavailable classifier", status: "modified", source: clean, protectedClassifier: true, classifierUnavailable: true},
+		{name: "stacked marker-like source is held", status: "modified", filename: "main.js", source: rawLines, diagnostic: requireLexical},
+		{name: "older protected classifier holds marker-like source", status: "modified", filename: "main.js", source: rawLines, protectedClassifier: true, legacyClassifier: true, diagnostic: requireLexical},
 		{name: "protected scan preserves template state", status: "modified", filename: "main.js", source: rawLines, protectedClassifier: true},
 		{name: "protected scan requires classifier", status: "modified", filename: "main.js", source: rawLines, protectedClassifier: true, classifierUnavailable: true, diagnostic: "could not establish complete marker evidence"},
-		{name: "source records arrive once in order", status: "modified", filename: "main.js", source: rawLines, traceSource: true},
+		{name: "shell source records arrive once in order", status: "modified", filename: "build.sh", source: shellRecords, traceSource: true},
 		{name: "removed file exempt", status: "removed"},
 		{name: "pure rename exempt", status: "renamed"},
-		{name: "complete file contains a marker", status: "modified", source: marker, diagnostic: "could not establish complete marker evidence"},
+		{name: "complete file contains a marker", status: "modified", source: marker, protectedClassifier: true, diagnostic: "Missing patch contains a suppression marker."},
 		{name: "wrong blob bytes of equal size", status: "modified", source: clean, alterContent: true, diagnostic: "complete exact-head file content could not be verified"},
 		{name: "changed head before scanning", status: "modified", source: clean, headChangesOnRead: "1", diagnostic: "exact pull request snapshot could not be verified"},
 		{name: "changed head before reporting success", status: "modified", source: clean, headChangesOnRead: "4", diagnostic: "changed during missing patch verification"},
@@ -1272,17 +1276,17 @@ func TestCIWorkflowPatchlessScanMatchesBoundedLexicalCases(t *testing.T) {
 		t.Run(fixture.file, func(t *testing.T) {
 			runPatchlessGateFixture(t, gate.Run, patchlessGateCase{
 				status: "modified", filename: fixture.file, source: fixture.content,
-				protectedClassifier: true, diagnostic: "could not establish complete marker evidence",
+				protectedClassifier: true, diagnostic: "Missing patch contains a suppression marker.",
 			})
 		})
 	}
 }
 
 type patchlessGateCase struct {
-	name, status, filename, source, diagnostic string
-	headChangesOnRead                          string
-	alterContent, traceSource                  bool
-	protectedClassifier, classifierUnavailable bool
+	name, status, filename, source, diagnostic                   string
+	headChangesOnRead                                            string
+	alterContent, traceSource                                    bool
+	protectedClassifier, classifierUnavailable, legacyClassifier bool
 }
 
 func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
@@ -1361,16 +1365,21 @@ esac
 	env := map[string]string{
 		"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR": dir,
 		"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "1", "PR_BASE_SHA": base, "PR_HEAD_SHA": head,
+		"PR_BASE_REF": "topic", "REPOSITORY_DEFAULT_BRANCH": "main",
 		"FILES": string(files), "CONTENTS": string(contents),
 		"FILENAME": filename, "SCANNED_LINES": tracePath, "HEAD_CHANGES_ON_READ": tc.headChangesOnRead,
 		"SNAPSHOT_READS": filepath.Join(dir, "snapshot-reads"), "CHANGED_HEAD": strings.Repeat("c", 40),
 		"SUPPRESSIONS_FILE": filepath.Join(dir, "absent.json"),
 	}
 	if tc.protectedClassifier {
-		env["PR_BASE_REF"], env["REPOSITORY_DEFAULT_BRANCH"] = "main", "main"
+		env["PR_BASE_REF"] = "main"
 		env["DETECTOR_RESPONSE"] = filepath.Join(dir, "classifier.json")
 		if !tc.classifierUnavailable {
-			writeFile(t, env["DETECTOR_RESPONSE"], baseClassifierContents(t))
+			detector := readFile(t, "inline_suppression_tracker.js")
+			if tc.legacyClassifier {
+				detector = "module.exports.testables = {scanFullFileMarkers() { return []; }};"
+			}
+			writeFile(t, env["DETECTOR_RESPONSE"], baseClassifierContents(t, detector))
 		}
 	}
 	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate, env)

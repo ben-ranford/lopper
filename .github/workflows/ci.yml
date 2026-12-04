@@ -1823,6 +1823,7 @@ jobs:
           eslint_prefix="eslint"
           coverage_prefix="coverage"
           marker_names="(@?(${no_prefix}(sec|sonar|lint|qa)|${eslint_prefix}-disable(-next-line|-line)?|${ts_prefix}-(ignore|expect-error)|pragma:[[:space:]]*${no_prefix}[[:space:]]+cover|${coverage_prefix}:[[:space:]]*ignore))"
+          marker_words="(${no_prefix}(sec|sonar|lint|qa)|${eslint_prefix}-disable|${ts_prefix}-(ignore|expect-error)|${coverage_prefix}|pragma)"
           # A "//"/"/*" comment delimiter needs no preceding whitespace in
           # any of the covered languages -- a marker immediately following
           # code with no space in between is still a valid suppression --
@@ -1926,10 +1927,14 @@ jobs:
           assert.equal(oid, fileSha, 'Source does not match the pull-files blob ID.');
           const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
           assert.ok(!source.includes('\0'), 'Verification requires complete text source.');
-          const { parseHunkStart, scanFullFileMarkers } = require(detector).testables;
+          const { parseHunkStart, scanFullFileMarkers, usesLexicalCommentScan } = require(detector).testables;
+          if (missingPatch === 'true') {
+            assert.ok(typeof usesLexicalCommentScan === 'function' && usesLexicalCommentScan(file),
+              'Missing patch requires a protected classifier with lexical support for this file.');
+          }
           const markers = new Set(scanFullFileMarkers(source, file));
           if (missingPatch === 'true') {
-            assert.equal(markers.size, 0, 'Missing patch requires marker-free source.');
+            assert.equal(markers.size, 0, 'Missing patch contains a suppression marker.');
             process.exit(0);
           }
           const lines = source.split('\n');
@@ -2173,6 +2178,22 @@ jobs:
                 rm -f "${content_tmp}";
                 exit 1
               fi
+              if [[ "${lower_filename}" =~ ${lexical_file_pattern} ]]; then
+                if LC_ALL=C grep -Eiq -- "${marker_words}" "${content_tmp}"; then
+                  if [[ "${use_protected_lexical}" != true ]]; then
+                    echo "::error::Missing patch requires a protected classifier with lexical support for this file." >&2
+                    rm -f "${content_tmp}"
+                    exit 1
+                  fi
+                elif [[ "$?" == 1 ]]; then
+                  rm -f "${content_tmp}"
+                  continue
+                else
+                  echo "::error::Independent suppression scanning could not check complete source for marker names." >&2
+                  rm -f "${content_tmp}"
+                  exit 1
+                fi
+              fi
             elif [[ "${lower_patch}" == *nosec* || "${lower_patch}" == *nosonar* || "${lower_patch}" == *nolint* || "${lower_patch}" == *noqa* || "${lower_patch}" == *eslint-disable* || "${lower_patch}" == *ts-ignore* || "${lower_patch}" == *ts-expect-error* || "${lower_patch}" == *coverage* || "${lower_patch}" == *pragma* ]]; then
               marker_candidate=true
               # GitHub's default 3-line patch context can hide a multi-line
@@ -2192,9 +2213,8 @@ jobs:
               fi
               gh api "repos/${GITHUB_REPOSITORY}/git/blobs/${file_sha}" --jq '.content' | base64 -d >"${content_tmp}"
             fi
-            # On the protected base, use one classifier for complete source
-            # with or without a patch. An omitted patch proves no added lines,
-            # so accept only a marker-free blob.
+            # Use the protected classifier for both patch shapes. Without a
+            # patch, the complete blob must be free of suppression markers.
             if [[ "${use_protected_lexical}" == true && "${lower_filename}" =~ ${lexical_file_pattern} &&
                   ( "${marker_candidate}" == true || "${missing_patch}" == true ) ]]; then
               if ! scan_base_lexical_suspects; then
