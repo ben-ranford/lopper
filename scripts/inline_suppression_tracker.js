@@ -904,7 +904,8 @@ const RUBY_PATTERN_RECEIVER = /[)\]}\d][ \t]*(?:in[ \t]+|=>)/u;
 const RUBY_RIGHTWARD_CONTROL = /\bend[ \t]*=>/u;
 const RUBY_CONTINUATION_PUNCTUATION = ',=+*/%&|^<>?:.-~';
 const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/du;
-const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|(?:\\(?:[CM]-|c))*(?:\\[^\r\n]|[^\s\\]))/iuy;
+const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n]|[^\s\\])/iuy;
+const RUBY_CONTROL_CHARACTER = /\?(?:\\(?:[CM]-|c))+(?:\\[^\r\n]|[^\s\\])/iuy;
 const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
 const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
@@ -1025,6 +1026,10 @@ function provenRubyCommandPercent(content, frame, index) {
     (RUBY_PERCENT_PLAIN_LINE.test(line) && !RUBY_PERCENT_NAME_CONTEXT.test(line)));
 }
 
+function rubyCharacterMatch(content, cursor) {
+  return matchAt(RUBY_CONTROL_CHARACTER, content, cursor) ?? matchAt(RUBY_PATTERN_CHARACTER, content, cursor);
+}
+
 function rubyPatternToken(content, cursor) {
   const first = content[cursor];
   if (first === '"' || first === "'") {
@@ -1033,7 +1038,7 @@ function rubyPatternToken(content, cursor) {
     return { value: '', end: escapedLiteralEnd(content, cursor, true) };
   }
   const match = first === '?'
-    ? matchAt(RUBY_PATTERN_CHARACTER, content, cursor)
+    ? rubyCharacterMatch(content, cursor)
     : (matchAt(RUBY_BINDING_TRIVIA, content, cursor) ??
       matchAt(RUBY_BINDING_PUNCTUATION, content, cursor) ??
       matchAt(RUBY_BINDING_WORD, content, cursor) ??
@@ -1248,7 +1253,7 @@ function rubyBindingSlashEnd(content, index, state) {
 
 function rubyBindingLiteralEnd(content, index, state) {
   if (content[index] === '?' && sourceTokenBoundary(content, index)) {
-    const character = matchAt(RUBY_PATTERN_CHARACTER, content, index)?.[0];
+    const character = rubyCharacterMatch(content, index)?.[0];
     return character ? index + character.length : undefined;
   }
   if (content[index] === '`' && /[ \t]/u.test(content[index - 1] ?? ' ')) {
