@@ -2091,6 +2091,30 @@ test('Ruby optional method evidence requires a delimited header', () => {
   }
 });
 
+test('Ruby method header lookup stays within its bounded source prefix', () => {
+  const marker = '# NO' + 'SONAR';
+  const generated = 'def measure(q = 3) = q; def label(value); value; end; # ' + 'documentation '.repeat(96);
+  const source = [
+    generated, 'def probe(', '  q = 3', ') = ([4] in [bound];',
+    '  amount = bound %q; ' + marker, '  ; amount)',
+  ].join('\n');
+  const methodStarts = new Set(Array.from(source.matchAll(/\bdef /g), match => match.index));
+  const boundedReads = new Set();
+  const observedSource = Object.assign(Object(source), {
+    indexOf(token, start) {
+      assert.ok(token !== '\n' || !methodStarts.has(start), 'method headers must not search to the next newline');
+      return source.indexOf(token, start);
+    },
+    slice(start, end) {
+      if (methodStarts.has(start) && end === start + 1024) boundedReads.add(start);
+      return source.slice(start, end);
+    },
+  });
+  testables.scanLexicalSourceComments(observedSource, 'fixture.rb', () => {}, undefined, { index: -1 });
+  assert.deepEqual(boundedReads, methodStarts);
+  assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [5]);
+});
+
 test('Ruby data sections stop optional evidence at a physical terminator', () => {
   const remainder = 'amount = bound %q; # NO' + 'SONAR';
   const prefix = ['q = 3', '[4] in [bound]', remainder, ';'];

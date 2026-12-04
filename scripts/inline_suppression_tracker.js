@@ -1130,9 +1130,7 @@ function observeRubyMethodBoundary(content, position, word, before, state) {
   state.endlessDepth = undefined;
   if (word !== 'def') return;
   const { index } = position;
-  const newline = content.indexOf('\n', index);
-  const header = content.slice(index, Math.min(index + 1024, newline < 0 ? content.length : newline));
-  const method = RUBY_SIMPLE_METHOD.exec(header);
+  const method = RUBY_SIMPLE_METHOD.exec(content.slice(index, index + 1024));
   const end = index + (method?.[0].length ?? 0);
   const delimiter = content[end] ?? '\n';
   const assignment = delimiter === '=' && !/[=>~]/u.test(content[end + 1] ?? '');
