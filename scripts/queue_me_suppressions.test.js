@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { Readable } = require('node:stream');
 const { Script } = require('node:vm');
 const { verifySuppressions, testables } = require('./queue_me_suppressions.js');
 
@@ -57,15 +58,20 @@ function scan(path, content) {
   return testables.scanFile({ path, body: Buffer.from(content), mode: '100644' });
 }
 
-async function trackedRubyMarkers(file, lines) {
+async function trackedRubyRecords(file, source, patch) {
   const { scanPatch } = require('./inline_suppression_tracker.js').testables;
-  const source = lines.join('\n') + '\n';
   const records = new Map();
-  const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(line => `+${line}`)].join('\n');
   const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
   const github = { rest: { repos: { getContent: async () => ({ data }) } } };
   await scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
-  return [...records.values()].map(({ line }) => line);
+  return [...records.values()];
+}
+
+async function trackedRubyMarkers(file, lines) {
+  const source = lines.join('\n') + '\n';
+  const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(line => `+${line}`)].join('\n');
+  const records = await trackedRubyRecords(file, source, patch);
+  return records.map(({ line }) => line);
 }
 
 test('Ruby pattern remainder and literal suppression markers retain their native positions', async (t) => {
@@ -331,6 +337,10 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       method, 'def', '  probe = ([4] in [decoy]; q = 3;',
       '    ratio = decoy %q; ' + marker, '    ; ratio)', 'text = decoy %q!"!', marker,
     ], [4, 7]],
+    ...['begin', 'case', 'for'].map((label) => [`control-prefix-hash-label-${label}`, [
+      'def decoy(text); text; end', 'def probe', '  [4] in [decoy]', '  value = {', `    ${label}: 3`, '  }', 'end',
+      'text = decoy %q;";', marker,
+    ], [9]]),
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
@@ -379,6 +389,35 @@ test('audits every immutable blob using one bounded batch and two tree API calls
   assert.match(harness.calls[2][1].query, /object\(oid: "[a-f\d]{40}"\)/);
   assert.equal(harness.calls[2][1].owner, 'octo');
   assert.equal(harness.calls[2][1].repo, 'lopper');
+});
+
+test('Ruby baseline reconciliation preserves CRLF marker columns, metadata, and literal data', async () => {
+  const tracker = require('./inline_suppression_tracker.js');
+  const file = 'ruby-reconciled-crlf.rb';
+  const marker = '# ' + 'no' + 'qa rationale=verify scanner evidence; owner=@fixture; remove-when=fixture ends';
+  const remainder = '  ratio = decoy %q; ' + marker;
+  const outside = 'check = "rationale=wrong; owner=@decoy; remove-when=wrong";\t' + marker;
+  const lines = [
+    'def decoy(text); text; end', 'def probe', '  [4] in [decoy]', '  q = 3',
+    remainder, '  ;', '  value = {', '    begin: 3', '  }', 'end',
+    'payload = decoy %q!ordinary opening words', marker, 'ordinary closing words', '!;',
+    'text = decoy %q;";', outside,
+  ];
+  const source = lines.join('\r\n') + '\r\n';
+  const patch = `@@ -0,0 +1,${lines.length} @@\n` + lines.map(line => `+${line}\r\n`).join('');
+  const records = await trackedRubyRecords(file, source, patch);
+  assert.deepEqual(records.map(({ line, content, rationale, owner, remove_when }) => ({ line, content, rationale, owner, remove_when })), [
+    { line: 5, content: remainder, rationale: 'verify scanner evidence', owner: '@fixture', remove_when: 'fixture ends' },
+    { line: 16, content: outside, rationale: 'verify scanner evidence', owner: '@fixture', remove_when: 'fixture ends' },
+  ]);
+  const output = [];
+  const diff = `+++ b/${file}\n${patch}`;
+  await tracker.scanLocalDiffBundle(Readable.from([`\u0001${file}\n${source}`]), diff, {
+    write: (record) => output.push(record.split('\0')),
+  });
+  assert.deepEqual(output, [[file, '5', remainder, marker, ''], [file, '16', outside, marker, '']]);
+  assert.deepEqual(tracker.testables.scanFullFileMarkers(source, file), [5, 16]);
+  assert.deepEqual(scan(file, source).map(({ line }) => line).sort((left, right) => left - right), [5, 16]);
 });
 
 test('unchanged/renamed sources and active executable test fixtures are audited', async () => {
