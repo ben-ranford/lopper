@@ -1,0 +1,60 @@
+name: Ruby pattern qualification
+
+on:
+  push:
+    branches:
+      - bug/2088-hosted-ruby-a1968ae4
+
+permissions: {}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CANDIDATE: a1968ae48ff5c09fe3c522b46d8aecbbe7c8cb34
+    steps:
+      - name: Check out the qualification branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Set up the repository Node version
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Set up the Ruby version from the bug report
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38
+        with:
+          ruby-version: 4.0.10
+      - name: Compare Ruby comment positions with the detector
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(ruby -e 'print RUBY_VERSION')" = 4.0.10
+          sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-review.XXXXXX")"
+          mkdir "$sandbox/scripts"
+          while read -r blob file; do
+            test "$(git rev-parse "$CANDIDATE:$file")" = "$blob"
+            git show "$CANDIDATE:$file" > "$sandbox/$file"
+            test "$(git hash-object "$sandbox/$file")" = "$blob"
+          done <<'BLOBS'
+          2747bbf76845c208ae192b7b25b4452ec62fa1fe scripts/queue_me_suppressions.test.js
+          a56c429a7f64929eec228358bfbd3f338ddcdaa1 scripts/inline_suppression_tracker.js
+          26227f831881188cef494ba0c76e657b94925afe scripts/queue_me_suppressions.js
+          61461c245e2e8a18c4d18923c63ecf53fa665f95 scripts/check-inline-suppressions.sh
+          83e97c96786e585491b65bdb2a05e86c20e69a1b scripts/inline_suppression_tracker_cli.mjs
+          BLOBS
+          env -i PATH="$PATH" LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            node scripts/qualify_ruby_pattern_fixtures.cjs \
+            "$sandbox" "$CANDIDATE" "$RUNNER_TEMP/ruby-pattern-results.json"
+      - name: Upload comment-position evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ruby-pattern-results
+          path: ${{ runner.temp }}/ruby-pattern-results.json
+          if-no-files-found: error
