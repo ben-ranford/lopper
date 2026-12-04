@@ -225,13 +225,17 @@ def validate_channel(channel):
         raise TransitionError("invalid report qualification toolchain digests")
     artifacts = (channel["startup"], channel["allocations"])
     for artifact in artifacts:
-        if not isinstance(artifact, dict) or set(artifact) != PROOF_FIELDS:
-            raise TransitionError("invalid report qualification artifact")
-        if type(artifact["artifact_id"]) is not int or artifact["artifact_id"] < 1:
-            raise TransitionError("invalid report qualification artifact identity")
-        if not valid_digest(artifact["sha256"]):
-            raise TransitionError("invalid report qualification artifact digest")
+        validate_qualification_artifact(artifact)
     return artifacts
+
+
+def validate_qualification_artifact(artifact):
+    if not isinstance(artifact, dict) or set(artifact) != PROOF_FIELDS:
+        raise TransitionError("invalid report qualification artifact")
+    if type(artifact["artifact_id"]) is not int or artifact["artifact_id"] < 1:
+        raise TransitionError("invalid report qualification artifact identity")
+    if not valid_digest(artifact["sha256"]):
+        raise TransitionError("invalid report qualification artifact digest")
 
 
 def valid_digest(value):
