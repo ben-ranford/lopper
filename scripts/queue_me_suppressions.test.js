@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { Readable } = require('node:stream');
 const { Script } = require('node:vm');
 const { verifySuppressions, testables } = require('./queue_me_suppressions.js');
 
@@ -57,6 +58,326 @@ function scan(path, content) {
   return testables.scanFile({ path, body: Buffer.from(content), mode: '100644' });
 }
 
+async function trackedRubyRecords(file, source, patch) {
+  const { scanPatch } = require('./inline_suppression_tracker.js').testables;
+  const records = new Map();
+  const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+  const github = { rest: { repos: { getContent: async () => ({ data }) } } };
+  await scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
+  return [...records.values()];
+}
+
+async function trackedRubyMarkers(file, lines) {
+  const source = lines.join('\n') + '\n';
+  const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(line => `+${line}`)].join('\n');
+  const records = await trackedRubyRecords(file, source, patch);
+  return records.map(({ line }) => line);
+}
+
+test('Ruby pattern remainder and literal suppression markers retain their native positions', async (t) => {
+  const metadata = ' rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const marker = '# ' + 'no' + 'qa' + metadata;
+  const sonar = '# ' + 'NO' + 'SONAR' + metadata;
+  const method = 'def decoy(text = nil); text; end';
+  const command = ["text = decoy %q!'", '!;', marker];
+  const fixtures = [
+    ['case', ['case [4]', 'in [n]', '  q = 3', '  ratio = n %q; ' + sonar, '  ;', 'end'], [4]],
+    ['rightward', ['[4] => [n]', 'q = 3', 'ratio = n %q; ' + sonar, ';'], [3]],
+    ['rest-and-alias', [
+      method, 'known = 3', 'q = 3',
+      'case {decoy: [3, 4, 5], named: 6, extra: 7}',
+      'in {decoy: [^known, bound, *middle], "named":, **rest} => whole',
+      '  x = bound %q; ' + marker,
+      '  x = middle %q; ' + marker,
+      '  x = named %q; ' + marker,
+      '  x = rest %q; ' + marker,
+      '  x = whole %q; ' + marker,
+      '  ;', 'end',
+      'text = decoy %q!ordinary opening words', marker, 'ordinary closing words', '!; ' + marker,
+    ], [6, 7, 8, 9, 10, 16]],
+    ['receiver-name', [
+      'class Example', '  def n(text); text; end', 'end', 'object = Example.new', '[4] => [n]',
+      'object. n %q!"!', marker,
+      'object&. n %q!"!', marker,
+      'object.', '  n %q!"!', marker,
+      'object. \\', '  n %q!"!', marker,
+    ], [7, 9, 12, 15]],
+    ['comment-punctuation', ['[4] => [n]', 'q = 3 # ordinary prose.', 'n %q; ' + marker, ';'], [3]],
+    ['continued-backtick', [
+      'class Example', '  def `(command); command; end', 'end', 'object = Example.new',
+      'object.', '  `("foo") ' + marker,
+      'object.', '  `("bar") ' + marker,
+    ], [6, 8]],
+    ...['decoy:', '"decoy": # explicit value follows'].map((label, index) => [
+      `multiline-hash-value-${index}`, [
+        method, 'q = 3', 'case {decoy: 4}', `in {${label}`, '  n}', 'end',
+        'text = decoy %q!"!', marker, 'ratio = n %q; ' + marker, ';',
+      ], [8, 9],
+    ]),
+    ['multiline-hash-shorthand', [
+      'q = 3', 'case {n: 4}', 'in {n:', '  # hash value is omitted', '}',
+      '  ratio = n %q; ' + marker, '  ;', 'end',
+    ], [6]],
+    ['parameterless-block', [
+      method, 'q = 3', '1.times {', '  [4] in [decoy]',
+      '  ratio = decoy %q; ' + marker, '  ;', '}', 'text = decoy %q!"!', marker,
+    ], [5, 9]],
+    ['comment-before-backtick-receiver', [
+      'class Example', '  def `(command); command; end', 'end', 'object = Example.new',
+      'object. # keep receiver context', '# another comment', '  `("foo") ' + marker,
+      'object. # keep receiver context', '  `("bar") ' + marker,
+    ], [7, 9]],
+    ['comment-before-backtick-declaration', [
+      'class Example', '  def # method name follows', '    `(command)', '    command ' + marker, '  end',
+      '  def # method name follows', '    `(command)', '    command ' + marker, '  end', 'end',
+    ], [4, 8]],
+    ...[
+      ['hexadecimal', '0xdead', 'xdead'],
+      ['binary', '0b1010', 'b1010'],
+      ['exponent', '1e10', 'e10'],
+      ['rational', '2r', 'r'],
+      ['imaginary', '3i', 'i'],
+    ].map(([kind, number, name]) => [
+      `numeric-${kind}`, [
+        `def ${name}(text = nil); text; end`, `[4] in [${number}]`,
+        `text = ${name} %q!"!`, marker,
+      ], [4],
+    ]),
+    ['backtick-alias-operands', [
+      'class Example', '  alias foo', '    `', '  value = 1 ' + marker,
+      '  alias bar', '    `', '  value = 2 ' + marker, 'end',
+    ], [4, 7]],
+    ['backtick-undef-operands', [
+      'class First', '  undef to_s,', '    `', '  value = 1 ' + marker, 'end',
+      'class Second', '  undef to_s,', '    `', '  value = 2 ' + marker, 'end',
+    ], [4, 9]],
+    ['backtick-setter-alias-operands', [
+      'class Example', '  alias foo= `', '  value = 1 ' + marker,
+      '  alias bar= `', '  value = 2 ' + marker, 'end',
+    ], [3, 5]],
+    ['continued-command-hash', [
+      'def accept(value); value; end', method, 'accept \\', '  [4] => [decoy]',
+      'text = decoy %q!"!', marker,
+    ], [6]],
+    ['comment-backslash', [
+      'q = 3 # the backslash is comment text \\', '[4] => [n]', 'ratio = n %q; ' + marker, ';',
+    ], [3]],
+    ...['accept 0,', 'accept 0, # command continues'].map((opener, index) => [
+      `implicit-command-hash-${index}`, [
+        'def accept(*values); values; end', method, opener, '  [4] => [decoy]',
+        'text = decoy %q!"!', marker,
+      ], [6],
+    ]),
+    ['comment-comma', [
+      'q = 3 # the comma is comment text,', '[4] => [n]', 'ratio = n %q; ' + marker, ';',
+    ], [3]],
+    ...['accept [] +', 'accept [] + # expression continues'].map((opener, index) => [
+      `operator-command-hash-${index}`, [
+        'def accept(*values); values; end', method, opener, '  [4] => [decoy]',
+        'text = decoy %q!"!', marker,
+      ], [6],
+    ]),
+    ['continued-backtick-setter-alias', [
+      'class Example', '  alias', '    foo= `', '  value = 1 ' + marker,
+      '  alias', '    bar= `', '  value = 2 ' + marker, 'end',
+    ], [4, 7]],
+    ...['private', 'protected', 'public'].map(visibility => [
+      `${visibility}-endless-definition`, [
+        method, `${visibility} def probe = ([4] in [decoy])`, 'text = decoy %q!"!', marker,
+      ], [4],
+    ]),
+    ['parenthesized-for-target', [
+      method, 'for(n, x) in [[decoy, 0]]; end', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['continued-parenthesized-for-target', [
+      method, 'result = for', '  (n, x) in [[decoy, 0]]', 'end',
+      'text = decoy %q!"!', marker, 'q = 3', '[4] in [bound]', 'ratio = bound %q; ' + marker, ';',
+    ], [6, 9]],
+    ['continued-command-trivia', [
+      'def accept(*values); values; end', method, 'accept 0,', '  # the command continues',
+      '  [4] => [decoy]', 'text = decoy %q!"!', marker,
+    ], [7]],
+    ['continued-operator-trivia', [
+      'def accept(*values); values; end', method, 'accept [] +', '', '  # the expression continues',
+      '', '  # the continuation is still pending', '  [4] => [decoy]', 'text = decoy %q!"!', marker,
+    ], [10]],
+    ['true-match-after-continuation', [
+      'def accept(*values); values; end', 'accept 0,', '  # the command continues', '  1',
+      '[4] => [n]', 'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [7]],
+    ['semicolon-ends-continuation', [
+      'def accept(*values); values; end', 'accept 0,', '', '  # the command continues',
+      '  1; [4] => [n]', 'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [7]],
+    ['unary-command-hash', [
+      'def accept(*values); values; end', method, 'accept !', '  [4] => [decoy]',
+      'text = decoy %q!"!', marker,
+    ], [6]],
+    ['bang-method-before-match', [
+      'def predicate!; true; end', 'predicate!', '[4] => [n]',
+      'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [5]],
+    ['for-as-command-argument', [
+      method, 'def probe', '  puts for', '    (n, x) in [[decoy, 0]]',
+      '    text = decoy %q!"!', '    ' + marker, '  end', 'end',
+    ], [6]],
+    ['for-member-before-match', [
+      'def Object.for; 4; end', 'Object . for', '[4] in [n]',
+      'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [5]],
+    ['endless-method-statement-separator', [
+      method, 'def probe = ([4] in [decoy]); text = decoy %q!"!', marker,
+    ], [3]],
+    ['endless-method-nested-separator', [
+      method, 'def probe(q = 3) = (([4] in [decoy]); ratio = decoy %q; ' + marker,
+      '  ; ratio); text = decoy %q!"!', marker,
+    ], [2, 4]],
+    ['true-match-after-endless-method', [
+      method, 'def probe = ([4] in [decoy]); [4] => [n]', 'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [4]],
+    ['match-on-line-after-endless-method', [
+      method, 'def probe = ([4] in [decoy])', '[4] => [n]; q = 3; ratio = n %q; ' + marker, ';',
+    ], [3]],
+    ['regex-command-argument', [method, 'puts /[4] in [decoy];/', 'text = decoy %q!"!', marker], [4]],
+    ['division-before-real-pattern', [
+      'q = 3; value = 8; ratio = value / 2; [4] => [n]', 'ratio = n %q; ' + marker, ';',
+    ], [2]],
+    ['endless-with-nested-control', [
+      method, 'def probe = (', '  begin', '    [4] in [decoy]', '  end', ')',
+      'text = decoy %q!"!', marker,
+    ], [8]],
+    ['endless-binding-survives-inner-end', [
+      method, 'def probe(q = 3) = (', '  begin', '    [4] in [decoy]', '  end',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [6, 9]],
+    ['backtick-command-argument', [method, 'puts `[4] in [decoy];`', 'text = decoy %q!"!', marker], [4]],
+    ['real-pattern-after-backtick', [
+      'q = 3; puts `literal`; [4] in [n]', 'ratio = n %q; ' + marker, ';',
+    ], [2]],
+    ['endless-with-multiline-parameters', [
+      method, 'def probe(', ') = ([4] in [decoy])', 'text = decoy %q!"!', marker,
+    ], [5]],
+    ['endless-binding-after-multiline-parameters', [
+      method, 'def probe(', '  q = (3)', ') = ([4] in [decoy];',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [5, 8]],
+    ['ordinary-method-with-multiline-parameters', [
+      method, 'def probe(', '  q = (3)', ')', '  [4] in [decoy]',
+      '  ratio = decoy %q; ' + marker, '  ;', 'end', 'text = decoy %q!"!', marker,
+    ], [6, 10]],
+    ['division-crosses-method-end', [
+      method, 'def probe; [4] in [decoy]; value = 8; x = value /2; end; y = 8 /2',
+      'text = decoy %q!"!', marker,
+    ], [4]],
+    ['proven-regex-keeps-bindings', [
+      'q = 3; [4] in [n]; value = /; end;/; ratio = n %q; ' + marker, ';',
+    ], [1]],
+    ['endless-delimiter-character', [
+      method, 'def probe = ([4] in [decoy]; puts ?{)', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['endless-remainder-after-character', [
+      method, 'def probe = ([4] in [decoy]; puts ?{; q = 3;',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [3, 6]],
+    ['endless-operator-with-multiline-parameters', [
+      method, 'def +(', '  other', ') = ([4] in [decoy])', 'text = decoy %q!"!', marker,
+    ], [6]],
+    ['endless-operator-remainder', [
+      method, 'def +(', '  other', ') = ([4] in [decoy]; q = 3;',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [5, 8]],
+    ...[
+      ['control', '\\C-{'], ['meta', '\\M-{'], ['short-control', '\\c{'], ['nested-control', '\\M-\\C-{'],
+    ].map(([kind, character]) => [`endless-character-${kind}`, [
+      method, `def probe = ([4] in [decoy]; puts ?${character})`, 'text = decoy %q!"!', marker,
+    ], [4]]),
+    ['endless-remainder-after-control-character', [
+      method, 'def probe = ([4] in [decoy]; puts ?\\C-{; q = 3;',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [3, 6]],
+    ...[['backtick', '`'], ['regex', '/']].map(([kind, delimiter]) => [`multiline-command-${kind}`, [
+      method, `puts ${delimiter}literal`, '[4] in [decoy];', delimiter, 'text = decoy %q!"!', marker,
+    ], [6]]),
+    ['local-before-uncertain-command', [
+      method, 'q = 3; [4] in [n]; ratio = n %q; ' + marker,
+      'puts `literal', '[4] in [decoy];', '`', 'text = decoy %q!"!', marker,
+    ], [2, 7]],
+    ['local-division-keeps-pattern-evidence', [
+      'q = 3; [4] => [n]', 'n /2', 'ratio = n %q; ' + marker, ';',
+    ], [3]],
+    ...[
+      ['begin-question', 'begin?'], ['case-question', 'case?'], ['for-question', 'for?'], ['begin-bang', 'begin!'],
+    ].map(([kind, name]) => [`control-prefix-method-${kind}`, [
+      method, `def ${name}; true; end`, 'def probe', '  [4] in [decoy]', `  ${name}`, 'end',
+      'text = decoy %q!"!', marker,
+    ], [8]]),
+    ['backtick-parenthesized-command-argument', [
+      method, 'puts(`[4] in [decoy];`)', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['real-pattern-after-parenthesized-backtick', [
+      'q = 3; puts(`literal`); [4] in [n]', 'ratio = n %q; ' + marker, ';',
+    ], [2]],
+    ['backtick-adjacent-to-binary-operator', [
+      method, 'puts "" +`[4] in [decoy];`', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['real-pattern-between-backtick-method-calls', [
+      'class Example', '  def `(command); command; end', 'end', 'object = Example.new', 'q = 3',
+      'object.`("one"); [4] in [n]; object.`("two")', 'ratio = n %q; ' + marker, ';',
+    ], [7]],
+    ['same-line-backtick-alias-operands', [
+      method, 'def probe; [4] in [decoy]; alias foo `; end; alias bar `', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['real-pattern-between-backtick-alias-operands', [
+      'q = 3', 'alias foo `; [4] in [n]; alias bar `', 'ratio = n %q; ' + marker, ';',
+    ], [3]],
+    ['continued-endless-definition', [
+      method, 'def', '  probe = ([4] in [decoy])', 'text = decoy %q!"!', marker,
+    ], [5]],
+    ['remainder-inside-continued-endless-definition', [
+      method, 'def', '  probe = ([4] in [decoy]; q = 3;',
+      '    ratio = decoy %q; ' + marker, '    ; ratio)', 'text = decoy %q!"!', marker,
+    ], [4, 7]],
+    ...['begin', 'case', 'for'].map((label) => [`control-prefix-hash-label-${label}`, [
+      'def decoy(text); text; end', 'def probe', '  [4] in [decoy]', '  value = {', `    ${label}: 3`, '  }', 'end',
+      'text = decoy %q;";', marker,
+    ], [9]]),
+    ['hash-rocket', [
+      method, 'value = {', '  [4] => [decoy],',
+      '  :message => (decoy %q!', marker, '  !)', '}', marker,
+    ], [8]],
+    ['begin-rightward', [
+      method, 'def accept(value); value; end', 'accept begin; 1; end => decoy', ...command,
+      'begin; [4]; end => [bound]', 'q = 3; ratio = bound %q; ' + marker,
+    ], [6, 8]],
+    ['loop-binding', [
+      method, 'q = 3', 'result = for item in [0] do',
+      '  [4] in [bound]', 'end', 'ratio = bound %q; ' + marker, ';', ...command,
+    ], [6, 10]],
+    ...[
+      ['operator-method', 'def +(other) = ([4] in [decoy])'],
+      ['local-division', 'def probe; [4] in [decoy]; value = 8; x = value / 2; end; y = 8 / 2'],
+      ['command-character', 'def probe; [4] in [decoy]; puts ?{; end'],
+      ['keyword-control', 'def probe; true and if true; end; [4] in [decoy]; end'],
+    ].map(([name, body]) => [name, [method, body, ...command], [5]]),
+  ];
+
+  for (const [name, lines, expected] of fixtures) {
+    await t.test(name, async () => {
+      const file = `ruby-${name}.rb`;
+      const source = lines.join('\n') + '\n';
+      assert.deepEqual(await trackedRubyMarkers(file, lines), expected);
+      const findings = scan(file, source).map(({ line }) => line).sort((left, right) => left - right);
+      assert.deepEqual(findings, expected);
+    });
+  }
+});
+
+test('Ruby backtick method names preserve real comments', () => {
+  const marker = '# ' + 'no' + 'qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const lines = ['class Example', '  def `(command)', '    command ' + marker, '  end', 'end'];
+  assert.deepEqual(scan('ruby-backtick-method.rb', lines.join('\n') + '\n').map(({ line }) => line), [3]);
+});
+
 test('audits every immutable blob using one bounded batch and two tree API calls', async () => {
   const harness = fixture({ 'main.go': 'package main\n', 'renamed/unchanged.go': 'package lib\n' });
   const evidence = await verifySuppressions(harness.args);
@@ -68,6 +389,68 @@ test('audits every immutable blob using one bounded batch and two tree API calls
   assert.match(harness.calls[2][1].query, /object\(oid: "[a-f\d]{40}"\)/);
   assert.equal(harness.calls[2][1].owner, 'octo');
   assert.equal(harness.calls[2][1].repo, 'lopper');
+});
+
+test('Ruby baseline reconciliation preserves CRLF marker columns, metadata, and literal data', async () => {
+  const tracker = require('./inline_suppression_tracker.js');
+  const file = 'ruby-reconciled-crlf.rb';
+  const marker = '# ' + 'no' + 'qa rationale=verify scanner evidence; owner=@fixture; remove-when=fixture ends';
+  const remainder = '  ratio = decoy %q; ' + marker;
+  const outside = 'check = "rationale=wrong; owner=@decoy; remove-when=wrong";\t' + marker;
+  const lines = [
+    'def decoy(text); text; end', 'def probe', '  [4] in [decoy]', '  q = 3',
+    remainder, '  ;', '  value = {', '    begin: 3', '  }', 'end',
+    'payload = decoy %q!ordinary opening words', marker, 'ordinary closing words', '!;',
+    'text = decoy %q;";', outside,
+  ];
+  const source = lines.join('\r\n') + '\r\n';
+  const patch = `@@ -0,0 +1,${lines.length} @@\n` + lines.map(line => `+${line}\r\n`).join('');
+  const records = await trackedRubyRecords(file, source, patch);
+  assert.deepEqual(records.map(({ line, content, rationale, owner, remove_when }) => ({ line, content, rationale, owner, remove_when })), [
+    { line: 5, content: remainder, rationale: 'verify scanner evidence', owner: '@fixture', remove_when: 'fixture ends' },
+    { line: 16, content: outside, rationale: 'verify scanner evidence', owner: '@fixture', remove_when: 'fixture ends' },
+  ]);
+  const output = [];
+  const diff = `+++ b/${file}\n${patch}`;
+  await tracker.scanLocalDiffBundle(Readable.from([`\u0001${file}\n${source}`]), diff, {
+    write: (record) => output.push(record.split('\0')),
+  });
+  assert.deepEqual(output, [[file, '5', remainder, marker, ''], [file, '16', outside, marker, '']]);
+  assert.deepEqual(tracker.testables.scanFullFileMarkers(source, file), [5, 16]);
+  assert.deepEqual(scan(file, source).map(({ line }) => line).sort((left, right) => left - right), [5, 16]);
+});
+
+test('Ruby reconciliation keeps actual marker columns beside inert quotes', async (t) => {
+  const tracker = require('./inline_suppression_tracker.js').testables;
+  const marker = '# ' + 'no' + 'qa rationale=verify evidence; owner=@fixture; remove-when=fixture ends';
+  const inert = '# ' + 'no' + 'qa rationale=wrong; owner=@decoy; remove-when=wrong';
+  for (const [kind, quote] of [['single', "'"], ['double', '"']]) {
+    await t.test(kind, async () => {
+      const file = `ruby-reconciled-${kind}-quote.rb`;
+      const lines = [
+        'q = 3; [4] => [n]',
+        `ratio = n %q; label = ${quote}a;b ${inert}${quote}; ${marker}`,
+        marker,
+      ];
+      const source = lines.join('\n') + '\n';
+      const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(line => `+${line}`)].join('\n');
+      const records = await trackedRubyRecords(file, source, patch);
+      assert.deepEqual(records.map(({ line, owner }) => ({ line, owner })), [
+        { line: 2, owner: '@fixture' }, { line: 3, owner: '@fixture' },
+      ]);
+      assert.deepEqual(tracker.scanFullFileMarkers(source, file), [2, 3]);
+    });
+  }
+});
+
+test('Ruby reconciliation preserves comments in possible interpolation', async () => {
+  const file = 'ruby-reconciled-interpolation.rb';
+  const marker = '# ' + 'no' + 'qa rationale=verify evidence; owner=@fixture; remove-when=fixture ends';
+  const lines = [
+    'q = 3; [4] => [n]', 'ratio = n %q; ' + marker,
+    'description = "a;b #{', '  value = 1 ' + marker, '  value', '}"', marker,
+  ];
+  assert.deepEqual(scan(file, lines.join('\n') + '\n').map(({ line }) => line).sort((left, right) => left - right), [2, 4, 7]);
 });
 
 test('unchanged/renamed sources and active executable test fixtures are audited', async () => {

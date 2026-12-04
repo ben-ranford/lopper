@@ -1862,6 +1862,111 @@ test('TypeScript function names and ordinary arithmetic preserve the following c
   ]);
 });
 
+test('Ruby hash labels do not change pattern binding scope', () => {
+  const comment = '# ordinary remainder comment';
+  const arithmetic = '  amount = bound %q; ' + comment;
+  const inScope = [
+    'def measure', '  q = 3', '  [4] in [bound]', '  options = {end: 3}',
+    arithmetic, '  ;', 'end',
+  ].join('\n');
+  const inside = { index: -1 };
+  const comments = [];
+  testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
+    comments.push({ column, text: inScope.slice(index, end) });
+  }, undefined, inside);
+  assert.equal(inside.index, inScope.indexOf('%q;'));
+  assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
+
+  for (const label of ['begin', 'case', 'for']) {
+    const outOfScope = [
+      'def bound(text); text; end', 'def measure', '  [4] in [bound]',
+      '  options = {', '    ' + label + ': 3', '  }', 'end',
+      'text = bound %q;ordinary text;', '# ordinary file comment',
+    ].join('\n');
+    const outside = { index: -1 };
+    const trailingComments = [];
+    testables.scanLexicalSourceComments(outOfScope, 'fixture.rb', ({ index, end, column }) => {
+      trailingComments.push({ column, text: outOfScope.slice(index, end) });
+    }, undefined, outside);
+    assert.equal(outside.index, -1, label);
+    assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], label);
+  }
+});
+
+test('Ruby continued method operands do not change pattern binding scope', () => {
+  const comment = '# ordinary remainder comment';
+  const arithmetic = '  amount = bound %q; ' + comment;
+  const measured = ['def measure', '  q = 3', '  [4] in [bound]'];
+  const bindingBodies = [
+    [...measured, '  alias', '    end original'],
+    [...measured, '  undef', '    end'],
+    ['def', '  begin; q = 3; [4] in [bound]'],
+    ['def measure', '  q = 3', '  alias', '    reader `; [4] in [bound]; alias writer `'],
+    ['def measure', '  q = 3', '  undef', '    `; [4] in [bound]; alias writer `'],
+  ];
+  for (const body of bindingBodies) {
+    const inScope = ['def original; 3; end', ...body, arithmetic, '  ;', 'end'].join('\n');
+    const inside = { index: -1 };
+    const comments = [];
+    testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
+      comments.push({ column, text: inScope.slice(index, end) });
+    }, undefined, inside);
+    assert.equal(inside.index, inScope.indexOf('%q;'));
+    assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
+  }
+
+  const aliasBody = ['def measure', '  [4] in [bound]', '  alias'];
+  const completedBodies = [
+    [...aliasBody, '    begin original', 'end'],
+    [...aliasBody, '    begin original; end'],
+    ['def', '  begin', '  [4] in [bound]', 'end'],
+    ['def', '  case', '  [4] in [bound]', 'end'],
+  ];
+  for (const body of completedBodies) {
+    const source = [
+      'def original; 3; end', 'def bound(text); text; end', ...body,
+      'text = bound %q;ordinary text;', '# ordinary file comment',
+    ].join('\n');
+    const outside = { index: -1 };
+    const trailingComments = [];
+    testables.scanLexicalSourceComments(source, 'fixture.rb', ({ index, end, column }) => {
+      trailingComments.push({ column, text: source.slice(index, end) });
+    }, undefined, outside);
+    assert.equal(outside.index, -1, body.join(' '));
+    assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], body.join(' '));
+  }
+});
+
+test('Ruby optional binding evidence stays separate from ordinary markers and literal data', () => {
+  const remainder = 'amount = bound %q; # NO' + 'SONAR';
+  const cases = [
+    ['accept /ordinary words/', false],
+    ['value = /ordinary words/', true],
+    ['bound /2', true],
+  ];
+  for (const [expression, knownBinding] of cases) {
+    const source = [
+      'def accept(value); value; end', 'q = 3', '[4] in [bound]', expression, remainder, ';',
+    ].join('\n');
+    const observer = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+    assert.equal(observer.index, knownBinding ? source.indexOf('%q;') : -1, expression);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [5], expression);
+  }
+
+  const literal = ['%q!plain text', 'second row', '!'].join('\n');
+  const source = [
+    '[4] in [bound]', 'q = 3', 'amount = bound %q; # ordinary arithmetic', ';', `text = identity ${literal};`,
+  ].join('\n');
+  const observer = { index: -1 };
+  const data = [];
+  testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, (start, end) => {
+    data.push(source.slice(start, end));
+  }, observer);
+  assert.equal(observer.index, source.indexOf('%q;'));
+  assert.deepEqual(data, [literal]);
+});
+
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
   const literal = ['%q!plain text', 'second row', '!'].join('\n');
   const command = `text = identity ${literal};`;
