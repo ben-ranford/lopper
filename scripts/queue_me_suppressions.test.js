@@ -88,6 +88,10 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       '  ;', 'end',
       'text = decoy %q!ordinary opening words', marker, 'ordinary closing words', '!; ' + marker,
     ], [6, 7, 8, 9, 10, 16]],
+    ['hash-rocket', [
+      method, 'value = {', '  [4] => [decoy],',
+      '  :message => (decoy %q!', marker, '  !)', '}', marker,
+    ], [8]],
     ['begin-rightward', [
       method, 'def accept(value); value; end', 'accept begin; 1; end => decoy', ...command,
       'begin; [4]; end => [bound]', 'q = 3; ratio = bound %q; ' + marker,
