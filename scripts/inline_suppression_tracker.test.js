@@ -746,6 +746,27 @@ test('here-document classification follows ordinary Bash data and command substi
   }
 });
 
+test('split here operators keep source rows without changing a continued input redirect', () => {
+  const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
+    input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+  });
+  const marker = '#no' + 'lint';
+  const continued = '\\';
+  const source = ['cat <' + continued, '<OUT', "cat <<':'", 'OUT',
+    'printf ready; # ordinary comment', ':', ''].join('\n');
+  const extraContinuation = source.replace('<OUT', continued + '\n<OUT');
+  assert.equal(run(source), "cat <<':'\nready");
+  assert.equal(run(extraContinuation), "cat <<':'\nready");
+  assert.deepEqual(testables.scanFullFileMarkers(source.replace('# ordinary comment', marker), 'build.sh'), [5]);
+  assert.deepEqual(testables.scanFullFileMarkers(extraContinuation.replace('# ordinary comment', marker), 'build.sh'), [6]);
+
+  const ordinary = ['cat <' + continued, '/dev/null', "cat <<'DATA'", 'literal; # ordinary comment',
+    'DATA', ': # final comment', ''].join('\n');
+  assert.equal(run(ordinary), 'literal; # ordinary comment\n');
+  const ordinaryMarkers = ordinary.replace('# ordinary comment', marker).replace('# final comment', marker);
+  assert.deepEqual(testables.scanFullFileMarkers(ordinaryMarkers, 'build.sh'), [6]);
+});
+
 test('keyword function heredocs keep evidence and ordinary data controls', () => {
   const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
     input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },

@@ -451,6 +451,17 @@ test('function case comments in expanding heredocs retain the physical queue row
   assert.deepEqual(scan('fixture.sh', source).map(({ line }) => line), [5]);
 });
 
+test('the queue holds split operators but accepts an ordinary continued input redirect', () => {
+  const marker = '# shellcheck disable=SC2016';
+  const continued = '\\';
+  const source = ['cat <' + continued, '<OUT', "cat <<':'", 'OUT', 'printf ready; ' + marker, ':', ''].join('\n');
+  assert.throws(() => scan('fixture.sh', source), /unsupported heredoc/);
+  const ordinary = ['cat <' + continued, '/dev/null', "cat <<'DATA'", marker, 'DATA', ''].join('\n');
+  assert.deepEqual(scan('fixture.sh', ordinary), []);
+  const quoted = ["cat <<'DATA'", 'cat <' + continued, '<OUT', marker, 'DATA', ''].join('\n');
+  assert.deepEqual(scan('fixture.sh', quoted), []);
+});
+
 test('the queue holds unsupported keyword functions in expanding heredocs', () => {
   const marker = '# shellcheck disable=SC2016';
   const body = '$(\nfunction render { case b in\na) :;;\nb) printf ready; ' + marker + '\n;;\nesac; }; render\n)\n';
