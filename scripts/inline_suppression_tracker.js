@@ -897,9 +897,9 @@ const RUBY_PATTERN_END_WORDS = new Set(['and', 'else', 'elsif', 'end', 'if', 'in
 const RUBY_SCOPE_WORDS = new Set(['class', 'def', 'module']);
 const RUBY_CONTROL_WORDS = new Set(['for', 'if', 'unless', 'until', 'while']);
 const RUBY_NON_BINDINGS = new Set(['false', 'nil', 'self', 'true', '__ENCODING__', '__FILE__', '__LINE__']);
-const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_][\p{ID_Continue}]*$/u;
+const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]\p{ID_Continue}*$/u;
 const RUBY_CONTINUED_LINE = /\\\r?\n/y;
-const RUBY_PATTERN_QUOTED_KEY = /(["'])([\p{ID_Start}_][\p{ID_Continue}]*)\1:(?!:)/uy;
+const RUBY_PATTERN_QUOTED_KEY = /(["'])([\p{ID_Start}_]\p{ID_Continue}*)\1:(?!:)/uy;
 
 function usesLexicalCommentScan(file) {
   if (typeof file !== 'string') return false;
