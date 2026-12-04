@@ -299,6 +299,12 @@ test('Ruby pattern remainder and literal suppression markers retain their native
     ['local-division-keeps-pattern-evidence', [
       'q = 3; [4] => [n]', 'n /2', 'ratio = n %q; ' + marker, ';',
     ], [3]],
+    ...[
+      ['begin-question', 'begin?'], ['case-question', 'case?'], ['for-question', 'for?'], ['begin-bang', 'begin!'],
+    ].map(([kind, name]) => [`control-prefix-method-${kind}`, [
+      method, `def ${name}; true; end`, 'def probe', '  [4] in [decoy]', `  ${name}`, 'end',
+      'text = decoy %q!"!', marker,
+    ], [8]]),
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

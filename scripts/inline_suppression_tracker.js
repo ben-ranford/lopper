@@ -1299,6 +1299,7 @@ function observeRubyBinding(content, position, state) {
   observeRubyContainer(content, index, char, state);
   if (!'=bcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
+  if (word !== undefined && /[!?]/u.test(content[index + word.length] ?? '')) return;
   const before = content.slice(Math.max(state.statement, index - 1024), index);
   if (word === 'for' && rubyForHeader(content, index, before, position)) {
     state.forHeaderDepth = state.containers.length;
