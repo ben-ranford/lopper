@@ -20,8 +20,12 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 	hash := "# " + "no" + "qa" + metadata
 	js := "// " + "eslint" + "-disable-line" + metadata
 	ts := "// @" + "ts" + "-ignore" + metadata
+	sonar := "NO" + "SONAR" + metadata + ";"
 	return []inlineSuppressionLexicalFixture{
 		{"block.go", "package sample\n/* recorded example: " + slash + " */\nvar n = 0 /* regular comment */ " + slash + "\n", []int{3}},
+		{"block-sonar.go", "package sample\n/* explanation owner=@example; // " + sonar + " */\n" +
+			"/* opening prose\n * explanation rationale=example; " + sonar + "\n * ordinary NOSONARISH text\n */\n" +
+			"const sample = \"/* string data // " + sonar + " */\"\n", []int{2, 4}},
 		{"template.js", "const value = 1;\nconst text = `literal " + js + "\n${({value: (value " + ts + "\n)}).value}`;\n", []int{3}},
 		{"template.ts", "const amount: number = 4;\nconst label = `outer ${`inner ${(\namount " + ts + "\n)}`}`;\n", []int{3}},
 		{"binding.ts", "function await() { return 24; }\nObject.defineProperty(await, \"valueOf\", { value: await });\nconst perItem: number = +await / 3; " + ts + "\n", []int{3}},
@@ -51,7 +55,8 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 	lines := make(map[string][]int)
 	for _, entry := range readSuppressionRecords(t, outputPath).Suppressions {
 		lines[entry.File] = append(lines[entry.File], entry.Line)
-		if entry.Rationale != "verify fixture classification" || entry.Owner != "@test-fixture" {
+		if entry.Rationale != "verify fixture classification" || entry.Owner != "@test-fixture" ||
+			entry.RemoveWhen != "fixture ends" {
 			t.Errorf("%s:%d annotation metadata came from the wrong source region", entry.File, entry.Line)
 		}
 	}

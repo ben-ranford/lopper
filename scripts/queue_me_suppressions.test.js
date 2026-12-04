@@ -212,8 +212,18 @@ test('trusted tracker and tree verifier distinguish language comments from liter
   const hash = '# ' + 'no' + 'qa' + metadata;
   const js = '// ' + 'eslint' + '-disable-line' + metadata;
   const ts = '// @' + 'ts' + '-ignore' + metadata;
+  const sonar = 'NO' + 'SONAR' + metadata + ';';
   const fixtures = [
     { file: 'block.go', lines: ['package sample', `/* recorded example: ${slash} */`, `var n = 0 /* ordinary comment */ ${slash}`], found: [3] },
+    { file: 'block-sonar.go', lines: [
+      'package sample',
+      `/* explanation owner=@example; // ${sonar} */`,
+      '/* opening prose',
+      ` * explanation rationale=example; ${sonar}`,
+      ' * ordinary NOSONARISH text',
+      ' */',
+      `const sample = "/* string data // ${sonar} */"`,
+    ], found: [2, 4], metadata: true },
     { file: 'template.js', lines: ['const value = 1;', 'const text = `literal ' + js, '${({value: (value ' + ts, ')}).value}`;'], found: [3], hold: true },
     { file: 'template.ts', lines: ['const value: number = 1;', 'const text = `outer ${`inner ${(', `value ${ts}`, ')}`}`;'], found: [3], hold: true },
     { file: 'binding.ts', lines: ['function await() { return 24; }', 'Object.defineProperty(await, "valueOf", { value: await });', `const perItem: number = +await / 3; ${ts}`], found: [3] },
@@ -239,7 +249,7 @@ test('trusted tracker and tree verifier distinguish language comments from liter
     { file: 'raw.rs', lines: [`const S: &str = r##"quote " ${slash} "# still raw"##;`, `const T: &str = r#"ordinary"#; ${slash}`], found: [2] },
     { file: 'carry.js', lines: ['class Example {', ' #value = 1;', ' display() {', ' this.#value; const text = `', ` ${js}`, '`; ' + js, ' return text;', ' }', '}'], found: [6] },
   ];
-  for (const { file, lines, found, hold } of fixtures) {
+  for (const { file, lines, found, hold, metadata: checkMetadata } of fixtures) {
     const source = lines.join('\n') + '\n';
     const records = new Map();
     const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n');
@@ -247,6 +257,13 @@ test('trusted tracker and tree verifier distinguish language comments from liter
     const github = { rest: { repos: { getContent: async () => ({ data }) } } };
     await tracker.scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
     assert.deepEqual([...records.values()].map(({ line }) => line), found, file);
+    if (checkMetadata) {
+      for (const { rationale, owner, remove_when: removeWhen } of records.values()) {
+        assert.equal(rationale, 'verify fixture classification');
+        assert.equal(owner, '@test-fixture');
+        assert.equal(removeWhen, 'fixture ends');
+      }
+    }
     if (hold) {
       assert.throws(() => scan(file, source), (error) =>
         error.message.includes(`${file}:${found[0]}`) && error.message.includes('interpolation'));
