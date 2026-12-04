@@ -1,0 +1,116 @@
+name: Targeted shell regression qualification
+
+on:
+  push:
+    branches:
+      - bug/1652-hosted-shell-qualification-89166d3a
+
+permissions: {}
+
+jobs:
+  proof:
+    name: Shell regression proof (${{ matrix.issue }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - issue: '1655'
+            base: 89166d3ac49773b05528c5de1488fea04fe364f4
+            head: 31f9f86990d78bdc8adb1d337d0973721cd9b53c
+            title: 'fix(ci): retain enclosing shell case clauses'
+            declarations: |
+              Regression-Test: ./scripts::TestInlineSuppressionCheckIgnoresShellClosingParenHash
+          - issue: '1652'
+            base: 31f9f86990d78bdc8adb1d337d0973721cd9b53c
+            head: 2bb243a10d265336d6f177d0600441174044f16f
+            title: 'fix(ci): distinguish here-document data on the bounded scanner'
+            declarations: |
+              Regression-Test: ./scripts::TestInlineSuppressionCheckTreatsCompleteHeredocBodyAsData
+              Regression-Test: ./scripts::TestCIWorkflowSuspectScanUsesCompleteHereDocument
+              Regression-Test: ./scripts::TestCIWorkflowPatchlessScanUsesCompleteHereDocument
+              Regression-Test: ./scripts::TestInlineSuppressionCheckRetainsNestedCaseHeredocComment
+              Regression-Test: ./scripts::TestInlineSuppressionCheckDoesNotConsumeOuterHeredocAtInnerNewline
+          - issue: '1653'
+            base: 2bb243a10d265336d6f177d0600441174044f16f
+            head: f506ddcd86acc8e5955f72e9627e8dc3b6c21ec9
+            title: 'fix(ci): identify direct shell function body comments'
+            declarations: |
+              Regression-Test: ./scripts::TestInlineSuppressionCheckIgnoresShellClosingParenHash
+    steps:
+      - name: Check out the exact subject
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ matrix.head }}
+          persist-credentials: false
+
+      - name: Verify exact base and subject identity
+        id: identity
+        shell: bash
+        env:
+          SUBJECT_BASE: ${{ matrix.base }}
+          SUBJECT_HEAD: ${{ matrix.head }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SUBJECT_HEAD"
+          test "$(git merge-base "$SUBJECT_HEAD" "$SUBJECT_BASE")" = "$SUBJECT_BASE"
+          test -z "$(git status --porcelain)"
+          printf 'Protected scanner stack base: '
+          git show -s --format='%H %T' "$SUBJECT_BASE"
+          printf 'Subject: '
+          git show -s --format='%H %T' "$SUBJECT_HEAD"
+          git rev-parse HEAD:scripts/inline_suppression_tracker.js
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Prove declared regressions with the repository proof runner
+        shell: bash
+        env:
+          SUBJECT_BASE: ${{ matrix.base }}
+          SUBJECT_TITLE: ${{ matrix.title }}
+          SUBJECT_DECLARATIONS: ${{ matrix.declarations }}
+          GOENV: 'off'
+          GOTOOLCHAIN: local
+          GOWORK: 'off'
+          GOAUTH: 'off'
+        run: |
+          go_root="$(go env GOROOT)"
+          node_source="$(realpath "$(command -v node)")"
+          node_copy="$go_root/bin/node"
+          test ! -e "$node_copy"
+          install -m 0755 "$node_source" "$node_copy"
+          cmp "$node_source" "$node_copy"
+          sha256sum "$node_copy"
+          "$node_copy" --version
+          "$go_root/bin/go" version
+          body="$RUNNER_TEMP/regression-declarations.md"
+          printf '%s\n' "$SUBJECT_DECLARATIONS" > "$body"
+          "$go_root/bin/go" run ./tools/regressionproof --repo . --body-file "$body" \
+            --title "$SUBJECT_TITLE" --base-sha "$SUBJECT_BASE" --target-os linux
+
+      - name: Check staged and trusted present or omitted patch regressions
+        if: ${{ !cancelled() && matrix.issue == '1652' && steps.identity.outcome == 'success' }}
+        shell: bash
+        run: |
+          go test ./scripts -count=1 -v -run '^(TestInlineSuppressionCheck.*Heredoc.*|TestCIWorkflowSuspectScanUsesCompleteHereDocument|TestCIWorkflowPatchlessScan(UsesCompleteHereDocument|MatchesBoundedLexicalCases|ChecksUnclassifiedSuffix)|TestCIWorkflowSuspectScan(RejectsUnverifiedBaseClassifier|AuthenticatesDefaultSnapshot))$'
+
+      - name: Check the tracker, queue and protected classifier provenance
+        if: ${{ !cancelled() && matrix.issue == '1652' && steps.identity.outcome == 'success' }}
+        shell: bash
+        run: |
+          node --test scripts/inline_suppression_tracker.test.js \
+            scripts/queue_me_suppressions.test.js scripts/suppression_provenance.test.js
