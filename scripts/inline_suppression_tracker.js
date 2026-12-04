@@ -1321,6 +1321,10 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
   const js = JAVASCRIPT_EXTENSIONS.has(extension);
   const frames = js ? [javaScriptCodeFrame()] : [];
   const position = { index: 0, line: 1, startOfLine: 0 };
+  if (js && content.startsWith('#!')) {
+    const end = content.search(/[\r\n\u2028\u2029]/u);
+    position.index = end < 0 ? content.length : end;
+  }
   while (position.index < content.length) {
     const count = frames.length;
     const end = nextLexicalSourcePosition(content, extension, js, position, frames, onComment, onData);
