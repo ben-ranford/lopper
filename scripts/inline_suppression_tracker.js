@@ -1059,17 +1059,30 @@ function javaScriptClassHeader(identifier, previous, canDeclare) {
 }
 
 function advanceJavaScriptIdentifier(identifier, frame) {
+  const keyword = frame.memberAccess ? undefined : identifier;
+  frame.memberAccess = false;
   const canDeclare = frame.statementAllowed || frame.declarationPrefix;
-  frame.declarationPrefix = canDeclare && JAVASCRIPT_DECLARATION_PREFIXES.has(identifier);
-  frame.classHead = javaScriptClassHeader(identifier, frame.classHead, canDeclare);
-  if (identifier === 'function' && canDeclare) {
+  frame.declarationPrefix = canDeclare && JAVASCRIPT_DECLARATION_PREFIXES.has(keyword);
+  frame.classHead = javaScriptClassHeader(keyword, frame.classHead, canDeclare);
+  if (keyword === 'function' && canDeclare) {
     frame.functionHead = 'name';
   } else {
     frame.functionHead = frame.functionHead === 'name' ? 'parameters' : undefined;
   }
-  frame.statementAllowed = JAVASCRIPT_BLOCK_WORDS.has(identifier);
-  frame.regexAllowed = frame.statementAllowed || REGEX_PREFIX_WORDS.has(identifier);
-  frame.control = JAVASCRIPT_CONTROL_WORDS.has(identifier);
+  frame.statementAllowed = JAVASCRIPT_BLOCK_WORDS.has(keyword);
+  frame.regexAllowed = frame.statementAllowed || REGEX_PREFIX_WORDS.has(keyword);
+  frame.control = JAVASCRIPT_CONTROL_WORDS.has(keyword);
+}
+
+function updateJavaScriptMemberAccess(content, index, frame) {
+  if (content.startsWith('...', index)) {
+    frame.memberAccess = false;
+    return 3;
+  }
+  // A private-name prefix may follow a member dot. It does not turn the
+  // matching identifier into a keyword.
+  if (content[index] !== '#') frame.memberAccess = content[index] === '.';
+  return 1;
 }
 
 function advanceJavaScriptToken(content, index, frame, frames) {
@@ -1080,6 +1093,7 @@ function advanceJavaScriptToken(content, index, frame, frames) {
     advanceJavaScriptIdentifier(identifier, frame);
     return index + identifier.length;
   }
+  const width = updateJavaScriptMemberAccess(content, index, frame);
   const functionDeclaration = frame.functionHead !== undefined;
   frame.declarationPrefix = false;
   if (char !== '*' || frame.functionHead !== 'name') frame.functionHead = undefined;
@@ -1101,7 +1115,7 @@ function advanceJavaScriptToken(content, index, frame, frames) {
   if ((char === '+' || char === '-') && content[index + 1] === char) return index + 2;
   if (char === '/') frame.unclassifiedSlash = index;
   frame.regexAllowed = '=([{;,!~?:&|^%*+-<>/'.includes(char);
-  return index + 1;
+  return index + width;
 }
 
 function publishLiteralData(frame, end, onData) {
