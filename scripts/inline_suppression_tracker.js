@@ -1016,10 +1016,15 @@ function rubyValueContext(content, index) {
   return prior < 0 || '\n=([{:;,!'.includes(content[prior]);
 }
 
+function rubyCommandPercentOpener(content, { index, startOfLine, rubyCommandPercentUncertain }) {
+  if (rubyCommandPercentUncertain || index - startOfLine > 128 || !content.startsWith('%q!', index)) return false;
+  const prefix = content.slice(startOfLine, index);
+  return /[ \t]$/u.test(prefix) && RUBY_LOCAL_BEFORE_PERCENT.test(prefix);
+}
+
 function provenRubyCommandPercent(content, frame, index) {
   // Treat a command argument as opaque when remainder would leave bare `!`.
-  if (frame.delimiter !== '!' || !content.startsWith('%q!', frame.start) ||
-      !matchAt(RUBY_PERCENT_CLOSE, content, index + 1)) return false;
+  if (!frame.commandOpener || !matchAt(RUBY_PERCENT_CLOSE, content, index + 1)) return false;
   const lines = content.slice(frame.start + frame.width, index).split(/\r?\n/);
   if (lines.length < 2 || !/^[ \t]*$/.test(lines.pop())) return false;
   return lines.every((line) => /^[ \t]*#/.test(line) ||
@@ -1585,8 +1590,17 @@ function rememberRubyReceiver(content, index, position) {
   if ((char === '.' || char === ':') && rubyExplicitReceiver(content, index)) position.rubyReceiver = index;
 }
 
+function recordRubyRemainder(position) {
+  const { index, line, startOfLine, rubyBaseline, rubyCommandPercentUncertain } = position;
+  if (!rubyBaseline) return;
+  if (rubyBaseline.index === -1) Object.assign(rubyBaseline, { index, line, startOfLine, markers: [], rubyCommandPercentUncertain });
+  rubyBaseline.operatorLine = line;
+}
+
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
+  // A raw Ruby slash can leave regex context uncertain across lines.
+  if (content[index] === '/') position.rubyCommandPercentUncertain = true;
   if (frame === undefined && rubyBindings) {
     rememberRubyReceiver(content, index, position);
     observeRubyBinding(content, position, rubyBindings);
@@ -1596,13 +1610,10 @@ function advanceRubyCode(content, position, frame, frames) {
   // Use optional binding evidence only for this ambiguous frame.
   const patternRemainder = frame === undefined && percent?.width === 3 && !percent.confirmed &&
     percent.delimiter === ';' && rubyPatternRemainder(content, index, position);
-  if (patternRemainder && position.rubyBaseline) {
-    const { line, startOfLine, rubyBaseline } = position;
-    if (rubyBaseline.index === -1) Object.assign(rubyBaseline, { index, line, startOfLine, markers: [] });
-    rubyBaseline.operatorLine = line;
-  }
+  if (patternRemainder) recordRubyRemainder(position);
   if (percent !== undefined && !patternRemainder) {
-    frames.push({ ...percent, start: index, data: [] });
+    const commandOpener = frame === undefined && !percent.confirmed && rubyCommandPercentOpener(content, position);
+    frames.push({ ...percent, start: index, data: [], commandOpener });
     return index + percent.width;
   }
   if (frame === undefined) return undefined;
