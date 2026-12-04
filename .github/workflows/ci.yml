@@ -1856,6 +1856,7 @@ jobs:
           SUPPRESSIONS_FILE: ${{ runner.temp }}/pr-report-inputs/inline-suppressions.json
           JOB_START_MS: ${{ steps.verify_job_start.outputs.job-start-ms }}
         run: |
+          set -o pipefail
           # This read-only verifier is PR-controlled, like the rest of ci.yml.
           # Issue creation stays in the separate trusted pull_request_target
           # tracking workflow. Validate its published issues without executing
@@ -1923,6 +1924,78 @@ jobs:
           yaml_file_pattern='\.(ya?ml)$'
           shell_file_pattern='\.(bash|ksh|sh|zsh)$'
           lenient_hash_file_pattern='\.(py|rb)$'
+          lexical_file_pattern='\.(c|cc|cjs|cpp|cxx|go|h|hh|hpp|js|jsx|mjs|rb|rs|ts|tsx)$'
+          detector_dir="$(mktemp -d)"
+          trap 'rm -r -- "${detector_dir}"' EXIT
+          detector_path="${detector_dir}/detector.cjs"
+          isolated_node() {
+            env -u NODE_OPTIONS -u NODE_PATH -u GH_TOKEN -u GITHUB_TOKEN node "$@"
+          }
+          load_base_lexical_detector() {
+            if [[ -f "${detector_path}" ]]; then
+              return
+            fi
+            if [[ ! "${PR_BASE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Suppression classifier requires the exact pull-request base SHA." >&2
+              return 1
+            fi
+            local source_json="${detector_dir}/source.json"
+            gh api "repos/${GITHUB_REPOSITORY}/contents/scripts/inline_suppression_tracker.js?ref=${PR_BASE_SHA}" > "${source_json}"
+            isolated_node - "${source_json}" "${detector_path}" <<'JS'
+          const assert = require('node:assert/strict');
+          const { createHash } = require('node:crypto');
+          const { readFileSync, statSync, writeFileSync } = require('node:fs');
+          const [response, destination] = process.argv.slice(2);
+          assert.ok(statSync(response).size <= 2 * 1024 * 1024);
+          const source = JSON.parse(readFileSync(response, 'utf8'));
+          assert.equal(source.type, 'file');
+          assert.equal(source.path, 'scripts/inline_suppression_tracker.js');
+          assert.equal(source.encoding, 'base64');
+          const encoded = source.content.replaceAll('\n', '');
+          assert.ok(encoded.length <= 2 * 1024 * 1024);
+          const decoded = Buffer.from(encoded, 'base64');
+          assert.ok(decoded.length > 0 && decoded.length <= 1024 * 1024);
+          assert.equal(decoded.toString('base64'), encoded);
+          assert.equal(decoded.length, source.size);
+          const oid = createHash('sha1').update(`blob ${decoded.length}\0`).update(decoded).digest('hex');
+          assert.equal(oid, source.sha);
+          writeFileSync(destination, decoded, { flag: 'wx', mode: 0o600 });
+          JS
+          }
+          scan_base_lexical_suspects() {
+            load_base_lexical_detector
+            isolated_node - "${detector_path}" "${content_tmp}" "${filename}" "${file_sha}" 3<<<"${patch}" <<'JS'
+          const assert = require('node:assert/strict');
+          const { createHash } = require('node:crypto');
+          const { readFileSync, statSync } = require('node:fs');
+          const [detector, blob, file, fileSha] = process.argv.slice(2);
+          assert.match(fileSha, /^[0-9a-f]{40}$/);
+          assert.ok(statSync(blob).size <= 2 * 1024 * 1024, 'Source exceeds the verification size limit.');
+          const bytes = readFileSync(blob);
+          const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+          assert.equal(oid, fileSha, 'Source does not match the pull-files blob ID.');
+          const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+          assert.ok(!source.includes('\0'), 'Verification requires complete text source.');
+          const { parseHunkStart, scanFullFileMarkers } = require(detector).testables;
+          const markers = new Set(scanFullFileMarkers(source, file));
+          const lines = source.split('\n');
+          const results = [];
+          let line = 0;
+          for (const row of readFileSync(3, 'utf8').split('\n')) {
+            if (row.startsWith('@@ ')) {
+              line = parseHunkStart(row, file);
+            } else if (row.startsWith('+') || row.startsWith(' ')) {
+              const content = row.slice(1).replace(/\r$/, '');
+              assert.equal(content, lines[line - 1]?.replace(/\r$/, ''), 'Pull-files patch differs from the verified blob.');
+              if (row.startsWith('+') && markers.has(line)) {
+                results.push([file, line, content].join('\x01') + '\n');
+              }
+              line += 1;
+            }
+          }
+          process.stdout.write(results.join(''));
+          JS
+          }
           slash_style_file_pattern='\.(c|cc|cjs|cpp|cs|cxx|go|h|hh|hpp|java|js|jsx|kt|kts|mjs|rs|swift|ts|tsx)$'
           # Scope to the same source-file extensions the detector itself
           # covers, so documentation/config prose mentioning marker syntax
@@ -2113,6 +2186,7 @@ jobs:
             # required check. Mirrors patchCouldContainMarker/
             # MARKER_SUBSTRINGS in the trusted tracker.
             lower_patch="$(printf '%s' "${patch}" | tr '[:upper:]' '[:lower:]')"
+            marker_candidate=false
             if [ "${missing_patch}" = true ]; then
               file_sha="$(echo "${file_json}" | jq -r '.sha // empty')"
               if ! read_complete_patchless_source "${filename}" "${file_sha}" "${content_tmp}"; then
@@ -2121,6 +2195,7 @@ jobs:
                 exit 1
               fi
             elif [[ "${lower_patch}" == *nosec* || "${lower_patch}" == *nosonar* || "${lower_patch}" == *nolint* || "${lower_patch}" == *noqa* || "${lower_patch}" == *eslint-disable* || "${lower_patch}" == *ts-ignore* || "${lower_patch}" == *ts-expect-error* || "${lower_patch}" == *coverage* || "${lower_patch}" == *pragma* ]]; then
+              marker_candidate=true
               # GitHub's default 3-line patch context can hide a multi-line
               # construct (e.g. an open template literal) that begins
               # further above a hunk than that window reaches; seeding
@@ -2131,8 +2206,17 @@ jobs:
               # limit) so the scan below can derive each hunk's starting
               # quote state from it instead.
               file_sha="$(echo "${file_json}" | jq -r '.sha')"
+              if [[ "${lower_filename}" =~ ${lexical_file_pattern} && ! "${file_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::Independent suppression scanning requires an exact source blob ID." >&2
+                exit 1
+              fi
               gh api "repos/${GITHUB_REPOSITORY}/git/blobs/${file_sha}" --jq '.content' | base64 -d >"${content_tmp}"
             fi
+            # Use the immutable base classifier only when GitHub supplied a patch.
+            # Missing patches remain on the complete-source verification path.
+            if [[ "${marker_candidate}" == true && "${lower_filename}" =~ ${lexical_file_pattern} ]]; then
+              scan_base_lexical_suspects
+            else
             scan_inputs=("${content_tmp}")
             if [ "${missing_patch}" != true ]; then
               scan_inputs+=(-)
@@ -2512,6 +2596,7 @@ jobs:
               echo "::error::Independent suppression scanning could not establish complete marker evidence." >&2
               rm -f "${content_tmp}";
               exit 1
+            fi
             fi
             rm -f "${content_tmp}"
           done > "${suspect_pairs_file}"

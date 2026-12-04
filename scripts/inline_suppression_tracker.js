@@ -877,19 +877,21 @@ function markerStartAfterPrefix(content, index, prefix) {
 }
 
 const JAVASCRIPT_EXTENSIONS = new Set(['cjs', 'js', 'jsx', 'mjs', 'ts', 'tsx']);
-const CPP_EXTENSIONS = new Set(['c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
+const C_FAMILY_EXTENSIONS = new Set(['c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
+const CPP_RAW_EXTENSIONS = new Set(['cc', 'cpp', 'cxx', 'hh', 'hpp']);
 const REGEX_PREFIX_WORDS = new Set(['case', 'delete', 'in', 'instanceof', 'new', 'return', 'throw', 'typeof', 'void']);
 const JAVASCRIPT_CONTROL_WORDS = new Set(['catch', 'for', 'if', 'switch', 'while', 'with']);
 const JAVASCRIPT_BLOCK_WORDS = new Set(['do', 'else', 'finally', 'try']);
 const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\u200c\u200d_\p{ID_Continue}]*/uy;
+const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 
 function usesLexicalCommentScan(file) {
   if (typeof file !== 'string') return false;
   const extension = fileExtension(file);
-  return CPP_EXTENSIONS.has(extension) || JAVASCRIPT_EXTENSIONS.has(extension) || ['go', 'rb', 'rs'].includes(extension);
+  return C_FAMILY_EXTENSIONS.has(extension) || JAVASCRIPT_EXTENSIONS.has(extension) || ['go', 'rb', 'rs'].includes(extension);
 }
 
 function matchAt(pattern, content, index) {
@@ -906,7 +908,7 @@ function rawLiteralEnd(content, index, extension) {
     return delimiterEnd(content, index + 1, '`');
   }
   if (!sourceTokenBoundary(content, index)) return undefined;
-  const cpp = CPP_EXTENSIONS.has(extension) ? matchAt(CPP_RAW_START, content, index) : null;
+  const cpp = CPP_RAW_EXTENSIONS.has(extension) ? matchAt(CPP_RAW_START, content, index) : null;
   if (cpp) return delimiterEnd(content, index + cpp[0].length, `)${cpp[1]}"`);
   const rust = extension === 'rs' ? matchAt(RUST_RAW_START, content, index) : null;
   if (rust) return delimiterEnd(content, index + rust[0].length, `"${rust[1]}`);
@@ -1164,7 +1166,7 @@ function unclassifiedLexicalBoundary(content, index, extension) {
   // syntax that needs a different lexer, such as Ruby heredoc declarations or JSX.
   return ((extension === 'jsx' || extension === 'tsx') && content[index] === '<' &&
       /[A-Za-z>]/.test(content[index + 1] ?? '')) ||
-    (extension === 'rb' && content.startsWith('<<', index));
+    (extension === 'rb' && matchAt(RUBY_HEREDOC_START, content, index) !== null);
 }
 
 function scanLexicalSourceComments(content, file, onComment, onData = () => {}) {
@@ -1356,7 +1358,7 @@ async function scanPatch(records, { github, file, patch, context, headSHA }) {
 
 // The queue audits the complete immutable tree, including unchanged files.
 // Return locations without allowing tracking metadata to waive a marker.
-function protectedMarkerIndexes(lines, file) {
+function legacyMarkerIndexes(lines, file) {
   let state = {};
   const indexes = new Map();
   for (const [index, line] of lines.entries()) {
@@ -1376,24 +1378,24 @@ function protectedMarkerIndexes(lines, file) {
 }
 
 function markerIndexesInFile(lines, file) {
-  const protectedIndexes = protectedMarkerIndexes(lines, file);
+  const legacyIndexes = legacyMarkerIndexes(lines, file);
   const lexical = lexicalMarkerIndexes(lines, file);
-  if (lexical === undefined) return protectedIndexes;
+  if (lexical === undefined) return legacyIndexes;
   let offset = 0;
   let span = 0;
   for (const [index, content] of lines.entries()) {
     const line = index + 1;
-    const prior = protectedIndexes.get(line);
+    const prior = legacyIndexes.get(line);
     const current = lexical.indexes.get(line);
     if (prior !== undefined) {
       const position = offset + prior;
       while (lexical.data[span]?.[1] <= position) span += 1;
-      if (lexical.data[span]?.[0] <= position) protectedIndexes.delete(line);
+      if (lexical.data[span]?.[0] <= position) legacyIndexes.delete(line);
     }
-    if (current !== undefined && !protectedIndexes.has(line)) protectedIndexes.set(line, current);
+    if (current !== undefined && !legacyIndexes.has(line)) legacyIndexes.set(line, current);
     offset += content.length + 1;
   }
-  return new Map([...protectedIndexes].sort(([a], [b]) => a - b));
+  return new Map([...legacyIndexes].sort(([a], [b]) => a - b));
 }
 
 function scanFullFileMarkers(content, file) {
@@ -1856,6 +1858,7 @@ module.exports.testables = {
   isTrustedTrackingIssue,
   metadataValue,
   parseHunkStart,
+  legacyMarkerIndexes,
   recomputeSuppressionRecords,
   scanFullFileMarkers,
   scanLexicalSourceComments,
