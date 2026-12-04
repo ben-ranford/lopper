@@ -2107,7 +2107,7 @@ test('Ruby optional bindings stop when a quote is attached to a token', () => {
   }
 });
 
-test('Ruby optional bindings stop at possible double-quoted interpolation', () => {
+test('Ruby optional bindings respect interpolation in quotes and percent frames', () => {
   const cases = [
     ['"total #{1 + 2}"', false],
     ['"topic #$topic"', false],
@@ -2116,19 +2116,6 @@ test('Ruby optional bindings stop at possible double-quoted interpolation', () =
     ['"literal \\#$topic"', false],
     ['"sunset #sky"', true],
     ["'topic #$topic'", true],
-  ];
-  for (const [value, carriesEvidence] of cases) {
-    const source = [
-      '[4] in [bound]', 'q = 3', `label = ${value}`, 'amount = bound %q; # ordinary arithmetic', ';',
-    ].join('\n');
-    const observer = { index: -1 };
-    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
-    assert.equal(observer.index, carriesEvidence ? source.indexOf('%q;') : -1, value);
-  }
-});
-
-test('Ruby percent frames withdraw optional bindings at short interpolation', () => {
-  const cases = [
     ['%Q(topic #$topic)', false],
     ['%Q(label #@label)', false],
     ['%(palette #@@palette)', false],
