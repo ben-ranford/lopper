@@ -980,7 +980,7 @@ function advanceRubyPercent(content, index, frame, frames, onData) {
   return index + 1;
 }
 
-function escapedLiteralEnd(content, index, multiline) {
+function escapedLiteralEnd(content, index, multiline, requireClose = false) {
   const quote = content[index];
   for (let cursor = index + 1; cursor < content.length; cursor += 1) {
     const char = content[cursor];
@@ -988,7 +988,30 @@ function escapedLiteralEnd(content, index, multiline) {
     if (char === '\n' && !multiline) return cursor;
     if (char === '\\') cursor += 1;
   }
-  return content.length;
+  return requireClose ? undefined : content.length;
+}
+
+function rubyMayContinueMethodNames(content, lineStart) {
+  const start = Math.max(0, lineStart - 512);
+  const lines = content.slice(start, lineStart).split('\n');
+  const prior = lines.findLastIndex((line) => !/^[ \t\r]*(?:#.*)?$/.test(line));
+  if (prior < 0) return start !== 0;
+  if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return true;
+  return /(?:^|;)[ \t]*(?:alias|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.test(lines[prior]);
+}
+
+function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
+  const start = Math.max(startOfLine, index - 128);
+  const prefix = content.slice(start, index);
+  const separator = prefix.lastIndexOf(';');
+  if (start !== startOfLine && separator < 0) return undefined;
+  const assignment = /^[ \t]*[a-z_][a-zA-Z0-9_]*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
+  if (assignment === null) return undefined;
+  // "name=" can be the first operand of an alias continued from an earlier line.
+  if (assignment[1] === '' && separator < 0 && rubyMayContinueMethodNames(content, startOfLine)) return undefined;
+  const end = escapedLiteralEnd(content, index, true, true);
+  // This pass only restores the ordinary opaque span. Interpolation may contain Ruby code.
+  return end !== undefined && !content.slice(index + 1, end).includes('#{') ? end : undefined;
 }
 
 function regexLiteralEnd(content, index) {
@@ -1146,6 +1169,7 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
         !hasSimpleJavaScriptAssignment(content, position)) return null;
     return end;
   }
+  if (extension === 'rb' && char === '`') return rubyOpaqueAssignedBacktickEnd(content, position);
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
