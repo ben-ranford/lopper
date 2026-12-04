@@ -1584,6 +1584,21 @@ function rubyAmbiguousDelimiterEnd(content, position) {
   return end;
 }
 
+function observeRubyCharacterBoundary(content, position, frame) {
+  const { index, rubyBindings } = position;
+  if (!sourceTokenBoundary(content, index)) return;
+  const character = rubyCharacterMatch(content, index)?.[0];
+  if (character === undefined) return;
+  const end = index + character.length;
+  // These bytes cannot open data or comments in the ordinary top-level walk.
+  if (frame === undefined && /^\?[\\{}\p{L}\p{N}]+$/u.test(character) &&
+      !/[$_\p{ID_Continue}]/u.test(content[end] ?? '')) {
+    rubyBindings.ignoreThrough = Math.max(rubyBindings.ignoreThrough ?? 0, end);
+  } else {
+    stopRubyBindingEvidence(position, content.length);
+  }
+}
+
 function sourceLiteralEnd(content, position, extension, jsFrame) {
   const { index } = position;
   const char = content[index];
@@ -1594,10 +1609,7 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
     return end;
   }
   if (extension === 'rb' && '/`'.includes(char)) return rubyAmbiguousDelimiterEnd(content, position);
-  if (extension === 'rb' && position.rubyBindings && char === '?' &&
-      sourceTokenBoundary(content, index) && rubyCharacterMatch(content, index)) {
-    stopRubyBindingEvidence(position, content.length);
-  }
+  if (extension === 'rb' && position.rubyBindings && char === '?') observeRubyCharacterBoundary(content, position, jsFrame);
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
