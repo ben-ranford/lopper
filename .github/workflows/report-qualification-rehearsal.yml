@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  BASE_REVISION: d308497b1692a5430ada1c3a21095ee2336fec33
-  HEAD_REVISION: 10f8ab29098b99e57c0039af7ff16aca09a90b19
+  BASE_REVISION: 6d3fc543abeddcc41e4af63a80278cce2b18a64b
+  HEAD_REVISION: f9e3bcdfc356998647d42b23df7cf1e4292255a0
 
 jobs:
   measure:
