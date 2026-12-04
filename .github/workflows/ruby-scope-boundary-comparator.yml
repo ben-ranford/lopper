@@ -41,6 +41,9 @@ jobs:
             sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-scope.XXXXXX")"
             mkdir "$sandbox/scripts"
             for file in queue_me_suppressions.js check-inline-suppressions.sh inline_suppression_tracker_cli.mjs inline_suppression_tracker.js; do
+              if test "$revision" = "$PROTECTED" && test "$file" = inline_suppression_tracker_cli.mjs; then
+                if ! git cat-file -e "$revision:scripts/$file" 2>/dev/null; then continue; fi
+              fi
               git show "$revision:scripts/$file" > "$sandbox/scripts/$file"
               test "$(git hash-object "$sandbox/scripts/$file")" = "$(git rev-parse "$revision:scripts/$file")"
             done
