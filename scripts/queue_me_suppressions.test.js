@@ -111,6 +111,19 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       'q = 3', 'case {n: 4}', 'in {n:', '  # hash value is omitted', '}',
       '  ratio = n %q; ' + marker, '  ;', 'end',
     ], [6]],
+    ['parameterless-block', [
+      method, 'q = 3', '1.times {', '  [4] in [decoy]',
+      '  ratio = decoy %q; ' + marker, '  ;', '}', 'text = decoy %q!"!', marker,
+    ], [5, 9]],
+    ['comment-before-backtick-receiver', [
+      'class Example', '  def `(command); command; end', 'end', 'object = Example.new',
+      'object. # keep receiver context', '# another comment', '  `("foo") ' + marker,
+      'object. # keep receiver context', '  `("bar") ' + marker,
+    ], [7, 9]],
+    ['comment-before-backtick-declaration', [
+      'class Example', '  def # method name follows', '    `(command)', '    command ' + marker, '  end',
+      '  def # method name follows', '    `(command)', '    command ' + marker, '  end', 'end',
+    ], [4, 8]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

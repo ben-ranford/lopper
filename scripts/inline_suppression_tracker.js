@@ -1101,7 +1101,7 @@ function rubyBindingStart(content, index, word, before, state) {
     return arm || (/[)\]}0-9][ \t]+$/u.test(before) && !/\bfor[ \t]/u.test(before));
   }
   const container = state.containers.at(-1);
-  if (!content.startsWith('=>', index) || (container && !container.locals)) return false;
+  if (!content.startsWith('=>', index) || (container && !container.allowsStandalone)) return false;
   const receiver = rubyStandaloneReceiver(before);
   const expression = state.rightward !== undefined && /^[ \t]*$/u.test(content.slice(state.rightward, index));
   return receiver || expression;
@@ -1110,8 +1110,11 @@ function rubyBindingStart(content, index, word, before, state) {
 function observeRubyContainer(content, index, char, state) {
   const close = RUBY_PERCENT_PAIRS.get(char);
   if (close && char !== '<') {
-    const locals = char === '{' && /^[ \t]*\|/u.test(content.slice(index + 1, index + 129)) ? new Set() : undefined;
-    state.containers.push({ close, locals });
+    // A brace may open a block without parameters. Drop names observed inside
+    // on close. Explicit block parameters also establish a rightward context.
+    const locals = char === '{' ? new Set() : undefined;
+    const allowsStandalone = locals !== undefined && /^[ \t]*\|/u.test(content.slice(index + 1, index + 129));
+    state.containers.push({ close, locals, allowsStandalone });
   }
   if (state.containers.at(-1)?.close === char) {
     const container = state.containers.pop();
@@ -1151,15 +1154,28 @@ function observeRubyBinding(content, position, state) {
   rememberRubyBindings(pattern, state);
 }
 
-function rubyPreviousCodeIndex(content, index) {
+function rubyPreviousCodeIndex(content, index, position) {
   let prior = index - 1;
   while (prior >= 0) {
+    const trivia = position.rubyCallTrivia;
+    if (prior + 1 === trivia?.end) {
+      prior = trivia.start - 1;
+      continue;
+    }
     const char = content[prior];
     const escapedLine = char === '\\' && (content[prior + 1] === '\n' || content.startsWith('\r\n', prior + 1));
     if (!escapedLine && !' \t\r\n'.includes(char)) break;
     prior -= 1;
   }
   return prior;
+}
+
+function rememberRubyCallComment(content, position, end) {
+  if (position.rubyReceiver === undefined && position.rubyNameEnd === undefined) return;
+  const prior = rubyPreviousCodeIndex(content, position.index, position);
+  if (prior === position.rubyReceiver || prior === position.rubyNameEnd) {
+    position.rubyCallTrivia = { start: prior + 1, end };
+  }
 }
 
 function rubyExplicitReceiver(content, prior) {
@@ -1173,7 +1189,7 @@ function rubyPatternRemainder(content, index, position) {
   const start = Math.max(0, index - 128);
   const operand = RUBY_LOCAL_BEFORE_PERCENT.exec(content.slice(start, index));
   if (!operand || !names.has(operand[1])) return false;
-  return rubyPreviousCodeIndex(content, start + operand.indices[1][0]) !== position.rubyReceiver;
+  return rubyPreviousCodeIndex(content, start + operand.indices[1][0], position) !== position.rubyReceiver;
 }
 
 function advanceRubyPercent(content, index, frame, frames, onData) {
@@ -1387,7 +1403,7 @@ function rememberRubyCallContext(content, index, position) {
 
 function rubyBacktickValue(content, index, position) {
   if (!rubyValueContext(content, index) || ':$?'.includes(content[index - 1] ?? ' ')) return false;
-  const prior = rubyPreviousCodeIndex(content, index);
+  const prior = rubyPreviousCodeIndex(content, index, position);
   return prior !== position.rubyNameEnd && prior !== position.rubyReceiver;
 }
 
@@ -1431,6 +1447,7 @@ function deliverLexicalComment(content, extension, position, frame, prefix, onCo
   if (blockEnd !== undefined && isConfirmedBlockComment(content, position, frame, blockEnd)) onData(index + 2, blockEnd);
   if (frame?.unclassifiedSlash !== undefined) frame.unclassifiedSlash = undefined;
   const end = prefix === '/*' ? (blockEnd ?? content.length) : lineEnd;
+  if (extension === 'rb' && prefix === '#') rememberRubyCallComment(content, position, end);
   onComment({ index, end, line, column: index - startOfLine, prefix, inExpression: (frame?.expressionDepth ?? 0) > 0 });
   return end;
 }
