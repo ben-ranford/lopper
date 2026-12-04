@@ -1890,7 +1890,7 @@ jobs:
               return 1
             fi
             local source_json="${detector_dir}/source.json"
-            gh api "repos/${GITHUB_REPOSITORY}/contents/scripts/inline_suppression_tracker.js?ref=${PR_BASE_SHA}" > "${source_json}"
+            gh api "repos/${GITHUB_REPOSITORY}/contents/scripts/inline_suppression_tracker.js?ref=${PR_BASE_SHA}" > "${source_json}" || return 1
             isolated_node - "${source_json}" "${detector_path}" <<'JS'
           const assert = require('node:assert/strict');
           const { createHash } = require('node:crypto');
@@ -1913,12 +1913,12 @@ jobs:
           JS
           }
           scan_base_lexical_suspects() {
-            load_base_lexical_detector
-            isolated_node - "${detector_path}" "${content_tmp}" "${filename}" "${file_sha}" 3<<<"${patch}" <<'JS'
+            load_base_lexical_detector || return 1
+            isolated_node - "${detector_path}" "${content_tmp}" "${filename}" "${file_sha}" "${missing_patch}" 3<<<"${patch}" <<'JS'
           const assert = require('node:assert/strict');
           const { createHash } = require('node:crypto');
           const { readFileSync, statSync } = require('node:fs');
-          const [detector, blob, file, fileSha] = process.argv.slice(2);
+          const [detector, blob, file, fileSha, missingPatch] = process.argv.slice(2);
           assert.match(fileSha, /^[0-9a-f]{40}$/);
           assert.ok(statSync(blob).size <= 2 * 1024 * 1024, 'Source exceeds the verification size limit.');
           const bytes = readFileSync(blob);
@@ -1928,6 +1928,10 @@ jobs:
           assert.ok(!source.includes('\0'), 'Verification requires complete text source.');
           const { parseHunkStart, scanFullFileMarkers } = require(detector).testables;
           const markers = new Set(scanFullFileMarkers(source, file));
+          if (missingPatch === 'true') {
+            assert.equal(markers.size, 0, 'Missing patch requires marker-free source.');
+            process.exit(0);
+          }
           const lines = source.split('\n');
           const results = [];
           let line = 0;
@@ -2188,11 +2192,16 @@ jobs:
               fi
               gh api "repos/${GITHUB_REPOSITORY}/git/blobs/${file_sha}" --jq '.content' | base64 -d >"${content_tmp}"
             fi
-            # Use the immutable base classifier only when GitHub supplied a patch.
-            # Missing patches remain on the complete-source verification path.
-            if [[ "${use_protected_lexical}" == true && "${marker_candidate}" == true &&
-                  "${lower_filename}" =~ ${lexical_file_pattern} ]]; then
-              scan_base_lexical_suspects
+            # On the protected base, use one classifier for complete source
+            # with or without a patch. An omitted patch proves no added lines,
+            # so accept only a marker-free blob.
+            if [[ "${use_protected_lexical}" == true && "${lower_filename}" =~ ${lexical_file_pattern} &&
+                  ( "${marker_candidate}" == true || "${missing_patch}" == true ) ]]; then
+              if ! scan_base_lexical_suspects; then
+                echo "::error::Independent suppression scanning could not establish complete marker evidence." >&2
+                rm -f "${content_tmp}";
+                exit 1
+              fi
             else
             scan_inputs=("${content_tmp}")
             if [ "${missing_patch}" != true ]; then
