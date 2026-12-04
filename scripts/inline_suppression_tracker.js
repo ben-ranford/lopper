@@ -294,9 +294,66 @@ function enterShellExpansion(state, kind) {
   state.quote = undefined;
 }
 
+function shellHereDelimiterEscape(content, index, quote) {
+  const next = content[index + 1];
+  if (next === undefined) return undefined;
+  if (quote === '"' && !['"', '\\', '$', '`'].includes(next)) {
+    return { text: content[index], width: 1 };
+  }
+  return { text: next, width: 2 };
+}
+
+function shellHereDelimiterToken(content, index, quote) {
+  const char = content[index];
+  if (char === quote) return { text: '', quote: undefined, width: 1 };
+  if (!quote && (char === "'" || char === '"')) return { text: '', quote: char, width: 1, quoted: true };
+  if (char === '\\' && quote !== "'") {
+    const escape = shellHereDelimiterEscape(content, index, quote);
+    return escape && { ...escape, quote, quoted: true };
+  }
+  // Complex expansion-shaped delimiter words are ambiguous to this lexer.
+  if (!quote && (char === '$' || char === '`')) return undefined;
+  return { text: char, quote, width: 1 };
+}
+
+function readShellHereDelimiter(content, start) {
+  let index = start;
+  while (content[index] === ' ' || content[index] === '\t') index += 1;
+  if (content[index] === '#') return undefined;
+  const wordStart = index;
+  let delimiter = '';
+  let quote;
+  let quoted = false;
+  while (index < content.length) {
+    if (!quote && /[ \t;&|()<>]/.test(content[index])) break;
+    const token = shellHereDelimiterToken(content, index, quote);
+    if (!token) return undefined;
+    delimiter += token.text;
+    quote = token.quote;
+    quoted ||= Boolean(token.quoted);
+    index += token.width;
+  }
+  if (quote || index === wordStart) return undefined;
+  return { delimiter, quoted, end: index };
+}
+
+function readShellHereDocument(content, index, state) {
+  if (state.quote || !content.startsWith('<<', index) || content[index - 1] === '<' ||
+      content[index + 2] === '<') return undefined;
+  const frame = state.frames.findLast((entry) => entry.kind !== 'group');
+  if (frame && frame.kind !== 'command' && frame.kind !== 'subshell') return undefined;
+  const stripTabs = content[index + 2] === '-';
+  const word = readShellHereDelimiter(content, index + (stripTabs ? 3 : 2));
+  return word && { ...word, start: index, stripTabs, topLevel: state.frames.length === 0 };
+}
+
 function nextShellQuotedIndex(content, index, state) {
   const char = content[index];
   if (!state.quote) return undefined;
+  if (state.quote === 'heredoc') {
+    if (char === '\\' && ['\\', '$', '`'].includes(content[index + 1])) return index + 2;
+    return char !== '$' ? index + 1 : undefined;
+  }
   if (char === '\\' && state.quote !== "'") return index + 2;
   if (char === state.quote || (state.quote === 'ansi' && char === "'")) {
     state.quote = undefined;
@@ -363,9 +420,10 @@ function advanceShellFrame(content, index, state, expansionClosers) {
   if (char === '(' && frame?.kind !== 'parameter') openShellGroup(state);
   else if (char === '}' && frame?.kind === 'parameter') {
     closeShellFrame(state, frame);
-  } else if (char === ')' && frame?.kind === 'arithmetic' && content[index + 1] === ')') {
+  } else if (char === ')' && content[index + 1] === ')' &&
+      (frame?.kind === 'arithmetic' || frame?.kind === 'arithmetic-command')) {
     closeShellFrame(state, frame);
-    expansionClosers.add(index + 1);
+    if (frame.kind === 'arithmetic') expansionClosers.add(index + 1);
     return 2;
   } else if (char === ')' && shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
   else if (char === ')' && frame?.kind === 'group') state.frames.pop();
@@ -395,18 +453,38 @@ function isShellCommentStart(content, index, state, expansionClosers, literalHas
   return isShellHashBoundary(content, index, expansionClosers);
 }
 
-function scanShellLine(content, initialState = {}) {
+function advanceShellSyntax(content, index, state, expansionClosers) {
+  const char = content[index];
+  if (char === "'" || char === '"' || char === '`') {
+    makeShellWordIneligible(state);
+    state.quote = char;
+    return 1;
+  }
+  if (!state.quote && char === '$' && content[index + 1] === "'") {
+    makeShellWordIneligible(state);
+    state.quote = 'ansi';
+    return 2;
+  }
+  if (!state.quote && content.startsWith('((', index) && state.frames.at(-1)?.kind !== 'parameter') {
+    enterShellExpansion(state, 'arithmetic-command');
+    return 2;
+  }
+  return shellExpansionWidth(content, index, state) ?? advanceShellFrame(content, index, state, expansionClosers);
+}
+
+function scanShellLine(content, initialState = {}, recognizeHereDocuments = true) {
   const state = {
     quote: initialState.quote,
     frames: (initialState.frames ?? []).map((frame) => ({ ...frame })),
+    pendingHereDocuments: [...(initialState.pendingHereDocuments ?? [])],
   };
+  const continuedHereDocument = Boolean(initialState.lineContinues) || state.pendingHereDocuments.length > 0;
   const expansionClosers = new Set();
   const literalHashIndices = new Set();
   let commentIndex = -1;
   let lineContinues = false;
   let index = 0;
   while (index < content.length) {
-    const char = content[index];
     const quotedNext = nextShellQuotedIndex(content, index, state);
     if (quotedNext !== undefined) {
       index = quotedNext;
@@ -422,27 +500,19 @@ function scanShellLine(content, initialState = {}) {
       index = escapedNext;
       continue;
     }
-    if (char === "'" || char === '"' || char === '`') {
-      makeShellWordIneligible(state);
-      state.quote = char;
-      index += 1;
+    const hereDocument = recognizeHereDocuments && readShellHereDocument(content, index, state);
+    if (hereDocument) {
+      finishShellWord(state);
+      state.pendingHereDocuments.push(hereDocument);
+      index = hereDocument.end;
       continue;
     }
-    if (!state.quote && char === '$' && content[index + 1] === "'") {
-      makeShellWordIneligible(state);
-      state.quote = 'ansi';
-      index += 2;
-      continue;
-    }
-    const expansionWidth = shellExpansionWidth(content, index, state);
-    if (expansionWidth !== undefined) {
-      index += expansionWidth;
-      continue;
-    }
-    index += advanceShellFrame(content, index, state, expansionClosers);
+    index += advanceShellSyntax(content, index, state, expansionClosers);
   }
   finishShellLine(state, lineContinues);
-  return { state, expansionClosers, commentIndex, literalHashIndices };
+  state.lineContinues = lineContinues;
+  const hereDocuments = !lineContinues && !state.quote ? state.pendingHereDocuments.splice(0) : [];
+  return { state, expansionClosers, commentIndex, literalHashIndices, hereDocuments, continuedHereDocument };
 }
 
 function isCommentBoundary(content, index, file, prefix, shellScan) {
@@ -1253,7 +1323,7 @@ function commentPrefixIndexForMarker(content, file, initialQuote, goScan, shellS
 }
 
 function hasInlineSuppressionMarker(content, file) {
-  return markerIndexesInFile(content.split('\n').map(stripTrailingCR), file).size !== 0;
+  return markerIndexesInFile(splitPhysicalLines(content).map(stripTrailingCR), file).size !== 0;
 }
 
 function parseHunkHeader(rawLine, file) {
@@ -1272,8 +1342,8 @@ function parseHunkStart(rawLine, file) {
   return parseHunkHeader(rawLine, file).newStart;
 }
 
-function patchLines(patch) {
-  return (patch.endsWith('\n') ? patch.slice(0, -1) : patch).split('\n');
+function splitPhysicalLines(source) {
+  return (source.endsWith('\n') ? source.slice(0, -1) : source).split('\n');
 }
 
 // Git's patch (and a CRLF-encoded file's own content) retains the line's
@@ -1302,7 +1372,7 @@ function assertCompleteHunk(file, hunk) {
 function patchLineStats(patch, file) {
   const stats = { additions: 0, deletions: 0 };
   let hunk;
-  for (const rawLine of patchLines(patch)) {
+  for (const rawLine of splitPhysicalLines(patch)) {
     if (rawLine.startsWith('@@ ')) {
       assertCompleteHunk(file, hunk);
       const header = parseHunkHeader(rawLine, file);
@@ -1372,18 +1442,175 @@ async function scanPatch(records, { github, file, patch, context, headSHA }) {
   // gate reads the same complete file and must land on the same answers
   // for both.
   const headContent = await fetchFullFileContent({ github, context, file, ref: headSHA });
-  const headLines = headContent.split('\n').map(stripTrailingCR);
+  const headLines = splitPhysicalLines(headContent).map(stripTrailingCR);
 
   scanPatchLines(records, { file, patch, context, headSHA, headLines });
 }
 
 // The queue audits the complete immutable tree, including unchanged files.
 // Return locations without allowing tracking metadata to waive a marker.
-function legacyMarkerIndexes(lines, file) {
+function escapedHereDocumentNewline(line) {
+  let backslashes = 0;
+  while (line[line.length - 1 - backslashes] === '\\') backslashes += 1;
+  return backslashes % 2 !== 0;
+}
+
+function hereDocumentClosingLines(lines, start, limit, { delimiter, quoted, stripTabs }) {
+  let first = start;
+  let continued = '';
+  let continuedBody = false;
+  for (let index = start; index < limit; index += 1) {
+    const line = lines[index];
+    if (!quoted && escapedHereDocumentNewline(line)) {
+      continued += line.slice(0, -1);
+      continue;
+    }
+    const logical = continued + line;
+    if ((stripTabs ? logical.replace(/^\t+/, '') : logical) === delimiter) {
+      return { first, last: index, continuedBody };
+    }
+    continuedBody ||= first !== index;
+    first = index + 1;
+    continued = '';
+  }
+  return undefined;
+}
+
+function shellHereDocumentBounds(lines, start, limit, documents) {
+  const bounds = [];
+  for (const document of documents) {
+    const close = hereDocumentClosingLines(lines, start, limit, document);
+    if (!close) return undefined;
+    bounds.push({ ...document, firstBody: start, close });
+    start = close.last + 1;
+  }
+  return bounds;
+}
+
+function directCatHereDocuments(line, documents, commentIndex) {
+  const command = commentIndex < 0 ? line : line.slice(0, commentIndex);
+  if (documents.some((document) => !document.topLevel || document.end > command.length) ||
+      !/^\s*cat[ \t]+$/.test(command.slice(0, documents[0].start))) return false;
+  return documents.every((document, index) =>
+    /^[ \t]*$/.test(command.slice(document.end, documents[index + 1]?.start)));
+}
+
+function joinHereDocumentBody(lines, first, limit) {
+  const rows = [];
+  let parts = [];
+  let text = '';
+  for (let index = first; index < limit; index += 1) {
+    const line = lines[index];
+    const continued = escapedHereDocumentNewline(line);
+    parts.push({ index, offset: text.length });
+    text += continued ? line.slice(0, -1) : line;
+    if (continued) continue;
+    rows.push({ text, parts });
+    parts = [];
+    text = '';
+  }
+  return rows;
+}
+
+function scanJoinedHereDocument(lines, firstBody, limit, layout, depth, bodyKind) {
+  const rows = joinHereDocumentBody(lines, firstBody, limit);
+  const nested = { payload: new Map(), comments: new Map(), incomplete: false };
+  rows.forEach((_, index) => nested.payload.set(index, bodyKind));
+  scanHereDocumentRange(rows.map(({ text }) => text), 0, rows.length, nested, depth);
+  layout.incomplete ||= nested.incomplete;
+  for (const [index, { parts }] of rows.entries()) {
+    const kind = nested.payload.get(index);
+    for (const part of parts) layout.payload.set(part.index, kind);
+    const comment = nested.comments.get(index);
+    if (comment === undefined) continue;
+    const origin = parts.findLast(({ offset }) => offset <= comment);
+    const column = comment - origin.offset;
+    layout.comments.set(origin.index, column);
+    layout.observe?.(origin.index, lines[origin.index], { commentIndex: column }, kind);
+  }
+}
+
+function scanHereDocumentRange(lines, start, limit, layout, depth) {
+  const state = scanShellSourceRange(lines, start, limit, { quote: 'heredoc' }, layout, depth + 1);
+  if (state.quote !== 'heredoc' || (state.frames?.length ?? 0) > 0) layout.incomplete = true;
+}
+
+function scanHereDocumentBody(lines, document, layout, trustedData, depth) {
+  const { firstBody, close, quoted } = document;
+  const directData = trustedData && (quoted ||
+    !lines.slice(firstBody, close.first).some((line) => line.includes('`')));
+  const bodyKind = directData ? 'trusted' : 'ambiguous';
+  for (let index = firstBody; index <= close.last; index += 1) {
+    layout.payload.set(index, index < close.first ? bodyKind : 'delimiter');
+  }
+  if (quoted) return;
+  if (close.continuedBody) {
+    scanJoinedHereDocument(lines, firstBody, close.first, layout, depth, bodyKind);
+  } else {
+    scanHereDocumentRange(lines, firstBody, close.first, layout, depth);
+  }
+}
+
+function scanShellSourceRange(lines, start, limit, initialState, layout, depth = 0) {
+  let state = initialState;
+  let cursor = start;
+  while (cursor < limit) {
+    const index = cursor;
+    cursor += 1;
+    const line = lines[index];
+    const scan = scanShellLine(line, state);
+    state = scan.state;
+    const kind = layout.payload.get(index);
+    if (kind && scan.commentIndex >= 0) layout.comments.set(index, scan.commentIndex);
+    layout.observe?.(index, line, scan, kind);
+    if (layout.incomplete || scan.hereDocuments.length === 0) continue;
+    const bounds = shellHereDocumentBounds(lines, index + 1, limit, scan.hereDocuments);
+    if (!bounds || depth >= 32) {
+      layout.incomplete = true;
+      continue;
+    }
+    const trustedData = depth === 0 && !scan.continuedHereDocument && directCatHereDocuments(line, bounds, scan.commentIndex);
+    for (const document of bounds) {
+      scanHereDocumentBody(lines, document, layout, trustedData, depth);
+    }
+    cursor = bounds.at(-1).close.last + 1;
+  }
+  if (state.pendingHereDocuments?.length) layout.incomplete = true;
+  return state;
+}
+
+function scanShellHereDocuments(lines, observe) {
+  const layout = { payload: new Map(), comments: new Map(), incomplete: false, observe };
+  scanShellSourceRange(lines, 0, lines.length, {}, layout);
+  return layout;
+}
+
+function shellMarkerIndexes(lines, file) {
+  let quoteState;
+  const indexes = new Map();
+  const observe = (index, line, scan, kind) => {
+    if (kind) {
+      const column = scan.commentIndex;
+      if (column >= 0) {
+        const comment = line.slice(column);
+        const marker = commentPrefixIndexForMarker(comment, file, undefined, scanGoLine(comment, file));
+        if (marker !== -1) indexes.set(index + 1, column + marker);
+      }
+      return;
+    }
+    const marker = commentPrefixIndexForMarker(line, file, quoteState, scanGoLine(line, file), scan);
+    if (marker !== -1) indexes.set(index + 1, marker);
+    quoteState = carryQuoteState(line, file, quoteState, scan);
+  };
+  if (scanShellHereDocuments(lines, observe).incomplete) return legacyMarkerIndexes(lines, file, true);
+  return indexes;
+}
+
+function legacyMarkerIndexes(lines, file, disableHereDocuments = false) {
   let state = {};
   const indexes = new Map();
   for (const [index, line] of lines.entries()) {
-    const shellScan = typeof file === 'string' && SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(line, state.shellState) : undefined;
+    const shellScan = typeof file === 'string' && SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(line, state.shellState, !disableHereDocuments) : undefined;
     const goScan = scanGoLine(line, file, state.goState);
     const marker = commentPrefixIndexForMarker(line, file, state.quoteState, goScan, shellScan);
     if (marker !== -1) {
@@ -1399,6 +1626,7 @@ function legacyMarkerIndexes(lines, file) {
 }
 
 function markerIndexesInFile(lines, file) {
+  if (typeof file === 'string' && SHELL_EXTENSIONS.has(fileExtension(file))) return shellMarkerIndexes(lines, file);
   const legacyIndexes = legacyMarkerIndexes(lines, file);
   const lexical = lexicalMarkerIndexes(lines, file);
   if (lexical === undefined) return legacyIndexes;
@@ -1420,7 +1648,7 @@ function markerIndexesInFile(lines, file) {
 }
 
 function scanFullFileMarkers(content, file) {
-  return [...markerIndexesInFile(content.split('\n').map(stripTrailingCR), file).keys()];
+  return [...markerIndexesInFile(splitPhysicalLines(content).map(stripTrailingCR), file).keys()];
 }
 
 function localAddedLines(diff) {
@@ -1428,7 +1656,7 @@ function localAddedLines(diff) {
   let file;
   let line = 0;
   let remaining = 0;
-  for (const raw of patchLines(diff)) {
+  for (const raw of splitPhysicalLines(diff)) {
     if (remaining === 0 && raw.startsWith('+++ b/')) {
       file = raw.slice(6).replace(/\t$/, '');
     } else if (raw.startsWith('@@ ')) {
@@ -1449,6 +1677,8 @@ function localAddedLines(diff) {
 
 function writeLocalFileMarkers(file, lines, addedLines, stdout) {
   if (addedLines === undefined) return;
+  // The bundle adds a separator newline after each source file.
+  if (lines.at(-1) === '') lines.pop();
   const markers = markerIndexesInFile(lines, file);
   for (const [line, content] of addedLines) {
     if (lines[line - 1] !== content) throw new Error(`Inline suppression diff does not match ${file}:${line} in the checked tree.`);
@@ -1498,7 +1728,7 @@ async function scanLocalDiffBundle(input, diff, stdout) {
 function scanPatchLines(records, { file, patch, context, headSHA, headLines }) {
   const markers = markerIndexesInFile(headLines, file);
   let line = 0;
-  for (const rawLine of patchLines(patch)) {
+  for (const rawLine of splitPhysicalLines(patch)) {
     if (rawLine.startsWith('@@ ')) {
       line = parseHunkStart(rawLine, file);
       continue;
@@ -1881,6 +2111,8 @@ module.exports.testables = {
   legacyMarkerIndexes,
   recomputeSuppressionRecords,
   scanFullFileMarkers,
+  scanShellHereDocuments,
+  splitPhysicalLines,
   scanLexicalSourceComments,
   scanPatch,
   trackingBody,
