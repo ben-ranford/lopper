@@ -307,9 +307,31 @@ function nextShellQuotedIndex(content, index, state) {
   return state.quote !== '"' || char !== '$' ? index + 1 : undefined;
 }
 
+function shellDialect(file, firstLine) {
+  const extension = typeof file === 'string' ? fileExtension(file) : '';
+  if (extension !== 'sh') return extension;
+  const interpreter = /^#![ \t]*(?:\/(?:usr\/)?bin\/|\/usr\/bin\/env[ \t]+)(bash|ksh|zsh)(?:[ \t]|$)/.exec(firstLine);
+  return interpreter?.[1] ?? extension;
+}
+
+function shellCaseTerminatorWidth(content, index, dialect) {
+  if (content[index] !== ';') return 0;
+  if (content.startsWith(';;&', index)) return dialect === 'bash' ? 3 : 0;
+  if (content.startsWith(';;', index)) return 2;
+  if (content.startsWith(';&', index) && ['bash', 'ksh', 'zsh'].includes(dialect)) return 2;
+  return dialect === 'zsh' && content.startsWith(';|', index) ? 2 : 0;
+}
+
 function shellExpansionWidth(content, index, state) {
   const next = content[index + 1];
-  if (content[index] !== '$' || (next !== '(' && next !== '{')) return undefined;
+  const char = content[index];
+  if ((char === '<' || char === '>') && next === '(' && ['bash', 'ksh', 'zsh'].includes(state.dialect) &&
+      state.frames.at(-1)?.kind !== 'arithmetic') {
+    makeShellWordIneligible(state);
+    enterShellExpansion(state, 'command');
+    return 2;
+  }
+  if (char !== '$' || (next !== '(' && next !== '{')) return undefined;
   const arithmetic = next === '(' && content[index + 2] === '(';
   makeShellWordIneligible(state);
   let kind = 'command';
@@ -341,7 +363,6 @@ function advanceShellCommandWord(content, index, frame) {
     frame.caseMode = 'pattern-data';
     return;
   }
-  if (content.startsWith(';;', index) && frame.caseMode === 'body') frame.caseMode = 'pattern';
   if (';|&'.includes(char)) {
     frame.commandStart = true;
     frame.timeOption = false;
@@ -360,20 +381,35 @@ function openShellGroup(state) {
   } else state.frames.push({ kind: 'group' });
 }
 
+function closeShellParenthesis(content, index, state, expansionClosers) {
+  const frame = state.frames.at(-1);
+  if (frame?.kind === 'arithmetic' && content[index + 1] === ')') {
+    closeShellFrame(state, frame);
+    expansionClosers.add(index + 1);
+    return 2;
+  }
+  if (shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
+  if (frame?.kind === 'group') state.frames.pop();
+  return 1;
+}
+
 function advanceShellFrame(content, index, state, expansionClosers) {
   const char = content[index];
   if (shellWordBoundary(char)) finishShellWord(state);
+  if (char === ')') return closeShellParenthesis(content, index, state, expansionClosers);
+
   const frame = state.frames.at(-1);
   if (char === '(' && frame?.kind !== 'parameter') openShellGroup(state);
   else if (char === '}' && frame?.kind === 'parameter') {
     closeShellFrame(state, frame);
-  } else if (char === ')' && frame?.kind === 'arithmetic' && content[index + 1] === ')') {
-    closeShellFrame(state, frame);
-    expansionClosers.add(index + 1);
-    return 2;
-  } else if (char === ')' && shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
-  else if (char === ')' && frame?.kind === 'group') state.frames.pop();
-  else if (shellCurrentCommandFrame(state)) advanceShellCommandWord(content, index, frame);
+  } else if (shellCurrentCommandFrame(state)) {
+    const width = frame.caseMode === 'body' ? shellCaseTerminatorWidth(content, index, state.dialect) : 0;
+    advanceShellCommandWord(content, index, frame);
+    if (width) {
+      frame.caseMode = 'pattern';
+      return width;
+    }
+  }
   return 1;
 }
 
@@ -403,8 +439,10 @@ function isShellCommentStart(content, index, state, expansionClosers, literalHas
 }
 
 function scanShellLine(content, file, initialState = {}) {
+  const dialect = initialState.dialect ?? shellDialect(file, content);
   const state = {
-    allowTimeOption: typeof file === 'string' && /\.(?:bash|sh)$/i.test(file),
+    dialect,
+    allowTimeOption: dialect === 'bash' || dialect === 'sh',
     quote: initialState.quote,
     frames: (initialState.frames ?? []).map((frame) => ({ ...frame })),
   };
