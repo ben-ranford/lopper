@@ -1560,6 +1560,13 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
   return index + 1;
 }
 
+function rubyAmbiguousDelimiterEnd(content, position) {
+  const end = content[position.index] === '`' ? rubyOpaqueAssignedBacktickEnd(content, position) : undefined;
+  // A raw delimiter can leave command or regex context uncertain across lines.
+  if (end === undefined) position.rubyCommandPercentUncertain = true;
+  return end;
+}
+
 function sourceLiteralEnd(content, position, extension, jsFrame) {
   const { index } = position;
   const char = content[index];
@@ -1569,7 +1576,7 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
         !hasSimpleJavaScriptAssignment(content, position)) return null;
     return end;
   }
-  if (extension === 'rb' && char === '`') return rubyOpaqueAssignedBacktickEnd(content, position);
+  if (extension === 'rb' && '/`'.includes(char)) return rubyAmbiguousDelimiterEnd(content, position);
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
@@ -1692,9 +1699,6 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
     if (js) finishJavaScriptLiteral(content, position, frame, literalEnd, onData);
     return literalEnd;
   }
-  // A raw Ruby delimiter can leave command or regex context unknown across
-  // lines. A delimiter consumed by the ordinary literal scanner stays opaque.
-  if (extension === 'rb' && '/`'.includes(content[index])) position.rubyCommandPercentUncertain = true;
   return js ? advanceJavaScriptToken(content, index, frame, frames) : index + 1;
 }
 
