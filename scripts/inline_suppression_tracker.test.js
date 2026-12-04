@@ -1901,6 +1901,8 @@ test('Ruby continued method operands do not change pattern binding scope', () =>
     [...measured, '  alias', '    end original'],
     [...measured, '  undef', '    end'],
     ['def', '  begin; q = 3; [4] in [bound]'],
+    ['def measure', '  q = 3', '  alias', '    reader `; [4] in [bound]; alias writer `'],
+    ['def measure', '  q = 3', '  undef', '    `; [4] in [bound]; alias writer `'],
   ];
   for (const body of bindingBodies) {
     const inScope = ['def original; 3; end', ...body, arithmetic, '  ;', 'end'].join('\n');

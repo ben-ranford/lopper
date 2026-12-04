@@ -1279,10 +1279,20 @@ function rubyBindingCommandEnd(content, position, state) {
   return content.length;
 }
 
+function rubyBindingContinuedMethodName(content, { index, startOfLine }, state) {
+  // A new statement on the same physical line returns to ordinary scope.
+  if (state.statement > startOfLine) return false;
+  const declaration = rubyContinuedMethodDeclaration(content, startOfLine);
+  if (declaration === 'def') return /^[ \t]*$/u.test(content.slice(startOfLine, index));
+  return declaration === 'alias' || declaration === 'undef';
+}
+
 function rubyBindingBacktickName(content, position, state) {
   const { index } = position;
   if (rubyPreviousCodeIndex(content, index, position) === position.rubyReceiver) return true;
-  return index - state.statement <= 128 && /^[ \t]*(?:alias|undef)[ \t]+/u.test(content.slice(state.statement, index));
+  const localDeclaration = index - state.statement <= 128 &&
+    /^[ \t]*(?:alias|undef)[ \t]+/u.test(content.slice(state.statement, index));
+  return localDeclaration || rubyBindingContinuedMethodName(content, position, state);
 }
 
 function rubyBindingLiteralEnd(content, position, state) {
@@ -1298,15 +1308,11 @@ function rubyBindingLiteralEnd(content, position, state) {
   return undefined;
 }
 
-function rubyBindingWordIsName(content, { index, startOfLine }, state, word) {
-  const end = index + word.length;
+function rubyBindingWordIsName(content, position, state, word) {
+  const end = position.index + word.length;
   const suffix = content[end];
   if (suffix === '!' || suffix === '?' || (suffix === ':' && content[end + 1] !== ':')) return true;
-  // A new statement on the same physical line returns to ordinary scope.
-  if (state.statement > startOfLine || !RUBY_BINDING_SCOPE_KEYWORD.test(word)) return false;
-  const declaration = rubyContinuedMethodDeclaration(content, startOfLine);
-  if (declaration === 'def') return /^[ \t]*$/u.test(content.slice(startOfLine, index));
-  return declaration === 'alias' || declaration === 'undef';
+  return RUBY_BINDING_SCOPE_KEYWORD.test(word) && rubyBindingContinuedMethodName(content, position, state);
 }
 
 function observeRubyBinding(content, position, state) {
