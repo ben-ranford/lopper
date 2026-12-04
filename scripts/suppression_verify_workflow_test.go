@@ -108,13 +108,15 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		t.Fatalf("suppression tracking gate must run on hosted pull requests, got if: %q", gate.If)
 	}
 	assertWorkflowStepEnv(t, gate, "suppression tracking gate", map[string]string{
-		"GH_TOKEN":          "${{ github.token }}",
-		"GH_REPO":           "${{ github.repository }}",
-		"PR_NUMBER":         "${{ github.event.pull_request.number }}",
-		"PR_BASE_SHA":       "${{ github.event.pull_request.base.sha }}",
-		"PR_HEAD_SHA":       "${{ github.event.pull_request.head.sha }}",
-		"SUPPRESSIONS_FILE": "${{ runner.temp }}/pr-report-inputs/inline-suppressions.json",
-		"JOB_START_MS":      "${{ steps.verify_job_start.outputs.job-start-ms }}",
+		"GH_TOKEN":                  "${{ github.token }}",
+		"GH_REPO":                   "${{ github.repository }}",
+		"PR_NUMBER":                 "${{ github.event.pull_request.number }}",
+		"PR_BASE_SHA":               "${{ github.event.pull_request.base.sha }}",
+		"PR_BASE_REF":               "${{ github.event.pull_request.base.ref }}",
+		"REPOSITORY_DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+		"PR_HEAD_SHA":               "${{ github.event.pull_request.head.sha }}",
+		"SUPPRESSIONS_FILE":         "${{ runner.temp }}/pr-report-inputs/inline-suppressions.json",
+		"JOB_START_MS":              "${{ steps.verify_job_start.outputs.job-start-ms }}",
 	})
 	assertWorkflowStepRunContainsAll(t, gate, "suppression tracking gate", []string{
 		"jq -r '.suppressions[].fingerprint'",
@@ -1109,42 +1111,56 @@ func TestCIWorkflowSuspectScanKeepsIndependentGoLexicalState(t *testing.T) {
 		name  string
 		patch string
 		blob  string
-		want  string
+		line  int
 	}{
 		{
 			name:  "line-comment block delimiter does not open a block",
 			patch: "@@ -0,0 +1,2 @@\n+// docs /*\n+retry://" + marker + "\n",
 			blob:  "// docs /*\nretry://" + marker + "\n",
-			want:  "retry.go\x012\x01retry://nolint",
+			line:  2,
 		},
 		{
 			name:  "context line-comment delimiter does not seed a block",
 			patch: "@@ -1,2 +1,2 @@\n // docs /*\n-old\n+retry://" + marker + "\n",
 			blob:  "// docs /*\nretry://" + marker + "\n",
-			want:  "retry.go\x012\x01retry://nolint",
+			line:  2,
 		},
 		{
 			name:  "apostrophe in block prose does not keep state open",
 			patch: "@@ -0,0 +1,3 @@\n+/* don't treat this as a quote\n+*/\n+retry://" + marker + "\n",
 			blob:  "/* don't treat this as a quote\n*/\nretry://" + marker + "\n",
-			want:  "retry.go\x013\x01retry://nolint",
+			line:  3,
 		},
 		{
 			name:  "seeded raw backslash closes at its backtick",
 			patch: "@@ -5 +5 @@\n-old\n+retry://" + marker + "\n",
-			blob:  "package retry\nfunc f() {\nraw := `literal backslash \\\\\\nclosed`\nretry://" + marker + "\n}\n",
-			want:  "retry.go\x015\x01retry://nolint",
+			blob:  "package retry\nfunc f() {\n_ = `multiline raw string\nends with a backslash\\`\nretry://" + marker + "\nreturn\n}\n",
+			line:  5,
 		},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			output, err := runSuspectScan(t, varsBlock, loopBody, "retry.go", tc.patch, tc.blob)
-			if err != nil {
-				t.Fatalf("expected the independent Go-state scan to run, output:\n%s", output)
-			}
-			if !strings.Contains(output, tc.want) {
-				t.Fatalf("expected %q in the workflow suspect output, got:\n%q", tc.want, output)
+	scans := []struct {
+		name      string
+		overrides map[string]string
+	}{
+		{name: "verified default branch"},
+		{name: "independent stacked fallback", overrides: map[string]string{
+			"PR_BASE_REF": "feature/parent", "DETECTOR_RESPONSE": filepath.Join(t.TempDir(), "unexpected-detector.json"),
+		}},
+	}
+	for _, scan := range scans {
+		t.Run(scan.name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					file := suspectScanFile{filename: "retry.go", patch: tc.patch, blob: tc.blob}
+					output, err := runSuspectScanWithEnv(t, varsBlock, loopBody, file, scan.overrides)
+					if err != nil {
+						t.Fatalf("expected the Go-state scan to run: %v\n%s", err, output)
+					}
+					if want := fmt.Sprintf("retry.go\x01%d\x01retry://%s\n", tc.line, marker); output != want {
+						t.Fatalf("workflow suspect output = %q, want %q", output, want)
+					}
+				})
 			}
 		})
 	}
