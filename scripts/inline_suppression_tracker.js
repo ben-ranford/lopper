@@ -893,6 +893,9 @@ const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
+const RUBY_PERCENT_CLOSE = /[ \t]*[;)]/y;
+const RUBY_PERCENT_PLAIN_LINE = /^[ \t\p{L}\p{N}_]*$/u;
+const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
 const RUBY_PATTERN_END_WORDS = new Set(['and', 'else', 'elsif', 'end', 'if', 'in', 'or', 'then', 'unless', 'when']);
 const RUBY_SCOPE_WORDS = new Set(['class', 'def', 'module']);
 const RUBY_CONTROL_WORDS = new Set(['for', 'if', 'unless', 'until', 'while']);
@@ -955,6 +958,17 @@ function rubyValueContext(content, index) {
   return prior < 0 || '\n=([{:;,!'.includes(content[prior]);
 }
 
+function provenRubyCommandPercent(content, frame, index) {
+  // In `command %q!...\n!;`, reading `%` as remainder would leave `!`
+  // without an operand. A plain body cannot hide the closer in another token.
+  if (frame.delimiter !== '!' || !content.startsWith('%q!', frame.start) ||
+      !matchAt(RUBY_PERCENT_CLOSE, content, index + 1)) return false;
+  const lines = content.slice(frame.start + frame.width, index).split(/\r?\n/);
+  if (lines.length < 2 || !/^[ \t]*$/.test(lines.pop())) return false;
+  return lines.every((line) => /^[ \t]*#/.test(line) ||
+    (RUBY_PERCENT_PLAIN_LINE.test(line) && !RUBY_PERCENT_NAME_CONTEXT.test(line)));
+}
+
 function advanceRubyPercent(content, index, frame, frames, onData) {
   const char = content[index];
   if (char === '\\') return Math.min(index + 2, content.length);
@@ -966,7 +980,7 @@ function advanceRubyPercent(content, index, frame, frames, onData) {
   if (char === frame.end) {
     frame.depth -= 1;
     if (frame.depth === 0) {
-      if (frame.confirmed) publishLiteralData(frame, index + 1, onData);
+      if (frame.confirmed || provenRubyCommandPercent(content, frame, index)) publishLiteralData(frame, index + 1, onData);
       frames.pop();
     }
   } else if (char === frame.delimiter) {
@@ -1210,6 +1224,8 @@ function openRubyPattern(content, index, word, ruby) {
     return 2;
   }
   if (!content.startsWith('=>', index) || ruby.delimiters.at(-1)?.associations) return undefined;
+  if (ruby.closedExpressionEnd !== undefined &&
+      /^[ \t]*$/.test(content.slice(ruby.closedExpressionEnd, index))) return 2;
   // A value at the start of the statement can be matched rightward. A command
   // or association label before the value can instead introduce a hash argument.
   const receiver = content.slice(ruby.statementStart, index).trim();
@@ -1253,7 +1269,10 @@ function advanceRubyScopeWord(content, index, word, ruby) {
   ruby.operand = { name: word, end };
   if (ruby.statementWord === undefined) ruby.statementWord = word;
   if (word === 'end') {
-    if (ruby.scopes.at(-1)?.closes === 'end') ruby.scopes.pop();
+    if (ruby.scopes.at(-1)?.closes === 'end') {
+      ruby.scopes.pop();
+      ruby.closedExpressionEnd = end;
+    }
   } else if (RUBY_SCOPE_WORDS.has(word)) {
     ruby.scopes.push({ closes: 'end', isolated: true, locals: new Set() });
   } else if (word === 'do') {

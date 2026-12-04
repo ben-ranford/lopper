@@ -483,6 +483,21 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '  !; ' + hash,
       'end',
     ], found: [6, 14, 22] },
+    { file: 'ruby-command-percent-with-text.rb', lines: [
+      'def accept(text); text; end',
+      'payload = accept %q!ordinary opening words',
+      hash,
+      'ordinary closing words',
+      '!; ' + hash,
+    ], found: [5] },
+    { file: 'ruby-remainder-before-unary-expression.rb', lines: [
+      'n = 4',
+      'def q!; 3; end',
+      'ratio = n %q!',
+      hash,
+      '!false; ' + hash,
+      'raise unless ratio == 1',
+    ], found: [4, 5] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
