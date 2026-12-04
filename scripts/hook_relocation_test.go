@@ -72,8 +72,10 @@ func TestRepairRelocatedRefreshedHook(t *testing.T) {
 		t.Fatalf("read relocated hook digest: %v\n%s", err, digestOutput)
 	}
 	digest := strings.TrimSpace(digestOutput)
-	if got, want := testutil.GitOutput(t, repo, "config", "--get", "lopper.managedHookLocation"), digest+":"+filepath.ToSlash(relocated); got != want {
-		t.Fatalf("repair recorded %q, want %q", got, want)
+	receipt, err := hookCommand(repo, "git", "config", "--get", "lopper.managedHookLocation")
+	wantReceipt := digest + ":" + filepath.ToSlash(relocated)
+	if err != nil || strings.TrimSpace(receipt) != wantReceipt {
+		t.Fatalf("repair recorded %q (%v), want %q", receipt, err, wantReceipt)
 	}
 	runCommand(t, repo, "make", "hooks-repair")
 	retained, err := os.ReadFile(filepath.Join(repo, ".git", "lopper-hooks", "pre-commit"))
