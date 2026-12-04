@@ -48,7 +48,7 @@ jobs:
       - name: Provision Linux measurement tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y bubblewrap strace
+          sudo apt-get install --no-install-recommends -y strace
       - name: Measure both report revisions
         run: scripts/run-report-qualification.sh "$BASE" "$REPORT_HEAD" "$CHANNEL" "$RUNNER_TEMP/report-output"
       - name: Upload startup evidence
