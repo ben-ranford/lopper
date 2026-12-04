@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from scripts import benchmark_transition as transition
 
@@ -235,3 +237,91 @@ class BenchmarkTransitionTest(unittest.TestCase):
         result = self.report_inputs(base, head)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("reviewed report input changed: internal/report/format_bench_test.go", result.stderr)
+
+    def qualification(self):
+        tools = {name: "a" * 64 for name in transition.TOOL_NAMES}
+        channels = {}
+        for offset, name in enumerate(("stable", "rolling")):
+            channels[name] = {
+                "base_harness": "git-hash-object:" + "1" * 40,
+                "head_harness": "git-hash-object:" + "2" * 40,
+                "default_godebug": "",
+                "toolchain_sha256": tools,
+                "runner_image": "ubuntu26",
+                "runner_image_version": "20261129.15.1",
+                "startup": {"artifact_id": offset * 2 + 101, "sha256": str(offset * 2 + 1) * 64},
+                "allocations": {"artifact_id": offset * 2 + 102, "sha256": str(offset * 2 + 2) * 64},
+            }
+        return {
+            "repository": "ben-ranford/lopper",
+            "source_base": self.initial,
+            "source_head": self.move,
+            "run_id": 100,
+            "inputs": {
+                path: self.git("rev-parse", f"{self.initial}:{path}").decode("ascii").strip()
+                for path in transition.REPORT_INPUT_PATHS
+            },
+            "channels": channels,
+        }
+
+    def test_source_identity_receipt_alone_cannot_admit_comparison(self):
+        base, head, _ = self.install_certificate()
+        with self.assertRaisesRegex(transition.TransitionError, "missing the independent report qualification"):
+            transition.verify_transition(self.repo, base, head, require_qualification=True)
+
+    def test_report_admission_binds_both_channels_and_live_profile(self):
+        proof = self.qualification()
+        base, head, _ = self.install_certificate(version=2, qualification=proof)
+        profile = json.dumps(dict(transition.REPORT_GO_PROFILE, GOTOOLDIR="/fixture/tool"))
+        flags = {
+            "protected_base": base,
+            "candidate": head,
+            "package": transition.REPORT_PACKAGE,
+            "selection": transition.REPORT_SELECTION,
+            "count": "3",
+            "duration": "200ms",
+            "base_harness": "git-hash-object:" + "1" * 40,
+            "head_harness": "git-hash-object:" + "2" * 40,
+            "base_godebug": "",
+            "head_godebug": "",
+            "base_go_profile": profile,
+            "head_go_profile": profile,
+            "go_bin": "/fixture/bin/go",
+            "runner_image": "ubuntu26",
+            "runner_image_version": "20261129.15.1",
+            "admit": True,
+        }
+        with patch.object(transition, "report_tools", return_value=proof["channels"]["stable"]["toolchain_sha256"]):
+            for channel, build in transition.CHANNELS.items():
+                with self.subTest(channel=channel):
+                    args = SimpleNamespace(
+                        **flags, linker_flags=f"-X github.com/ben-ranford/lopper/internal/version.buildChannel={build}",
+                    )
+                    result = transition.verify_report_inputs(self.repo, args)
+                    self.assertEqual(result["qualification_channel"], channel)
+                    self.assertEqual(result["qualification_run"], 100)
+                    self.assertEqual(result["qualification_artifacts"]["startup"], proof["channels"][channel]["startup"])
+                    args.head_harness = "git-hash-object:" + "3" * 40
+                    with self.assertRaisesRegex(transition.TransitionError, "differs from the independent qualification"):
+                        transition.verify_report_inputs(self.repo, args)
+                    args.head_harness = flags["head_harness"]
+                    args.runner_image_version = "20261201.1.0"
+                    with self.assertRaisesRegex(transition.TransitionError, "differs from the independent qualification"):
+                        transition.verify_report_inputs(self.repo, args)
+
+    def test_report_admission_rejects_incomplete_reused_or_different_review_evidence(self):
+        for case in ("missing rolling", "reused artifact", "wrong source"):
+            with self.subTest(case=case):
+                proof = self.qualification()
+                if case == "missing rolling":
+                    proof["channels"].pop("rolling")
+                    diagnostic = "requires stable and rolling"
+                elif case == "reused artifact":
+                    proof["channels"]["rolling"]["startup"] = proof["channels"]["stable"]["startup"]
+                    diagnostic = "artifacts must be distinct"
+                else:
+                    proof["source_head"] = proof["source_base"]
+                    diagnostic = "source head differs"
+                base, head, _ = self.install_certificate(version=2, qualification=proof)
+                with self.assertRaisesRegex(transition.TransitionError, diagnostic):
+                    transition.verify_transition(self.repo, base, head, require_qualification=True)

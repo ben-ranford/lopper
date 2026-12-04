@@ -56,6 +56,7 @@ requested_base_ref="$MEMORY_BENCH_BASE";
 base_ref="$requested_base_ref";
 requested_go_bin="$GO_BIN";
 requested_go_toolchain="$GO_TOOLCHAIN";
+report_prepared=0;
 for artifact_destination in "$BENCH_BASE_OUTPUT" "$BENCH_HEAD_OUTPUT" "$MEMORY_BENCH_SUMMARY" "$MEMORY_BENCH_STATUS"; do
 	if [ -z "$artifact_destination" ]; then
 		printf "Memory benchmark gate invalid: benchmark artifact destinations must not be empty.\n" >&2;
@@ -233,6 +234,10 @@ validate_go_toolchain() {
 	fi;
 };
 run_validated_go() {
+	if [ "${report_prepared:-0}" = "1" ]; then
+		report_transition_go "$@";
+		return;
+	fi;
 	phase="$1";
 	shift;
 	validate_go_toolchain "$phase";
@@ -342,61 +347,90 @@ format_benchmark_definition() {
 	invocation_pkg="$1";
 	invocation_selection="$2";
 	invocation_fingerprint="$3";
-	printf "package=%s selection=%s -run '^$' GO_TEST_LDFLAGS_ARGS=%s flags=-benchmem -count=%s -benchtime=%s harness-files=benchmark-test-go-files,benchmark-test-embed-files harness-fingerprint=%s invocation=GOFLAGS=-buildvcs=false GOTOOLCHAIN=%s %s test %s -run '^$' -bench '%s' -benchmem -count=%s -benchtime=%s '%s'" "$invocation_pkg" "$invocation_selection" "$GO_TEST_LDFLAGS_ARGS" "$BENCH_COUNT" "$BENCH_TIME" "$invocation_fingerprint" "$requested_go_toolchain" "$go_bin_path" "$GO_TEST_LDFLAGS_ARGS" "$invocation_selection" "$BENCH_COUNT" "$BENCH_TIME" "$invocation_pkg";
+	invocation_goflags="-buildvcs=false";
+	invocation_toolchain="$requested_go_toolchain";
+	if [ "$report_prepared" = "1" ]; then
+		invocation_goflags="'-buildvcs=false -mod=readonly'";
+		invocation_toolchain="local";
+	fi;
+	printf "package=%s selection=%s -run '^$' GO_TEST_LDFLAGS_ARGS=%s flags=-benchmem -count=%s -benchtime=%s harness-files=benchmark-test-go-files,benchmark-test-embed-files harness-fingerprint=%s invocation=GOFLAGS=%s GOTOOLCHAIN=%s %s test %s -run '^$' -bench '%s' -benchmem -count=%s -benchtime=%s '%s'" "$invocation_pkg" "$invocation_selection" "$GO_TEST_LDFLAGS_ARGS" "$BENCH_COUNT" "$BENCH_TIME" "$invocation_fingerprint" "$invocation_goflags" "$invocation_toolchain" "$go_bin_path" "$GO_TEST_LDFLAGS_ARGS" "$invocation_selection" "$BENCH_COUNT" "$BENCH_TIME" "$invocation_pkg";
 };
 report_transition_go() {
-	GOENV=off GOWORK=off GOFLAGS=-buildvcs=false run_validated_go "$@";
+	phase="$1";
+	shift;
+	validate_go_toolchain "$phase";
+	env -i PATH=/usr/bin:/bin HOME="$bench_dir/home" GOCACHE="$bench_dir/go-cache" GOMODCACHE="$bench_dir/module-cache" \
+		GOOS=linux GOARCH=amd64 CGO_ENABLED=1 GOENV=off GOWORK=off GOTOOLCHAIN=local \
+		GOFLAGS='-buildvcs=false -mod=readonly' GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+		CC=/usr/bin/gcc CXX=/usr/bin/g++ GODEBUG= GOLEAK= LC_ALL=C TZ=UTC "$go_bin_path" "$@";
 };
 report_transition_go_profile() {
 	report_transition_go "report benchmark Go configuration" env -json \
-		GOVERSION GOOS GOARCH GOHOSTOS GOHOSTARCH GOAMD64 CGO_ENABLED GOENV GOWORK GOEXPERIMENT GOFLAGS GOTOOLCHAIN;
+		GOVERSION GOOS GOARCH GOHOSTOS GOHOSTARCH GOAMD64 CGO_ENABLED GOENV GOWORK GOEXPERIMENT GOFLAGS GOTOOLCHAIN GOTOOLDIR;
 };
 report_transition_godebug() {
 	report_transition_go "report benchmark GODEBUG defaults" list -test \
 		-f '{{if eq .ImportPath "github.com/ben-ranford/lopper/internal/report.test"}}found:{{.DefaultGODEBUG}}{{end}}' \
 		"github.com/ben-ranford/lopper/internal/report";
 };
+protected_report_base() {
+	report_ref=$(report_git -C / -c http.lowSpeedLimit=1 -c http.lowSpeedTime=15 ls-remote --exit-code \
+		https://github.com/ben-ranford/lopper.git refs/heads/main) || return 1;
+	[ "$report_ref" = "$(printf '%s\trefs/heads/main' "$base_commit")" ];
+};
+report_git() {
+	env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_GRAFT_FILE=/dev/null \
+		GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 /usr/bin/git "$@";
+};
 report_transition_head() {
-	report_checkout=$(GIT_NO_REPLACE_OBJECTS=1 git rev-parse --verify HEAD) || return 1;
+	report_checkout=$(report_git rev-parse --verify HEAD) || return 1;
 	if [ "$report_checkout" != "${PR_HEAD_SHA:-}" ]; then
-		report_parents=$(GIT_NO_REPLACE_OBJECTS=1 git show -s --format=%P "$report_checkout") || return 1;
+		report_parents=$(report_git show -s --format=%P "$report_checkout") || return 1;
 		[ "$report_parents" = "$base_commit ${PR_HEAD_SHA:-}" ] || return 1;
-		report_checkout_tree=$(GIT_NO_REPLACE_OBJECTS=1 git rev-parse --verify "$report_checkout^{tree}") || return 1;
-		report_head_tree=$(GIT_NO_REPLACE_OBJECTS=1 git rev-parse --verify "$report_checkout^2^{tree}") || return 1;
+		report_checkout_tree=$(report_git rev-parse --verify "$report_checkout^{tree}") || return 1;
+		report_head_tree=$(report_git rev-parse --verify "$report_checkout^2^{tree}") || return 1;
 		[ "$report_checkout_tree" = "$report_head_tree" ] || return 1;
 	fi;
 	printf '%s\n' "$report_checkout";
 };
-inspect_reviewed_report_inputs() {
-	[ "$1" = "github.com/ben-ranford/lopper/internal/report" ] || return 0;
-	[ "$2" = '^(BenchmarkFormatLargeTable)$' ] || return 0;
-	[ "${GITHUB_REPOSITORY:-}" = "ben-ranford/lopper" ] || return 0;
-	[ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || return 0;
-	[ "${BASE_REF:-}" = "main" ] && [ -z "${ACT:-}" ] && [ -z "${GODEBUG:-}" ] || return 0;
-	protected_main=$(GIT_NO_REPLACE_OBJECTS=1 git rev-parse --verify -q refs/remotes/origin/main) || return 0;
-	[ "$base_commit" = "$protected_main" ] || return 0;
-	report_head=$(report_transition_head) || return 0;
-	GIT_NO_REPLACE_OBJECTS=1 git cat-file -e "$base_commit:.github/benchmark-transition.json" 2>/dev/null || return 0;
+prepare_reviewed_report() {
+	[ "${GITHUB_REPOSITORY:-}" = "ben-ranford/lopper" ] || return 1;
+	[ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || return 1;
+	[ "${BASE_REF:-}" = "main" ] && [ -z "${ACT:-}" ] || return 1;
+	[ "$MEMORY_BENCH_PACKAGES" = "./internal/lang/shared ./internal/report" ] || return 1;
+	[ "$MEMORY_BENCH_MAX_BYTES_PCT" = "15" ] && [ "$MEMORY_BENCH_MAX_ALLOCS_PCT" = "10" ] || return 1;
+	report_git cat-file -e "$base_commit:.github/benchmark-transition.json" 2>/dev/null || return 1;
+	protected_report_base || return 1;
+	if report_git config --local --get-regexp '^filter\.' >/dev/null 2>&1; then
+		return 1;
+	fi;
+	report_head=$(report_transition_head) || return 1;
 	report_verifier="$bench_dir/benchmark-transition.py";
-	GIT_NO_REPLACE_OBJECTS=1 git cat-file blob "$base_commit:scripts/benchmark_transition.py" > "$report_verifier" || return 0;
-	report_base_profile=$(cd "$base_tree" && report_transition_go_profile) || return 0;
-	report_head_profile=$(report_transition_go_profile) || return 0;
-	report_base_debug=$(cd "$base_tree" && report_transition_godebug) || return 0;
-	report_head_debug=$(report_transition_godebug) || return 0;
+	report_git cat-file blob "$base_commit:scripts/benchmark_transition.py" > "$report_verifier" || return 1;
+	PATH=/usr/bin:/bin /usr/bin/python3 -I -B "$report_verifier" verify \
+		"$base_commit" "$report_head" --require-qualification >/dev/null;
+};
+admit_reviewed_report() {
+	[ "$report_prepared" = "1" ] || return 1;
+	[ "$1" = "github.com/ben-ranford/lopper/internal/report" ] || return 1;
+	protected_report_base || return 1;
+	report_base_profile=$(cd "$base_tree" && report_transition_go_profile) || return 1;
+	report_head_profile=$(cd "$head_tree" && report_transition_go_profile) || return 1;
+	report_base_debug=$(cd "$base_tree" && report_transition_godebug) || return 1;
+	report_head_debug=$(cd "$head_tree" && report_transition_godebug) || return 1;
 	report_base_debug=$(printf '%s\n' "$report_base_debug" | sed -n '/^found:/p');
 	report_head_debug=$(printf '%s\n' "$report_head_debug" | sed -n '/^found:/p');
 	case "$report_base_debug:$report_head_debug" in
 		found:*:found:*) ;;
-		*) return 0 ;;
+		*) return 1 ;;
 	esac;
-	if report_receipt=$(/usr/bin/python3 -I -B "$report_verifier" report-inputs "$base_commit" "$report_head" \
+	PATH=/usr/bin:/bin /usr/bin/python3 -I -B "$report_verifier" report-inputs "$base_commit" "$report_head" --admit \
 		--package "$1" --selection "$2" --count "$BENCH_COUNT" --duration "$BENCH_TIME" \
 		--base-harness "$3" --head-harness "$4" \
 		--linker-flags="$GO_TEST_LDFLAGS" --base-godebug="${report_base_debug#found:}" \
 		--head-godebug="${report_head_debug#found:}" --base-go-profile "$report_base_profile" \
-		--head-go-profile "$report_head_profile"); then
-		printf 'Report benchmark source and Go profile receipt (independent startup qualification required): %s\n' "$report_receipt";
-	fi;
+		--head-go-profile "$report_head_profile" --go-bin "$go_bin_path" \
+		--runner-image "${ImageOS:-}" --runner-image-version "${ImageVersion:-}";
 };
 if ! base_commit=$(git rev-parse --verify -q --end-of-options "$base_ref^{commit}"); then
 	echo "Memory benchmark base ref '$base_ref' is missing or invalid; failing closed.";
@@ -443,7 +477,14 @@ base_output_tmp=$(mktemp);
 head_output_tmp=$(mktemp);
 bench_packages_tmp=$(mktemp);
 bench_definitions_tmp=$(mktemp);
-trap '(unset GIT_INDEX_FILE; git worktree remove --force "$base_tree" >/dev/null 2>&1 || true); rm -rf "$bench_dir"; rm -f "$base_output_tmp" "$head_output_tmp" "$bench_packages_tmp" "$bench_definitions_tmp"' EXIT INT TERM;
+base_definitions_tmp="$bench_dir/base-definitions.tsv";
+trap '(unset GIT_INDEX_FILE; git worktree remove --force "$base_tree" >/dev/null 2>&1 || true; git worktree remove --force "$bench_dir/head" >/dev/null 2>&1 || true); rm -rf "$bench_dir"; rm -f "$base_output_tmp" "$head_output_tmp" "$bench_packages_tmp" "$bench_definitions_tmp"' EXIT INT TERM;
+head_tree="$PWD";
+if prepare_reviewed_report && mkdir "$bench_dir/home" &&
+	report_git -c core.hooksPath=/dev/null worktree add --detach "$bench_dir/head" "$report_head" >/dev/null; then
+	head_tree="$bench_dir/head";
+	report_prepared=1;
+fi;
 benchmark_harness_selector_bin="$bench_dir/benchharness";
 benchmark_harness_selector_src="$bench_dir/benchharness.go";
 cat > "$benchmark_harness_selector_src" <<'GOEOF';
@@ -1583,7 +1624,7 @@ set --;
 for bench_package_target in $MEMORY_BENCH_PACKAGES; do
 	set -- "$@" "$bench_package_target";
 done;
-if ! GOFLAGS=-buildvcs=false run_validated_go "head benchmark package resolution" list "$@" > "$bench_packages_tmp" 2>&1; then
+if ! (cd "$head_tree" && GOFLAGS=-buildvcs=false run_validated_go "head benchmark package resolution" list "$@") > "$bench_packages_tmp" 2>&1; then
 	cat "$bench_packages_tmp";
 	fail_invalid_memory_gate "head benchmark package targets could not be resolved.";
 fi;
@@ -1592,7 +1633,7 @@ while IFS= read -r bench_pkg; do
 	[ -n "$bench_pkg" ] || continue;
 	pkg_bench_tmp=$(mktemp);
 	pkg_names_tmp=$(mktemp);
-	if ! GOFLAGS=-buildvcs=false run_validated_go_test "head benchmark discovery for '$bench_pkg'" -run '^$' -list '^Benchmark' "$bench_pkg" > "$pkg_bench_tmp" 2>&1; then
+	if ! (cd "$head_tree" && GOFLAGS=-buildvcs=false run_validated_go_test "head benchmark discovery for '$bench_pkg'" -run '^$' -list '^Benchmark' "$bench_pkg") > "$pkg_bench_tmp" 2>&1; then
 		cat "$pkg_bench_tmp";
 		rm -f "$pkg_bench_tmp" "$pkg_names_tmp";
 		fail_invalid_memory_gate "head benchmark definition could not be resolved from package '$bench_pkg'.";
@@ -1602,7 +1643,7 @@ while IFS= read -r bench_pkg; do
 		rm -f "$pkg_bench_tmp" "$pkg_names_tmp";
 		fail_invalid_memory_gate "configured head benchmark package target '$bench_pkg' resolved zero selected benchmarks.";
 	fi;
-	if ! harness_fingerprint=$(benchmark_harness_fingerprint "$bench_pkg"); then
+	if ! harness_fingerprint=$(cd "$head_tree" && benchmark_harness_fingerprint "$bench_pkg"); then
 		rm -f "$pkg_bench_tmp" "$pkg_names_tmp";
 		fail_invalid_memory_gate "head benchmark harness fingerprint could not be resolved from package '$bench_pkg'.";
 	fi;
@@ -1616,20 +1657,30 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; 
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
 	printf "  %s\n" "$definition_metadata";
 done < "$bench_definitions_tmp";
-if ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit" >/dev/null); then
+if [ "$report_prepared" = "1" ]; then
+	if ! report_git -c core.hooksPath=/dev/null worktree add --detach "$base_tree" "$base_commit" >/dev/null; then
+		fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
+	fi;
+elif ! (unset GIT_INDEX_FILE; git worktree add --detach "$base_tree" "$base_commit" >/dev/null); then
 	fail_invalid_memory_gate "base benchmark revision '$base_commit' could not be prepared.";
 fi;
+report_receipt="";
+: > "$base_definitions_tmp";
 while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; do
 	if ! base_harness_fingerprint=$(cd "$base_tree" && benchmark_harness_fingerprint "$bench_pkg"); then
 		fail_invalid_memory_gate "base benchmark harness fingerprint could not be resolved for package '$bench_pkg'.";
 	fi;
 	if [ "$base_harness_fingerprint" != "$harness_fingerprint" ]; then
-		inspect_reviewed_report_inputs "$bench_pkg" "$bench_selection" "$base_harness_fingerprint" "$harness_fingerprint";
-		if [ "$MEMORY_BENCH_ENFORCE" = "0" ]; then
-			report_harness_change_requires_approval "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
+		if report_receipt=$(admit_reviewed_report "$bench_pkg" "$bench_selection" "$base_harness_fingerprint" "$harness_fingerprint"); then
+			printf 'Protected report benchmark qualification: %s\n' "$report_receipt";
+		else
+			if [ "$MEMORY_BENCH_ENFORCE" = "0" ]; then
+				report_harness_change_requires_approval "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
+			fi;
+			fail_invalid_memory_gate "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
 		fi;
-		fail_invalid_memory_gate "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
 	fi;
+	printf '%s\t%s\t%s\n' "$bench_pkg" "$bench_selection" "$base_harness_fingerprint" >> "$base_definitions_tmp";
 done < "$bench_definitions_tmp";
 while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; do
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
@@ -1644,14 +1695,14 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; 
 	cat "$bench_run_output_tmp";
 	cat "$bench_run_output_tmp" >> "$base_output_tmp";
 	rm -f "$bench_run_output_tmp";
-done < "$bench_definitions_tmp";
+done < "$base_definitions_tmp";
 cp "$base_output_tmp" "$BENCH_BASE_OUTPUT";
 while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; do
 	definition_metadata=$(format_benchmark_definition "$bench_pkg" "$bench_selection" "$harness_fingerprint");
 	printf "Applied head benchmark definition: %s\n" "$definition_metadata";
 	printf "Applied head benchmark definition: %s\n" "$definition_metadata" >> "$head_output_tmp";
 	bench_run_output_tmp=$(mktemp);
-	if ! GOFLAGS=-buildvcs=false run_validated_go_test "head benchmark execution for '$bench_pkg'" -run '^$' -bench "$bench_selection" -benchmem -count="$BENCH_COUNT" -benchtime="$BENCH_TIME" "$bench_pkg" > "$bench_run_output_tmp" 2>&1; then
+	if ! (cd "$head_tree" && GOFLAGS=-buildvcs=false run_validated_go_test "head benchmark execution for '$bench_pkg'" -run '^$' -bench "$bench_selection" -benchmem -count="$BENCH_COUNT" -benchtime="$BENCH_TIME" "$bench_pkg") > "$bench_run_output_tmp" 2>&1; then
 		cat "$bench_run_output_tmp";
 		rm -f "$bench_run_output_tmp";
 		fail_invalid_memory_gate "head benchmark definition for package '$bench_pkg' with selection '$bench_selection' could not be applied unchanged.";
@@ -1662,13 +1713,20 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; 
 done < "$bench_definitions_tmp";
 cp "$head_output_tmp" "$BENCH_HEAD_OUTPUT";
 benchdelta_bin="$bench_dir/benchdelta";
-if ! GOFLAGS=-buildvcs=false run_validated_go "benchdelta helper build" build -o "$benchdelta_bin" ./tools/benchdelta; then
+delta_tree="$PWD";
+if [ "$report_prepared" = "1" ]; then
+	delta_tree="$base_tree";
+fi;
+if ! (cd "$delta_tree" && GOFLAGS=-buildvcs=false run_validated_go "benchdelta helper build" build -o "$benchdelta_bin" ./tools/benchdelta); then
 	fail_invalid_memory_gate "benchdelta helper could not be built.";
 fi;
 set +e;
 "$benchdelta_bin" -base "$BENCH_BASE_OUTPUT" -head "$BENCH_HEAD_OUTPUT" -max-bytes-pct "$MEMORY_BENCH_MAX_BYTES_PCT" -max-allocs-pct "$MEMORY_BENCH_MAX_ALLOCS_PCT" -summary-out "$MEMORY_BENCH_SUMMARY";
 status=$?;
 set -e;
+if [ -n "$report_receipt" ] && [ -f "$MEMORY_BENCH_SUMMARY" ]; then
+	printf '\nProtected report benchmark qualification: `%s`\n' "$report_receipt" >> "$MEMORY_BENCH_SUMMARY";
+fi;
 write_memory_bench_status "$status";
 if [ "$MEMORY_BENCH_ENFORCE" = "0" ] && [ "$status" -eq 1 ]; then
 	exit 0;

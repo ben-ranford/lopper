@@ -467,6 +467,19 @@ Memory benchmark approval:
 - Regressions are still blocked unless a maintainer applies the `memory-approved` label.
 - Newly added benchmarks are reported but not gated until the same benchmark name exists on both the base and head refs, which keeps first-rollout noise manageable.
 
+For the reviewed report-package move, a separate policy PR must install
+`.github/benchmark-transition.json` on protected `main` before the gate can
+compare different report harnesses. Review the full source pair and the real
+startup and allocation observations from both hosted channels in that policy
+PR. Retain the Git objects for both qualified revisions. Record the normalized
+tree identities, qualification run, artifact IDs and SHA-256 digests, Go
+toolchain digests, tracked benchmark inputs, harness fingerprints and effective
+`GODEBUG` defaults. The gate checks the live default-base identity and requires
+the same certificate and exact reviewed source trees. It runs the benchmarks
+again under the checked profile and applies the usual thresholds. Expired
+approval for a different tree or a missing receipt leaves the existing
+unmatched-harness result in place.
+
 On pull requests, if the coverage gate fails, CI posts/updates a PR comment with total coverage and any packages that fell below the per-package minimum.
 The 98% minimum is intentionally enforced in both `Makefile` and CI workflow config for the combined gate and the per-package gate to keep local and CI behavior aligned.
 
