@@ -758,6 +758,17 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '!;',
       hash,
     ], found: [5, 9] },
+    { file: 'ruby-ordinary-character-keeps-method-binding-local.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe; [4] in [decoy]; char = ?{; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'def alternate; [4] in [decoy]; char = ?}; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5, 9] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {

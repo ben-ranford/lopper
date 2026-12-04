@@ -174,6 +174,15 @@ func TestInlineSuppressionCheckKeepsRubyTernaryBindingsLocal(t *testing.T) {
 	})
 }
 
+func TestInlineSuppressionCheckKeepsRubyCharacterBindingsLocal(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	source := "def decoy(text = nil); text; end\ndef probe; [4] in [decoy]; char = ?{; end\n" +
+		"text = decoy %q!'\n!;\n" + annotation + "\n"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"ordinary-character.rb", source, []int{5}},
+	})
+}
+
 func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
 	t.Helper()
 	repo := newInlineSuppressionRepo(t)

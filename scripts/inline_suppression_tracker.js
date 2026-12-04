@@ -1213,7 +1213,7 @@ function rubyQuoteFrame(content, index, ruby, pattern) {
   return { delimiter, end: delimiter, depth: 1, confirmed: true, interpolates: delimiter !== "'", width: 1 };
 }
 
-function rubyPatternCharacterEnd(content, index) {
+function rubyCharacterEnd(content, index) {
   if (content[index] !== '?') return undefined;
   const plain = matchAt(RUBY_PATTERN_CHARACTER, content, index);
   if (plain) return index + plain[0].length;
@@ -1231,7 +1231,7 @@ function rubyPatternCharacterEnd(content, index) {
 
 function advanceRubyPatternValue(content, index, word, pattern, ruby) {
   const char = content[index];
-  const character = rubyPatternCharacterEnd(content, index);
+  const character = rubyCharacterEnd(content, index);
   const regexp = char === '/' && !pattern.delimiters.at(-1)?.pin ? regexLiteralEnd(content, index, true) : undefined;
   const literalEnd = character ?? regexp;
   if (literalEnd !== undefined) {
@@ -1534,6 +1534,10 @@ function rubyCodePercent(content, index, ruby, pattern) {
   return literal;
 }
 
+function rubyCodeCharacterEnd(content, index) {
+  return content[index] === '?' && rubyValueContext(content, index) ? rubyCharacterEnd(content, index) : undefined;
+}
+
 function advanceRubyCode(content, index, frame, frames, ruby) {
   const pattern = frame === undefined ? ruby.pattern : undefined;
   const quoted = rubyQuoteFrame(content, index, ruby, pattern);
@@ -1542,7 +1546,10 @@ function advanceRubyCode(content, index, frame, frames, ruby) {
     frames.push({ ...literal, pattern, start: index, data: [] });
     return index + literal.width;
   }
-  if (frame === undefined) return advanceRubyPatternContext(content, index, ruby);
+  if (frame === undefined) {
+    const character = pattern ? undefined : rubyCodeCharacterEnd(content, index);
+    return character ?? advanceRubyPatternContext(content, index, ruby);
+  }
   if (content[index] === '{') frame.expressionDepth += 1;
   if (content[index] === '}') {
     frame.expressionDepth -= 1;
