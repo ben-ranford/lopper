@@ -1980,21 +1980,44 @@ jobs:
           # publish anything for an oversized diff. Fail closed above the
           # same boundary instead of silently under-scanning.
           changed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.changed_files')"
+          if [[ ! "${changed_files}" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+            echo "::error::GitHub returned an invalid changed-file count." >&2
+            exit 1
+          fi
           if [ "${changed_files:-0}" -gt 3000 ]; then
             echo "::error::This pull request changes ${changed_files} files, exceeding the 3000-file trusted diff limit; the independent suppression scan cannot retrieve all of them via GitHub's pull-files API. Refusing to trust an under-scanned diff." >&2
             exit 1
           fi
-          # `gh api --paginate` requests every page but concatenates their
-          # raw JSON bodies back to back -- e.g. two 100-item pages become
-          # the two-document stream "[...][...]", not one combined array.
-          # `jq 'length'` (and every `.[]`/`.[...]` filter below) would then
-          # silently apply to each page separately instead of the whole
-          # pull request, breaking the file-count comparison and any
-          # per-file SHA lookup for a suppression on a later page. `jq -s
-          # 'add'` slurps the whole multi-document stream into one array of
-          # arrays and concatenates them into a single flat array.
-          pr_files_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')"
-          pr_files_count="$(echo "${pr_files_json}" | jq 'length')"
+          # Read the REST bodies directly. The GitHub CLI can rewrite
+          # escaped control-character text in patches before jq sees it.
+          pull_files_pages() {
+            local page
+            for ((page = 1; page <= "$1"; page++)); do
+              curl --disable --fail --silent --show-error --proto '=https' \
+                --connect-timeout 10 --max-time 30 --max-filesize 16777216 \
+                --header 'Accept: application/vnd.github+json' \
+                --header 'X-GitHub-Api-Version: 2022-11-28' --header @- \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100&page=${page}" \
+                <<<"Authorization: Bearer ${GH_TOKEN}" || return 1
+              printf '\n'
+            done
+          }
+          fetch_pull_files() {
+            local pages=$(( (changed_files + 99) / 100 ))
+            if [[ ! "${GITHUB_REPOSITORY}" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+$ ||
+                  "${GITHUB_REPOSITORY##*/}" == . || "${GITHUB_REPOSITORY##*/}" == .. ||
+                  ! "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Cannot construct an exact GitHub pull-files request." >&2
+              return 1
+            fi
+            if [ "${pages}" -eq 0 ]; then
+              pages=1
+            fi
+            pull_files_pages "${pages}" |
+              jq -sce --argjson pages "${pages}" 'if length == $pages and all(.[]; type == "array") then add else error("Invalid pull-files response") end'
+          }
+          pr_files_json="$(fetch_pull_files)"
+          pr_files_count="$(printf '%s\n' "${pr_files_json}" | jq 'length')"
           if [ "${pr_files_count:-0}" -ne "${changed_files:-0}" ]; then
             echo "::error::GitHub's pull-files API returned ${pr_files_count} file(s) but this pull request reports ${changed_files} changed file(s); refusing to trust an incomplete diff." >&2
             exit 1
@@ -2002,7 +2025,7 @@ jobs:
 
           # Missing patches require bounded, complete head contents. Pure
           # renames retain their zero-change exemption.
-          patchless_count="$(echo "${pr_files_json}" | jq "[.[] | select(${source_file_test}) | select(.patch == null) | select(.status != \"renamed\" or .additions != 0 or .deletions != 0)] | length")"
+          patchless_count="$(printf '%s\n' "${pr_files_json}" | jq "[.[] | select(${source_file_test}) | select(.patch == null) | select(.status != \"renamed\" or .additions != 0 or .deletions != 0)] | length")"
           assert_patchless_snapshot() {
             local snapshot
             snapshot="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.base.sha, .head.sha, .changed_files] | @tsv')" || return 1
@@ -2018,7 +2041,7 @@ jobs:
             [ "${patchless_count}" -gt 16 ] ||
             [[ ! "${PR_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ || ! "${PR_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
             ! assert_patchless_snapshot ||
-            ! refreshed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')" ||
+            ! refreshed_files="$(fetch_pull_files)" ||
             [ "${refreshed_files}" != "${pr_files_json}" ] || ! assert_patchless_snapshot;
           }; then
             echo "::error::GitHub omitted source patches and the bounded exact pull request snapshot could not be verified." >&2
@@ -2042,7 +2065,7 @@ jobs:
           }
           if [ "${use_protected_lexical}" = true ]; then
             require_current_lexical_snapshot
-            refreshed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')"
+            refreshed_files="$(fetch_pull_files)"
             if [ "${refreshed_files}" != "${pr_files_json}" ]; then
               echo "::error::The pull-files snapshot changed before lexical verification." >&2
               exit 1
@@ -2087,10 +2110,10 @@ jobs:
           # for a null patch.
           truncated_patch_count=0
           while IFS= read -r truncated_check_file_json; do
-            truncated_check_filename="$(echo "${truncated_check_file_json}" | jq -r '.filename')"
-            truncated_check_patch="$(echo "${truncated_check_file_json}" | jq -r '.patch')"
-            truncated_check_additions="$(echo "${truncated_check_file_json}" | jq -r '.additions')"
-            truncated_check_deletions="$(echo "${truncated_check_file_json}" | jq -r '.deletions')"
+            truncated_check_filename="$(printf '%s\n' "${truncated_check_file_json}" | jq -r '.filename')"
+            truncated_check_patch="$(printf '%s\n' "${truncated_check_file_json}" | jq -r '.patch')"
+            truncated_check_additions="$(printf '%s\n' "${truncated_check_file_json}" | jq -r '.additions')"
+            truncated_check_deletions="$(printf '%s\n' "${truncated_check_file_json}" | jq -r '.deletions')"
             if ! printf '%s\n' "${truncated_check_patch}" | awk -v want_add="${truncated_check_additions}" -v want_del="${truncated_check_deletions}" '
               function flush_hunk() {
                 if (in_hunk && (old_seen != old_lines || new_seen != new_lines)) {
@@ -2130,7 +2153,7 @@ jobs:
               truncated_patch_count=$((truncated_patch_count + 1))
               echo "::error::GitHub's pull-files API returned a truncated patch for ${truncated_check_filename} (its parsed hunks do not account for the file's reported ${truncated_check_additions} addition(s)/${truncated_check_deletions} deletion(s)); the independent suppression scan cannot make a safe determination for this file. Refusing to trust an under-scanned diff." >&2
             fi
-          done < <(echo "${pr_files_json}" | jq -c ".[] | select(${source_file_test}) | select(.patch != null)")
+          done < <(printf '%s\n' "${pr_files_json}" | jq -c ".[] | select(${source_file_test}) | select(.patch != null)")
           if [ "${truncated_patch_count}" -gt 0 ]; then
             exit 1
           fi
@@ -2142,8 +2165,8 @@ jobs:
           # content -- the same "Source line" text the trusted tracker
           # records -- ties the independent scan to what was actually added.
           suspect_pairs_file="$(mktemp)"
-          echo "${pr_files_json}" | jq -c ".[] | select(${source_file_test})" | while IFS= read -r file_json; do
-            filename="$(echo "${file_json}" | jq -r '.filename')"
+          printf '%s\n' "${pr_files_json}" | jq -c ".[] | select(${source_file_test})" | while IFS= read -r file_json; do
+            filename="$(printf '%s\n' "${file_json}" | jq -r '.filename')"
             lower_filename="$(echo "${filename}" | tr '[:upper:]' '[:lower:]')"
             if [[ "${lower_filename}" =~ ${yaml_file_pattern} ]]; then
               active_suspect_pattern="${suspect_pattern_hash_yaml}"
@@ -2156,9 +2179,9 @@ jobs:
             else
               active_suspect_pattern="${suspect_pattern_all}"
             fi
-            patch="$(echo "${file_json}" | jq -r '.patch // empty')"
-            missing_patch="$(echo "${file_json}" | jq -r '.patch == null')"
-            if [ "${missing_patch}" = true ] && echo "${file_json}" | jq -e '.status == "renamed" and .additions == 0 and .deletions == 0' > /dev/null; then
+            patch="$(printf '%s\n' "${file_json}" | jq -r '.patch // empty')"
+            missing_patch="$(printf '%s\n' "${file_json}" | jq -r '.patch == null')"
+            if [ "${missing_patch}" = true ] && printf '%s\n' "${file_json}" | jq -e '.status == "renamed" and .additions == 0 and .deletions == 0' > /dev/null; then
               continue
             fi
             content_tmp="$(mktemp)"
@@ -2173,7 +2196,7 @@ jobs:
             lower_patch="$(printf '%s' "${patch}" | tr '[:upper:]' '[:lower:]')"
             marker_candidate=false
             if [ "${missing_patch}" = true ]; then
-              file_sha="$(echo "${file_json}" | jq -r '.sha // empty')"
+              file_sha="$(printf '%s\n' "${file_json}" | jq -r '.sha // empty')"
               if ! read_complete_patchless_source "${filename}" "${file_sha}" "${content_tmp}"; then
                 echo "::error::GitHub omitted a source patch and complete exact-head file content could not be verified." >&2
                 rm -f "${content_tmp}";
@@ -2206,7 +2229,7 @@ jobs:
               # path-encoding needed, and no Contents API inline-size
               # limit) so the scan below can derive each hunk's starting
               # quote state from it instead.
-              file_sha="$(echo "${file_json}" | jq -r '.sha')"
+              file_sha="$(printf '%s\n' "${file_json}" | jq -r '.sha')"
               if [[ "${use_protected_lexical}" == true && "${lower_filename}" =~ ${lexical_file_pattern} &&
                     ! "${file_sha}" =~ ^[0-9a-f]{40}$ ]]; then
                 echo "::error::Independent suppression scanning requires an exact source blob ID." >&2
@@ -2704,7 +2727,7 @@ jobs:
             occurrence_bundle_file="$(mktemp)"
             mapfile -t occurrence_bundle_files < <(jq -r '.suppressions[].file' "${SUPPRESSIONS_FILE}" | sort -u)
             for occurrence_bundle_file_name in "${occurrence_bundle_files[@]}"; do
-              occurrence_bundle_file_sha="$(echo "${pr_files_json}" | jq -r --arg f "${occurrence_bundle_file_name}" '[.[] | select(.filename == $f)][0].sha // empty')"
+              occurrence_bundle_file_sha="$(printf '%s\n' "${pr_files_json}" | jq -r --arg f "${occurrence_bundle_file_name}" '[.[] | select(.filename == $f)][0].sha // empty')"
               if [ -z "${occurrence_bundle_file_sha}" ]; then
                 echo "::error::This pull request's tracking output records a suppression in ${occurrence_bundle_file_name}, which is not among this pull request's changed files; refusing to trust a tampered artifact." >&2
                 exit 1

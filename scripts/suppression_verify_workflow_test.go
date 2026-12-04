@@ -151,7 +151,10 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 	// to keep emitting only the first) so the artifact is nonempty but
 	// under-reports.
 	assertWorkflowStepRunContainsAll(t, gate, "suppression tracking gate", []string{
-		`gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate`,
+		`https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100&page=${page}`,
+		`curl --disable --fail --silent --show-error --proto '=https'`,
+		`--header 'X-GitHub-Api-Version: 2022-11-28' --header @-`,
+		`pr_files_json="$(fetch_pull_files)"`,
 		"suspect_count",
 		`recorded_count="${#fingerprints[@]}"`,
 		// The trusted tracker's fileExtension() lowercases before matching
@@ -166,7 +169,7 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		// refuses to publish anything for the oversized diff.
 		`changed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.changed_files')"`,
 		`if [ "${changed_files:-0}" -gt 3000 ]; then`,
-		`pr_files_count="$(echo "${pr_files_json}" | jq 'length')"`,
+		`pr_files_count="$(printf '%s\n' "${pr_files_json}" | jq 'length')"`,
 		`if [ "${pr_files_count:-0}" -ne "${changed_files:-0}" ]; then`,
 		// A tampered detector could repeat an already-tracked fingerprint
 		// to pad recorded_count and mask a genuinely untracked one.
@@ -289,7 +292,7 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 	// outside this pull request's changed files.
 	assertWorkflowStepRunContainsAll(t, gate, "suppression tracking gate", []string{
 		`mapfile -t occurrence_bundle_files < <(jq -r '.suppressions[].file' "${SUPPRESSIONS_FILE}" | sort -u)`,
-		`occurrence_bundle_file_sha="$(echo "${pr_files_json}" | jq -r --arg f "${occurrence_bundle_file_name}" '[.[] | select(.filename == $f)][0].sha // empty')"`,
+		`occurrence_bundle_file_sha="$(printf '%s\n' "${pr_files_json}" | jq -r --arg f "${occurrence_bundle_file_name}" '[.[] | select(.filename == $f)][0].sha // empty')"`,
 		`gh api "repos/${GITHUB_REPOSITORY}/git/blobs/${occurrence_bundle_file_sha}" --jq '.content' | base64 -d`,
 	})
 	assertWorkflowMarkerOrder(t, gate.Run, "suspect_count=", `recorded_count=0`)
@@ -546,16 +549,6 @@ func TestCIWorkflowFingerprintBindingRejectsAStaleOccurrenceAfterBaseDrift(t *te
 	}
 }
 
-// TestCIWorkflowFlattensPaginatedPullFilesResponse actually runs the
-// pr_files_json fetch against a fake `gh` that reproduces `gh api
-// --paginate`'s real, documented behavior for a multi-page result:
-// concatenated raw JSON bodies ("[...][...]"), not one combined array. It
-// asserts on the resulting value's own content -- not just the surrounding
-// script's exit code -- because the count-mismatch check downstream uses
-// `if [ ... -ne ... ]`, and bash's `[` treats a non-numeric comparison as
-// merely "false" rather than a script-ending error; the real damage (per
-// the Codex finding) is silent, further downstream, where a per-file
-// lookup keyed off pr_files_json would only ever see the first page.
 func TestCIWorkflowFlattensPaginatedPullFilesResponse(t *testing.T) {
 	t.Parallel()
 
@@ -563,43 +556,70 @@ func TestCIWorkflowFlattensPaginatedPullFilesResponse(t *testing.T) {
 	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
 	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
 
-	const start = `pr_files_json="$(gh api`
-	startIdx := strings.Index(gate.Run, start)
-	if startIdx == -1 {
-		t.Fatalf("suppression tracking gate is missing the pr_files_json fetch")
+	start := strings.Index(gate.Run, "pull_files_pages() {")
+	end := strings.Index(gate.Run, "# Missing patches require")
+	if start < 0 || end <= start {
+		t.Fatal("cannot locate the pull-files transport and count check")
 	}
-	lineEnd := strings.Index(gate.Run[startIdx:], "\n")
-	if lineEnd == -1 {
-		t.Fatalf("suppression tracking gate pr_files_json fetch is unterminated")
-	}
-	line := gate.Run[startIdx : startIdx+lineEnd]
-	script := "set -euo pipefail\n" + line + "\nprintf '%s' \"${pr_files_json}\"\n"
+	script := "set -euo pipefail\nchanged_files=101\n" + gate.Run[start:end] + "\nprintf '%s' \"${pr_files_json}\"\n"
 
 	dir := t.TempDir()
 	binDir := filepath.Join(dir, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatalf("mkdir bin: %v", err)
 	}
-	// Reproduces two 3-item and 2-item pages concatenated as gh actually
-	// emits them for `--paginate`, not wrapped in an outer array.
-	fakeGH := `#!/usr/bin/env bash
-printf '[{"filename":"a.go"},{"filename":"b.go"},{"filename":"c.go"}][{"filename":"d.go"},{"filename":"e.go"}]'
-`
-	writeFileMode(t, filepath.Join(binDir, "gh"), fakeGH, 0o755)
-
-	output, err := runShellCommand(dir, script, map[string]string{
+	writeFileMode(t, filepath.Join(binDir, "curl"), `#!/usr/bin/env bash
+set -eu
+IFS= read -r auth
+test "$auth" = "Authorization: Bearer fixture"
+case "${!#}" in
+  "https://api.github.com/repos/octo/lopper/pulls/1/files?per_page=100&page=1")
+    jq -nc '[range(0;100) | {filename: (tostring + ".go")}]';;
+  "https://api.github.com/repos/octo/lopper/pulls/1/files?per_page=100&page=2")
+    test "${FAIL_PAGE:-}" != 2
+    printf '%s\n' "$SECOND_PAGE";;
+  *) exit 1;;
+esac
+`, 0o755)
+	const patch = `literal \u0001`
+	page, err := json.Marshal([]map[string]string{{"filename": "last.js", "patch": patch}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
 		"PATH":              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"GITHUB_REPOSITORY": "octo/lopper",
 		"PR_NUMBER":         "1",
-	})
+		"GH_TOKEN":          "fixture",
+		"SECOND_PAGE":       string(page),
+	}
+	output, err := runShellCommand(dir, script, env)
 	if err != nil {
 		t.Fatalf("expected the pr_files_json fetch to run, output:\n%s", output)
 	}
-
-	jqCmd := exec.Command("jq", "-e", ". | type == \"array\" and length == 5")
-	jqCmd.Stdin = strings.NewReader(output)
-	if jqCmd.Run() != nil {
-		t.Fatalf("expected pr_files_json to be one flat 5-element array combining both pages, got:\n%q", output)
+	var entries []map[string]string
+	if err := json.Unmarshal([]byte(output), &entries); err != nil {
+		t.Fatalf("decode flattened pages: %v", err)
+	}
+	if len(entries) != 101 || entries[100]["patch"] != patch {
+		t.Fatalf("expected a flat 101-element array and exact second-page patch, got %q", output)
+	}
+	for _, tc := range []struct {
+		name, key, value string
+	}{
+		{"second request fails", "FAIL_PAGE", "2"},
+		{"malformed response", "SECOND_PAGE", "{"},
+		{"non-array response", "SECOND_PAGE", "{}"},
+		{"incomplete file list", "SECOND_PAGE", "[]"},
+		{"invalid repository path", "GITHUB_REPOSITORY", "octo/.."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caseEnv := maps.Clone(env)
+			caseEnv[tc.key] = tc.value
+			if output, err := runShellCommand(dir, script, caseEnv); err == nil {
+				t.Fatalf("expected pull-files fetch or count check to fail, got %q", output)
+			}
+		})
 	}
 }
 
@@ -1323,9 +1343,34 @@ func TestCIWorkflowPatchlessScanChecksUnclassifiedSuffix(t *testing.T) {
 
 type patchlessGateCase struct {
 	name, status, filename, source, diagnostic                   string
-	headChangesOnRead                                            string
+	headChangesOnRead, patch                                     string
 	alterContent, traceSource                                    bool
 	protectedClassifier, classifierUnavailable, legacyClassifier bool
+}
+
+func TestCIWorkflowPreservesEscapedPullFilesPatchBytes(t *testing.T) {
+	t.Parallel()
+
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
+
+	// The example marker is in a string. Its presence still selects the
+	// independent scanner and requires the patch line to match the exact blob.
+	source := `const sample = "//` + "no" + `sonar \u0001";` + "\n"
+	patch := "@@ -0,0 +1 @@\n+" + source
+	fixture := patchlessGateCase{
+		status: "modified", filename: "sample.js", source: source, patch: patch, protectedClassifier: true,
+	}
+	t.Run("escaped Unicode matches the blob", func(t *testing.T) {
+		runPatchlessGateFixture(t, gate.Run, fixture)
+	})
+	t.Run("a rewritten control character is rejected", func(t *testing.T) {
+		damaged := fixture
+		damaged.patch = strings.ReplaceAll(patch, "u0001", "\x01")
+		damaged.diagnostic = "Pull-files patch differs from the verified blob."
+		runPatchlessGateFixture(t, gate.Run, damaged)
+	})
 }
 
 func configurePatchlessFixtureClassifier(t *testing.T, env map[string]string, dir string, tc patchlessGateCase) {
@@ -1374,9 +1419,13 @@ func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
 	case "removed":
 		deletions = 5000
 	}
-	files, err := json.Marshal([]map[string]any{{
+	file := map[string]any{
 		"filename": filename, "sha": sha, "status": tc.status, "additions": additions, "deletions": deletions,
-	}})
+	}
+	if tc.patch != "" {
+		file["patch"] = tc.patch
+	}
+	files, err := json.Marshal([]map[string]any{file})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1394,6 +1443,13 @@ func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeFileMode(t, filepath.Join(bin, "curl"), `#!/usr/bin/env bash
+set -eu
+IFS= read -r auth
+test "$auth" = "Authorization: Bearer fixture"
+test "${!#}" = 'https://api.github.com/repos/octo/lopper/pulls/1/files?per_page=100&page=1'
+printf '%s\n' "$FILES"
+`, 0o755)
 	writeFileMode(t, filepath.Join(bin, "gh"), `#!/usr/bin/env bash
 set -eu
 case "$*" in
@@ -1406,7 +1462,6 @@ case "$*" in
     reported_head="$PR_HEAD_SHA"
     if [ "$reads" = "$HEAD_CHANGES_ON_READ" ]; then reported_head="$CHANGED_HEAD"; fi
     printf '%s\t%s\t1\n' "$PR_BASE_SHA" "$reported_head";;
-  "api repos/octo/lopper/pulls/1/files --paginate") printf '%s\n' "$FILES";;
   "api repos/octo/lopper/pulls/1 --jq [.state, .base.ref, .base.sha, .head.sha, .changed_files] | @tsv")
     printf 'open\tmain\t%s\t%s\t1\n' "$PR_BASE_SHA" "$PR_HEAD_SHA";;
   "api repos/octo/lopper --jq [.full_name, .default_branch] | @tsv") printf 'octo/lopper\tmain\n';;
@@ -1416,12 +1471,15 @@ case "$*" in
     cat "$DETECTOR_RESPONSE";;
   "api --method GET repos/octo/lopper/contents/$FILENAME -f ref=$PR_HEAD_SHA")
     printf '%s\n' "$CONTENTS";;
+  "api repos/octo/lopper/git/blobs/$BLOB_ID --jq .content")
+    printf '%s\n' "$BLOB_CONTENT_B64";;
   *) exit 1;;
 esac
 `, 0o755)
 	env := map[string]string{
 		"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR": dir,
 		"GITHUB_REPOSITORY": "octo/lopper", "PR_NUMBER": "1", "PR_BASE_SHA": base, "PR_HEAD_SHA": head,
+		"GH_TOKEN": "fixture", "BLOB_ID": sha, "BLOB_CONTENT_B64": base64.StdEncoding.EncodeToString([]byte(source)),
 		"PR_BASE_REF": "topic", "REPOSITORY_DEFAULT_BRANCH": "main",
 		"FILES": string(files), "CONTENTS": string(contents),
 		"FILENAME": filename, "SCANNED_LINES": tracePath, "HEAD_CHANGES_ON_READ": tc.headChangesOnRead,
