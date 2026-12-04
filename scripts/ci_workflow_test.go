@@ -1066,6 +1066,9 @@ func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsB
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup end marker")
 	}
 	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx]
+	if program := gate.Env["LOPPER_FALLBACK_AWK"]; program != "" {
+		varsBlock = "LOPPER_FALLBACK_AWK=" + shellQuote(program) + "\n" + varsBlock
+	}
 
 	const loopHeader = "while IFS= read -r file_json; do\n"
 	// The outer loop's output redirection identifies its end even when the
