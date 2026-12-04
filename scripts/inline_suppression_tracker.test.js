@@ -1862,6 +1862,22 @@ test('TypeScript function names and ordinary arithmetic preserve the following c
   ]);
 });
 
+test('Ruby supplemental command percent proof stops at an unclassified slash', () => {
+  const literal = ['%q!plain text', 'second row', '!'].join('\n');
+  const command = `text = identity ${literal};`;
+  const cases = [
+    [command, [literal]],
+    [`quotient = 8 / 2\n${command}`, []],
+    [`note = "ordinary text / ordinary text"\n${command}`, [literal]],
+    [`quotient = 8 / 2\ntext = ${literal};`, [literal]],
+  ];
+  for (const [source, expected] of cases) {
+    const data = [];
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, (start, end) => data.push(source.slice(start, end)));
+    assert.deepEqual(data, expected, source);
+  }
+});
+
 test('C and C++ treat their respective quoted text as data', () => {
   const c = [
     '#define R',
