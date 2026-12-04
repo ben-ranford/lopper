@@ -1820,3 +1820,21 @@ test('preserves first lowercase fingerprint extraction during reconciliation', a
   }
   assert.equal(harness.calls.created.length, 1);
 });
+
+test('TypeScript function names and ordinary arithmetic preserve the following comment span', () => {
+  const lines = [
+    'function await() { return 24; }',
+    'Object.defineProperty(await, "valueOf", { value: await });',
+    'const perItem: number = +await / 3; // units per item',
+    'const label = "five / six"; // keep the label as written',
+  ];
+  const content = lines.join('\n');
+  const comments = [];
+  testables.scanLexicalSourceComments(content, 'fixture.ts', ({ index, end, line, column }) => {
+    comments.push({ line, column, text: content.slice(index, end) });
+  });
+  assert.deepEqual(comments, [
+    { line: 3, column: lines[2].indexOf('//'), text: '// units per item' },
+    { line: 4, column: lines[3].indexOf('//'), text: '// keep the label as written' },
+  ]);
+});
