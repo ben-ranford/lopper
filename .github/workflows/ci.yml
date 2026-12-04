@@ -2047,8 +2047,9 @@ jobs:
           # Read the REST bodies directly. The GitHub CLI can rewrite
           # escaped control-character text in patches before jq sees it.
           pull_files_pages() {
+            local pages="$1"
             local page
-            for ((page = 1; page <= "$1"; page++)); do
+            for ((page = 1; page <= pages; page++)); do
               curl --disable --fail --silent --show-error --proto '=https' \
                 --connect-timeout 10 --max-time 30 --max-filesize 16777216 \
                 --header 'Accept: application/vnd.github+json' \

@@ -450,16 +450,16 @@ function supplementalMarkers(content, path, shell, retain) {
   while (cursor < normalized.length) {
     const commentEnd = commentAt(normalized, cursor, prefixes, shell);
     if (commentEnd !== undefined) {
-      const comment = normalized.slice(cursor, commentEnd);
-      const offsets = directiveRowsInComment(comment, retain === undefined);
-      if (offsets.length) {
-        const prefix = normalized.slice(0, cursor).split('\n');
-        const line = prefix.length;
-        if (!retain || retain(normalizedLines, line, prefix.at(-1).length)) {
-          for (const offset of offsets) lines.push(line + offset);
-        }
-      }
+      const start = cursor;
       cursor = commentEnd;
+      const comment = normalized.slice(start, commentEnd);
+      const offsets = directiveRowsInComment(comment, retain === undefined);
+      if (offsets.length === 0) continue;
+      const prefix = normalized.slice(0, start).split('\n');
+      const line = prefix.length;
+      if (!retain || retain(normalizedLines, line, prefix.at(-1).length)) {
+        for (const offset of offsets) lines.push(line + offset);
+      }
       continue;
     }
     cursor = literalEnd(normalized, cursor, path, shell) ?? cursor + 1;
