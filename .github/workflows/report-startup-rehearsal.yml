@@ -19,8 +19,8 @@ jobs:
       matrix:
         channel: [stable, rolling]
     env:
-      BASE_REVISION: 3dd83da0a81dde3e90e51c31ba2ce38bf2363967
-      HEAD_REVISION: 5d722edb4c66a1cc287021e931ce3dcabdf00f6b
+      BASE_REVISION: 0a3d17f9991398dd3bb132c2e9f5f2c5cf90ea31
+      HEAD_REVISION: 3169f005ad933d791e52c37213589afe22a8fbd9
       CHANNEL: ${{ matrix.channel }}
     steps:
       - name: Check out qualification tools
@@ -47,7 +47,7 @@ jobs:
           go-version-file: before/go.mod
           cache: false
       - name: Verify snapshot identity fixtures
-        working-directory: qualification
+        working-directory: before
         run: |
           python3 -B -m unittest -v scripts/benchmark_transition_test.py
           python3 -B scripts/reuse_policy_review_test.py
@@ -57,41 +57,13 @@ jobs:
             --go "$(command -v go)" --channel "$CHANNEL" \
             --base before --base-revision "$BASE_REVISION" \
             --head after --head-revision "$HEAD_REVISION" > "$RUNNER_TEMP/report-startup.json"
-      - name: Measure uninstrumented allocations on the same runner
-        working-directory: after
-        shell: bash
-        env:
-          BUILD_CHANNEL: ${{ matrix.channel == 'stable' && 'dev' || 'rolling' }}
-          LC_ALL: C
-          TZ: UTC
-          GOENV: "off"
-          GOWORK: "off"
-          CC: /usr/bin/gcc
-          CXX: /usr/bin/g++
-          CGO_ENABLED: "1"
+      - name: Measure independent uninstrumented allocations on the same runner
         run: |
-          test "$(git rev-parse HEAD)" = "$HEAD_REVISION"
-          test "$(git -C ../before rev-parse HEAD)" = "$BASE_REVISION"
-          git merge-base --is-ancestor "$BASE_REVISION" HEAD
-          mkdir -p "$RUNNER_TEMP/allocations"
-          GO_BIN="$(command -v go)"
-          export MEMORY_BENCH_BASE="$BASE_REVISION" GO_BIN
-          (
-            cd ../before
-            "$GO_BIN" mod download
-            "$GO_BIN" mod verify
-            git diff --exit-code -- go.mod go.sum
-          )
-          export BENCH_BASE_OUTPUT="$RUNNER_TEMP/allocations/base.out"
-          export BENCH_HEAD_OUTPUT="$RUNNER_TEMP/allocations/head.out"
-          export MEMORY_BENCH_STATUS="$RUNNER_TEMP/allocations/status.txt"
-          export MEMORY_BENCH_SUMMARY="$RUNNER_TEMP/allocations/summary.md"
-          jq -n --arg image "$ImageOS" --arg version "$ImageVersion" \
-            --arg base "$BASE_REVISION" --arg head "$HEAD_REVISION" --arg channel "$CHANNEL" \
-            '{image: $image, version: $version, base: $base, head: $head, channel: $channel}' \
-            > "$RUNNER_TEMP/allocations/runner.json"
-          ../before/scripts/bench-gate.sh | tee "$RUNNER_TEMP/allocations/bench.log"
-          test "$(cat "$MEMORY_BENCH_STATUS")" = 0
+          python3 -B qualification/scripts/report_reference_allocations.py \
+            --go "$(command -v go)" --startup "$RUNNER_TEMP/report-startup.json" \
+            --base before --base-revision "$BASE_REVISION" \
+            --head after --head-revision "$HEAD_REVISION" \
+            --channel "$CHANNEL" --output "$RUNNER_TEMP/allocations"
       - name: Preserve allocation inputs and results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
