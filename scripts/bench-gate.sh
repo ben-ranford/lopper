@@ -344,6 +344,60 @@ format_benchmark_definition() {
 	invocation_fingerprint="$3";
 	printf "package=%s selection=%s -run '^$' GO_TEST_LDFLAGS_ARGS=%s flags=-benchmem -count=%s -benchtime=%s harness-files=benchmark-test-go-files,benchmark-test-embed-files harness-fingerprint=%s invocation=GOFLAGS=-buildvcs=false GOTOOLCHAIN=%s %s test %s -run '^$' -bench '%s' -benchmem -count=%s -benchtime=%s '%s'" "$invocation_pkg" "$invocation_selection" "$GO_TEST_LDFLAGS_ARGS" "$BENCH_COUNT" "$BENCH_TIME" "$invocation_fingerprint" "$requested_go_toolchain" "$go_bin_path" "$GO_TEST_LDFLAGS_ARGS" "$invocation_selection" "$BENCH_COUNT" "$BENCH_TIME" "$invocation_pkg";
 };
+report_transition_go() {
+	GOENV=off GOWORK=off GOFLAGS=-buildvcs=false run_validated_go "$@";
+};
+report_transition_go_profile() {
+	report_transition_go "report benchmark Go configuration" env -json \
+		GOVERSION GOOS GOARCH GOHOSTOS GOHOSTARCH GOAMD64 CGO_ENABLED GOENV GOWORK GOEXPERIMENT GOFLAGS GOTOOLCHAIN;
+};
+report_transition_godebug() {
+	report_transition_go "report benchmark GODEBUG defaults" list -test \
+		-f '{{if eq .ImportPath "github.com/ben-ranford/lopper/internal/report.test"}}found:{{.DefaultGODEBUG}}{{end}}' \
+		"github.com/ben-ranford/lopper/internal/report";
+};
+report_transition_head() {
+	report_checkout=$(GIT_NO_REPLACE_OBJECTS=1 git rev-parse --verify HEAD) || return 1;
+	if [ "$report_checkout" != "${PR_HEAD_SHA:-}" ]; then
+		report_parents=$(GIT_NO_REPLACE_OBJECTS=1 git show -s --format=%P "$report_checkout") || return 1;
+		[ "$report_parents" = "$base_commit ${PR_HEAD_SHA:-}" ] || return 1;
+		report_checkout_tree=$(GIT_NO_REPLACE_OBJECTS=1 git rev-parse --verify "$report_checkout^{tree}") || return 1;
+		report_head_tree=$(GIT_NO_REPLACE_OBJECTS=1 git rev-parse --verify "$report_checkout^2^{tree}") || return 1;
+		[ "$report_checkout_tree" = "$report_head_tree" ] || return 1;
+	fi;
+	printf '%s\n' "$report_checkout";
+};
+inspect_reviewed_report_inputs() {
+	[ "$1" = "github.com/ben-ranford/lopper/internal/report" ] || return 0;
+	[ "$2" = '^(BenchmarkFormatLargeTable)$' ] || return 0;
+	[ "${GITHUB_REPOSITORY:-}" = "ben-ranford/lopper" ] || return 0;
+	[ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || return 0;
+	[ "${BASE_REF:-}" = "main" ] && [ -z "${ACT:-}" ] && [ -z "${GODEBUG:-}" ] || return 0;
+	protected_main=$(GIT_NO_REPLACE_OBJECTS=1 git rev-parse --verify -q refs/remotes/origin/main) || return 0;
+	[ "$base_commit" = "$protected_main" ] || return 0;
+	report_head=$(report_transition_head) || return 0;
+	GIT_NO_REPLACE_OBJECTS=1 git cat-file -e "$base_commit:.github/benchmark-transition.json" 2>/dev/null || return 0;
+	report_verifier="$bench_dir/benchmark-transition.py";
+	GIT_NO_REPLACE_OBJECTS=1 git cat-file blob "$base_commit:scripts/benchmark_transition.py" > "$report_verifier" || return 0;
+	report_base_profile=$(cd "$base_tree" && report_transition_go_profile) || return 0;
+	report_head_profile=$(report_transition_go_profile) || return 0;
+	report_base_debug=$(cd "$base_tree" && report_transition_godebug) || return 0;
+	report_head_debug=$(report_transition_godebug) || return 0;
+	report_base_debug=$(printf '%s\n' "$report_base_debug" | sed -n '/^found:/p');
+	report_head_debug=$(printf '%s\n' "$report_head_debug" | sed -n '/^found:/p');
+	case "$report_base_debug:$report_head_debug" in
+		found:*:found:*) ;;
+		*) return 0 ;;
+	esac;
+	if report_receipt=$(/usr/bin/python3 -I -B "$report_verifier" report-inputs "$base_commit" "$report_head" \
+		--package "$1" --selection "$2" --count "$BENCH_COUNT" --duration "$BENCH_TIME" \
+		--base-harness "$3" --head-harness "$4" \
+		--linker-flags="$GO_TEST_LDFLAGS" --base-godebug="${report_base_debug#found:}" \
+		--head-godebug="${report_head_debug#found:}" --base-go-profile "$report_base_profile" \
+		--head-go-profile "$report_head_profile"); then
+		printf 'Report benchmark source and Go profile receipt (independent startup qualification required): %s\n' "$report_receipt";
+	fi;
+};
 if ! base_commit=$(git rev-parse --verify -q --end-of-options "$base_ref^{commit}"); then
 	echo "Memory benchmark base ref '$base_ref' is missing or invalid; failing closed.";
 	fail_invalid_memory_gate "base benchmark input could not be read: requested base ref '$base_ref' is missing or invalid.";
@@ -1570,6 +1624,7 @@ while IFS=$(printf '\t') read -r bench_pkg bench_selection harness_fingerprint; 
 		fail_invalid_memory_gate "base benchmark harness fingerprint could not be resolved for package '$bench_pkg'.";
 	fi;
 	if [ "$base_harness_fingerprint" != "$harness_fingerprint" ]; then
+		inspect_reviewed_report_inputs "$bench_pkg" "$bench_selection" "$base_harness_fingerprint" "$harness_fingerprint";
 		if [ "$MEMORY_BENCH_ENFORCE" = "0" ]; then
 			report_harness_change_requires_approval "base benchmark definition for package '$bench_pkg' does not match the resolved head harness fingerprint.";
 		fi;

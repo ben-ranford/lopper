@@ -26,7 +26,9 @@ class BenchmarkTransitionTest(unittest.TestCase):
         self.git("config", "user.email", "benchmark@example.invalid")
         self.git("config", "core.autocrlf", "false")
         self.write("go.mod", "module example.invalid/report\n")
+        self.write("go.sum", "fixture module checksum\n")
         self.write(".github/workflows/ci.yml", "name: benchmark\n")
+        self.write("internal/report/format_bench_test.go", "package report\n")
         self.write("report/fixture.txt", "stable data\n")
         self.write("report/render.go", "package report\n")
         self.initial = self.commit("original package")
@@ -74,6 +76,10 @@ class BenchmarkTransitionTest(unittest.TestCase):
             (".github/workflows", None),
             (".github/workflows/ci.yml", b"name: benchmark\n"),
             ("go.mod", b"module example.invalid/report\n"),
+            ("go.sum", b"fixture module checksum\n"),
+            ("internal", None),
+            ("internal/report", None),
+            ("internal/report/format_bench_test.go", b"package report\n"),
             ("report", None),
             ("report/fixture.txt", b"stable data\n"),
             ("report/render.go", b"package report\n"),
@@ -171,3 +177,61 @@ class BenchmarkTransitionTest(unittest.TestCase):
         unrelated = self.commit("independent certificate copy")
         with self.assertRaisesRegex(transition.TransitionError, "must be an ancestor"):
             transition.verify_transition(self.repo, base, unrelated)
+
+    def report_inputs(self, base, head, **changes):
+        profile = json.dumps(transition.REPORT_GO_PROFILE)
+        flags = {
+            "package": transition.REPORT_PACKAGE,
+            "selection": transition.REPORT_SELECTION,
+            "count": "3",
+            "duration": "200ms",
+            "base-harness": "git-hash-object:" + "1" * 40,
+            "head-harness": "git-hash-object:" + "2" * 40,
+            "linker-flags": "-X github.com/ben-ranford/lopper/internal/version.buildChannel=dev",
+            "base-godebug": "",
+            "head-godebug": "",
+            "base-go-profile": profile,
+            "head-go-profile": profile,
+        }
+        flags.update(changes)
+        arguments = [f"--{name}={value}" for name, value in flags.items()]
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "report-inputs", "--repo", str(self.repo), base, head, *arguments],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_report_inputs_records_source_and_go_configuration(self):
+        base, head, _ = self.install_certificate()
+        result = self.report_inputs(base, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["go_profile"], transition.REPORT_GO_PROFILE)
+        self.assertEqual(receipt["default_godebug"], "")
+        self.assertEqual(set(receipt["report_inputs"]), set(transition.REPORT_INPUT_PATHS))
+        self.assertNotIn("approved", receipt)
+
+    def test_report_inputs_rejects_profile_and_workload_mismatches(self):
+        base, head, _ = self.install_certificate()
+        for key, value, diagnostic in (
+            ("selection", "^BenchmarkOther$", "unsupported report benchmark invocation"),
+            ("count", "4", "unsupported report benchmark invocation"),
+            ("base-harness", "unavailable", "invalid report benchmark harness fingerprint"),
+            ("linker-flags", "-s", "unsupported report benchmark linker flags"),
+            ("head-godebug", "panicnil=1", "GODEBUG defaults differ"),
+            ("base-go-profile", "{}", "unsupported report benchmark Go profile"),
+            ("head-go-profile", "{}", "unsupported report benchmark Go profile"),
+        ):
+            with self.subTest(key=key):
+                result = self.report_inputs(base, head, **{key: value})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_report_inputs_still_requires_unchanged_workload_with_matching_snapshot_pins(self):
+        self.git("checkout", "--detach", self.initial)
+        self.write("internal/report/format_bench_test.go", "package report\n\n// benchmark fixture changed\n")
+        self.move = self.commit("edit benchmark fixture")
+        base, head, _ = self.install_certificate()
+        result = self.report_inputs(base, head)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("reviewed report input changed: internal/report/format_bench_test.go", result.stderr)
