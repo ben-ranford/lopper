@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,8 +93,8 @@ func TestRepairRelocatedRefreshedHook(t *testing.T) {
 		runCommand(t, repo, "make", "hooks-uninstall")
 		for _, key := range []string{"core.hooksPath", "lopper.managedHookLocation"} {
 			got, err := hookCommand(repo, "git", "config", "--get", key)
-			exit, ok := err.(*exec.ExitError)
-			if !ok || exit.ExitCode() != 1 || got != "" {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || got != "" {
 				t.Fatalf("uninstall left %s configured or could not query it: %q (%v)", key, got, err)
 			}
 		}
