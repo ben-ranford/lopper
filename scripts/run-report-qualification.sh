@@ -42,7 +42,8 @@ done
 # Use the runner's own userspace and toolchain. The container starts with only
 # directory mount points and the standard Linux executable/library symlinks.
 layout="$scratch/layout"
-mkdir -p "$layout"/{usr,etc,tmp,go,modules,controller/scripts,helpers,before,after,out}
+mkdir -p "$layout"/{usr,etc/alternatives,tmp,go,modules,controller/scripts,helpers,before,after,out}
+ln -s "$(realpath /usr/bin/awk)" "$layout/etc/alternatives/awk"
 ln -s usr/bin "$layout/bin"
 ln -s usr/lib "$layout/lib"
 ln -s usr/lib64 "$layout/lib64"
