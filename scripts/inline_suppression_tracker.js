@@ -1368,8 +1368,14 @@ function deliverLexicalComment(content, extension, position, frame, prefix, onCo
   return end;
 }
 
-function finishJavaScriptLiteral(content, position, frame, end, onData) {
+function finishSourceLiteral(content, position, frame, end, onData, js) {
   const { index, startOfLine } = position;
+  if (!js) {
+    if (position.ruby && frame === undefined && rubyAtStatementStart(content, index, position.ruby)) {
+      position.ruby.closedLiteralEnd = end;
+    }
+    return;
+  }
   // A simple assignment establishes the expression goal without guessing
   // at contextual keywords, declarations, or an earlier slash.
   if (content[index] === '/' &&
@@ -1403,10 +1409,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   }
   const literalEnd = sourceLiteralEnd(content, index, extension, frame);
   if (literalEnd !== undefined) {
-    if (js) finishJavaScriptLiteral(content, position, frame, literalEnd, onData);
-    if (position.ruby && frame === undefined && rubyAtStatementStart(content, index, position.ruby)) {
-      position.ruby.closedLiteralEnd = literalEnd;
-    }
+    finishSourceLiteral(content, position, frame, literalEnd, onData, js);
     return literalEnd;
   }
   return js ? advanceJavaScriptToken(content, index, frame, frames) : index + 1;
