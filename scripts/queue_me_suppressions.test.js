@@ -453,6 +453,11 @@ test('shared header extension preserves C comments around possible C++ raw liter
   const c = `#define R\nconst char *s = R"(prefix " /* ${marker} */ "suffix)";`;
   assert.deepEqual(scan('fixture.h', cpp).map(({ line }) => line), [3]);
   assert.deepEqual(scan('fixture.h', c).map(({ line }) => line), [2]);
+  const embedded = `#define R\nconst char *s = R"(prefix " /* explanation " // ${marker} */ "suffix)";`;
+  const dual = `#define R\nconst char *s = R"(prefix " // ${marker} )";\n;`;
+  for (const header of [embedded, dual]) {
+    assert.deepEqual(scan('fixture.h', header).map(({ line }) => line), [2]);
+  }
 });
 
 test('embedded native clang-tidy block directives keep their physical rows', () => {
