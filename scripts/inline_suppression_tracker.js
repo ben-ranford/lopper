@@ -1005,7 +1005,7 @@ function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
   const prefix = content.slice(start, index);
   const separator = prefix.lastIndexOf(';');
   if (start !== startOfLine && separator < 0) return undefined;
-  const assignment = /^[ \t]*[a-z_][a-zA-Z0-9_]*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
+  const assignment = /^[ \t]*[a-z_]\w*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
   if (assignment === null) return undefined;
   // "name=" can be the first operand of an alias continued from an earlier line.
   if (assignment[1] === '' && separator < 0 && rubyMayContinueMethodNames(content, startOfLine)) return undefined;
