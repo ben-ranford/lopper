@@ -56,6 +56,75 @@ function scan(path, content) {
   return testables.scanFile({ path, body: Buffer.from(content), mode: '100644' });
 }
 
+async function trackedRubyMarkers(file, lines) {
+  const { scanPatch } = require('./inline_suppression_tracker.js').testables;
+  const source = lines.join('\n') + '\n';
+  const records = new Map();
+  const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(line => `+${line}`)].join('\n');
+  const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+  const github = { rest: { repos: { getContent: async () => ({ data }) } } };
+  await scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
+  return [...records.values()].map(({ line }) => line);
+}
+
+test('Ruby pattern remainder and literal suppression markers retain their native positions', async (t) => {
+  const metadata = ' rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const marker = '# ' + 'no' + 'qa' + metadata;
+  const sonar = '# ' + 'NO' + 'SONAR' + metadata;
+  const method = 'def decoy(text = nil); text; end';
+  const command = ["text = decoy %q!'", '!;', marker];
+  const fixtures = [
+    ['case', ['case [4]', 'in [n]', '  q = 3', '  ratio = n %q; ' + sonar, '  ;', 'end'], [4]],
+    ['rightward', ['[4] => [n]', 'q = 3', 'ratio = n %q; ' + sonar, ';'], [3]],
+    ['rest-and-alias', [
+      method, 'known = 3', 'q = 3',
+      'case {decoy: [3, 4, 5], named: 6, extra: 7}',
+      'in {decoy: [^known, bound, *middle], "named":, **rest} => whole',
+      '  x = bound %q; ' + marker,
+      '  x = middle %q; ' + marker,
+      '  x = named %q; ' + marker,
+      '  x = rest %q; ' + marker,
+      '  x = whole %q; ' + marker,
+      '  ;', 'end',
+      'text = decoy %q!ordinary opening words', marker, 'ordinary closing words', '!; ' + marker,
+    ], [6, 7, 8, 9, 10, 16]],
+    ['hash-rocket', [
+      method, 'value = {', '  [4] => [decoy],',
+      '  :message => (decoy %q!', marker, '  !)', '}', marker,
+    ], [8]],
+    ['begin-rightward', [
+      method, 'def accept(value); value; end', 'accept begin; 1; end => decoy', ...command,
+      'begin; [4]; end => [bound]', 'q = 3; ratio = bound %q; ' + marker,
+    ], [6, 8]],
+    ['loop-binding', [
+      method, 'q = 3', 'result = for item in [0] do',
+      '  [4] in [bound]', 'end', 'ratio = bound %q; ' + marker, ';', ...command,
+    ], [6, 10]],
+    ...[
+      ['operator-method', 'def +(other) = ([4] in [decoy])'],
+      ['local-division', 'def probe; [4] in [decoy]; value = 8; x = value / 2; end; y = 8 / 2'],
+      ['command-character', 'def probe; [4] in [decoy]; puts ?{; end'],
+      ['keyword-control', 'def probe; true and if true; end; [4] in [decoy]; end'],
+    ].map(([name, body]) => [name, [method, body, ...command], [5]]),
+  ];
+
+  for (const [name, lines, expected] of fixtures) {
+    await t.test(name, async () => {
+      const file = `ruby-${name}.rb`;
+      const source = lines.join('\n') + '\n';
+      assert.deepEqual(await trackedRubyMarkers(file, lines), expected);
+      const findings = scan(file, source).map(({ line }) => line).sort((left, right) => left - right);
+      assert.deepEqual(findings, expected);
+    });
+  }
+});
+
+test('Ruby backtick method names preserve real comments', () => {
+  const marker = '# ' + 'no' + 'qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const lines = ['class Example', '  def `(command)', '    command ' + marker, '  end', 'end'];
+  assert.deepEqual(scan('ruby-backtick-method.rb', lines.join('\n') + '\n').map(({ line }) => line), [3]);
+});
+
 test('audits every immutable blob using one bounded batch and two tree API calls', async () => {
   const harness = fixture({ 'main.go': 'package main\n', 'renamed/unchanged.go': 'package lib\n' });
   const evidence = await verifySuppressions(harness.args);
