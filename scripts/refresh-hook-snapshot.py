@@ -185,6 +185,14 @@ def set_location(config, receipt):
     git("config", "--file", config, "--no-includes", "--replace-all", LOCATION, receipt)
 
 
+def refresh_location_receipt(config, selected, contents, check):
+    receipt = location_receipt(contents, selected)
+    recorded = git("config", "--file", config, "--no-includes", "--null", "--get-all",
+                   LOCATION, missing_ok=True)
+    if recorded != os.fsencode(receipt) + b"\0":
+        edit_selected(config, selected, selected, lambda candidate: set_location(candidate, receipt), check)
+
+
 def retire_owned_selection(candidate, config, selected, contents):
     record = git("config", "--file", candidate, "--no-includes", "--null", "--get-all",
                  LOCATION, missing_ok=True)
@@ -231,11 +239,7 @@ def refresh(local, effective):
 
     config = common / "config"
     if local == effective == old_dir.as_posix() and prior_record[1] == source_contents:
-        receipt = location_receipt(source_contents, local)
-        recorded = git("config", "--file", config, "--no-includes", "--null", "--get-all",
-                       LOCATION, missing_ok=True)
-        if recorded != os.fsencode(receipt) + b"\0":
-            edit_selected(config, local, effective, lambda candidate: set_location(candidate, receipt), check)
+        refresh_location_receipt(config, local, source_contents, check)
         return local
 
     def edit(candidate):
