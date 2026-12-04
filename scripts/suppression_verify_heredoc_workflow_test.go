@@ -62,7 +62,7 @@ func TestCIWorkflowSuspectScanUsesCompleteHereDocument(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			output, err := runSuspectScan(t, vars, body, "build.sh", "deadbeef", tc.patch, tc.blob)
+			output, err := runSuspectScan(t, vars, body, "build.sh", tc.patch, tc.blob)
 			if err != nil || output != tc.want {
 				t.Fatalf("hosted suspect scan = %q (%v), want %q", output, err, tc.want)
 			}
