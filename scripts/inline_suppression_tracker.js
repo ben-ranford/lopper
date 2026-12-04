@@ -908,6 +908,7 @@ const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n
 const RUBY_CONTROL_CHARACTER = /\?(?:\\(?:[CM]-|c))+(?:\\[^\r\n]|[^\s\\])/iuy;
 const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
+const RUBY_BINDING_SCOPE_KEYWORD = /^(?:begin|case|class|def|do|end|for|if|in|module|unless|until|while)$/u;
 const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
 const RUBY_BINDING_PUNCTUATION = /(?:=>|\*\*?|[:^,|()[\]{}])/uy;
 const RUBY_BINDING_NUMBER = /\d[\d_]*(?![.\p{ID_Continue}])/uy;
@@ -1297,9 +1298,14 @@ function rubyBindingLiteralEnd(content, position, state) {
   return undefined;
 }
 
-function rubyBindingWordHasSuffix(content, end) {
+function rubyBindingWordIsName(content, { index, startOfLine }, state, word) {
+  const end = index + word.length;
   const suffix = content[end];
-  return suffix === '!' || suffix === '?' || (suffix === ':' && content[end + 1] !== ':');
+  if (suffix === '!' || suffix === '?' || (suffix === ':' && content[end + 1] !== ':')) return true;
+  // A recognized continued declaration can use a keyword as a method name.
+  // A new statement on the same physical line returns to ordinary scope.
+  return state.statement <= startOfLine && RUBY_BINDING_SCOPE_KEYWORD.test(word) &&
+    rubyMethodNameContinuation(content, startOfLine) === true;
 }
 
 function observeRubyBinding(content, position, state) {
@@ -1315,7 +1321,7 @@ function observeRubyBinding(content, position, state) {
   observeRubyContainer(content, index, char, state);
   if (!'=bcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
-  if (word !== undefined && rubyBindingWordHasSuffix(content, index + word.length)) return;
+  if (word !== undefined && rubyBindingWordIsName(content, position, state, word)) return;
   const before = content.slice(Math.max(state.statement, index - 1024), index);
   if (word === 'for' && rubyForHeader(content, index, before, position)) {
     state.forHeaderDepth = state.containers.length;
@@ -1396,12 +1402,12 @@ function escapedLiteralEnd(content, index, multiline, requireClose = false) {
   return requireClose ? undefined : content.length;
 }
 
-function rubyMayContinueMethodNames(content, lineStart) {
+function rubyMethodNameContinuation(content, lineStart) {
   const start = Math.max(0, lineStart - 512);
   const lines = content.slice(start, lineStart).split('\n');
   const prior = lines.findLastIndex((line) => !/^[ \t\r]*(?:#.*)?$/.test(line));
-  if (prior < 0) return start !== 0;
-  if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return true;
+  if (prior < 0) return start === 0 ? false : undefined;
+  if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return undefined;
   return /(?:^|;)[ \t]*(?:alias|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.test(lines[prior]);
 }
 
@@ -1413,7 +1419,7 @@ function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
   const assignment = /^[ \t]*[a-z_]\w*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
   if (assignment === null) return undefined;
   // "name=" can be the first operand of an alias continued from an earlier line.
-  if (assignment[1] === '' && separator < 0 && rubyMayContinueMethodNames(content, startOfLine)) return undefined;
+  if (assignment[1] === '' && separator < 0 && rubyMethodNameContinuation(content, startOfLine) !== false) return undefined;
   const end = escapedLiteralEnd(content, index, true, true);
   // This pass only restores the ordinary opaque span. Interpolation may contain Ruby code.
   return end !== undefined && !content.slice(index + 1, end).includes('#{') ? end : undefined;

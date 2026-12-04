@@ -1893,6 +1893,39 @@ test('Ruby hash labels do not change pattern binding scope', () => {
   }
 });
 
+test('Ruby continued method operands do not change pattern binding scope', () => {
+  const comment = '# ordinary remainder comment';
+  const arithmetic = '  amount = bound %q; ' + comment;
+  for (const declaration of [['  alias', '    end original'], ['  undef', '    end']]) {
+    const inScope = [
+      'def original; 3; end', 'def measure', '  q = 3', '  [4] in [bound]',
+      ...declaration, arithmetic, '  ;', 'end',
+    ].join('\n');
+    const inside = { index: -1 };
+    const comments = [];
+    testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
+      comments.push({ column, text: inScope.slice(index, end) });
+    }, undefined, inside);
+    assert.equal(inside.index, inScope.indexOf('%q;'));
+    assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
+  }
+
+  for (const operand of ['    begin original', '    begin original; end']) {
+    const source = [
+      'def original; 3; end', 'def bound(text); text; end', 'def measure', '  [4] in [bound]',
+      '  alias', operand, ...(operand.endsWith('; end') ? [] : ['end']),
+      'text = bound %q;ordinary text;', '# ordinary file comment',
+    ].join('\n');
+    const outside = { index: -1 };
+    const trailingComments = [];
+    testables.scanLexicalSourceComments(source, 'fixture.rb', ({ index, end, column }) => {
+      trailingComments.push({ column, text: source.slice(index, end) });
+    }, undefined, outside);
+    assert.equal(outside.index, -1, operand);
+    assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], operand);
+  }
+});
+
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
   const literal = ['%q!plain text', 'second row', '!'].join('\n');
   const command = `text = identity ${literal};`;
