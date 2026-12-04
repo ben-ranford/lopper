@@ -311,6 +311,13 @@ test('Ruby pattern remainder and literal suppression markers retain their native
     ['real-pattern-after-parenthesized-backtick', [
       'q = 3; puts(`literal`); [4] in [n]', 'ratio = n %q; ' + marker, ';',
     ], [2]],
+    ['backtick-adjacent-to-binary-operator', [
+      method, 'puts "" +`[4] in [decoy];`', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['real-pattern-between-backtick-method-calls', [
+      'class Example', '  def `(command); command; end', 'end', 'object = Example.new', 'q = 3',
+      'object.`("one"); [4] in [n]; object.`("two")', 'ratio = n %q; ' + marker, ';',
+    ], [7]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
