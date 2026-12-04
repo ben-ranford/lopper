@@ -155,6 +155,15 @@ test('Ruby pattern remainder and literal suppression markers retain their native
     ['comment-backslash', [
       'q = 3 # the backslash is comment text \\', '[4] => [n]', 'ratio = n %q; ' + marker, ';',
     ], [3]],
+    ...['accept 0,', 'accept 0, # command continues'].map((opener, index) => [
+      `implicit-command-hash-${index}`, [
+        'def accept(*values); values; end', method, opener, '  [4] => [decoy]',
+        'text = decoy %q!"!', marker,
+      ], [6],
+    ]),
+    ['comment-comma', [
+      'q = 3 # the comma is comment text,', '[4] => [n]', 'ratio = n %q; ' + marker, ';',
+    ], [3]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

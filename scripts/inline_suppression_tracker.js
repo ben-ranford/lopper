@@ -1135,10 +1135,12 @@ function rememberRubyBindings(pattern, state) {
   }
 }
 
-function rubyContinuesLine(content, index, commentEnd) {
-  if (content[index] !== '\n' || index === commentEnd) return false;
-  const previous = content[index - 1] === '\r' ? index - 2 : index - 1;
-  return content[previous] === '\\';
+function rubyContinuesLine(content, index, position) {
+  if (content[index] !== '\n') return false;
+  const newline = content[index - 1] === '\r' ? index - 1 : index;
+  const beforeComment = position.rubyLineCommentEnd === index ? position.rubyLineCommentStart : undefined;
+  if (beforeComment === undefined && content[newline - 1] === '\\') return true;
+  return rubyPreviousHorizontalIndex(content, beforeComment ?? newline) === position.rubyComma;
 }
 
 function observeRubyBinding(content, position, state) {
@@ -1146,11 +1148,12 @@ function observeRubyBinding(content, position, state) {
   const char = content[index];
   if (index < state.ignoreThrough) return;
   if (char === ';' || char === '\n') {
-    if (rubyContinuesLine(content, index, position.rubyLineCommentEnd)) return;
+    if (rubyContinuesLine(content, index, position)) return;
     if (state.clearAtLine && char === '\n') state.locals.clear();
     state.statement = index + 1;
     return;
   }
+  if (char === ',') position.rubyComma = index;
   observeRubyContainer(content, index, char, state);
   if (char === '/' && rubyValueContext(content, index)) {
     state.ignoreThrough = regexLiteralEnd(content, index) ?? index;
@@ -1461,6 +1464,7 @@ function deliverLexicalComment(content, extension, position, frame, prefix, onCo
   if (frame?.unclassifiedSlash !== undefined) frame.unclassifiedSlash = undefined;
   const end = prefix === '/*' ? (blockEnd ?? content.length) : lineEnd;
   if (extension === 'rb' && prefix === '#') {
+    position.rubyLineCommentStart = index;
     position.rubyLineCommentEnd = end;
     rememberRubyCallComment(content, position, end);
   }
