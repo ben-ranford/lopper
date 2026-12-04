@@ -174,6 +174,18 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       'class Example', '  alias', '    foo= `', '  value = 1 ' + marker,
       '  alias', '    bar= `', '  value = 2 ' + marker, 'end',
     ], [4, 7]],
+    ...['private', 'protected', 'public'].map(visibility => [
+      `${visibility}-endless-definition`, [
+        method, `${visibility} def probe = ([4] in [decoy])`, 'text = decoy %q!"!', marker,
+      ], [4],
+    ]),
+    ['parenthesized-for-target', [
+      method, 'for(n, x) in [[decoy, 0]]; end', 'text = decoy %q!"!', marker,
+    ], [4]],
+    ['continued-parenthesized-for-target', [
+      method, 'result = for', '  (n, x) in [[decoy, 0]]', 'end',
+      'text = decoy %q!"!', marker, 'q = 3', '[4] in [bound]', 'ratio = bound %q; ' + marker, ';',
+    ], [6, 9]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

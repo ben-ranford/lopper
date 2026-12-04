@@ -1061,18 +1061,18 @@ function rubyPatternBindings(content, start) {
   return undefined;
 }
 
-function observeRubyBindingBoundary(content, index, startOfLine, word, before, state) {
+function observeRubyBindingBoundary(content, index, word, before, state) {
   const atStart = before.trim() === '';
   if (['class', 'def', 'module'].includes(word) && !/(?:[.:][ \t]*)$/u.test(before)) {
     const newline = content.indexOf('\n', index);
     state.locals.clear();
     state.control = undefined;
     state.clearAtLine = word === 'def' &&
-      /\)[ \t]*=|^[ \t]*def[ \t]+\S+[ \t]*=/u.test(content.slice(startOfLine, newline < 0 ? content.length : newline));
+      /\)[ \t]*=|^[ \t]*def[ \t]+\S+[ \t]*=/u.test(content.slice(index, newline < 0 ? content.length : newline));
   }
   if ((atStart && (word === 'case' || word === 'begin')) ||
       (word === 'for' && (atStart || /=\s*$/u.test(before)))) {
-    state.control = { word, statement: state.statement };
+    state.control = { word, statement: state.statement, depth: state.containers.length, awaitingIn: word === 'for' };
   } else if (index !== state.ignoreThrough && ['begin', 'case', 'do', 'for', 'if', 'unless', 'until', 'while'].includes(word) &&
       !(word === 'do' && state.control?.word === 'for' && state.control.statement === state.statement)) {
     state.control = undefined;
@@ -1102,8 +1102,13 @@ function rubyStandaloneReceiver(source) {
 
 function rubyBindingStart(content, index, word, before, state) {
   if (word === 'in') {
+    if (state.control?.awaitingIn && state.control.depth === state.containers.length) {
+      state.control.awaitingIn = false;
+      state.control.statement = state.statement;
+      return false;
+    }
     const arm = state.control?.word === 'case' && before.trim() === '';
-    return arm || (/[)\]}0-9][ \t]+$/u.test(before) && !/\bfor[ \t]/u.test(before));
+    return arm || (/[)\]}0-9][ \t]+$/u.test(before) && !/\bfor\b/u.test(before));
   }
   const container = state.containers.at(-1);
   if (!content.startsWith('=>', index) || (container && !container.allowsStandalone)) return false;
@@ -1145,7 +1150,7 @@ function rubyContinuesLine(content, index, position) {
 }
 
 function observeRubyBinding(content, position, state) {
-  const { index, startOfLine } = position;
+  const { index } = position;
   const char = content[index];
   if (index < state.ignoreThrough) return;
   if (char === ';' || char === '\n') {
@@ -1162,7 +1167,7 @@ function observeRubyBinding(content, position, state) {
   if (!'=bcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   const before = content.slice(Math.max(state.statement, index - 1024), index);
-  observeRubyBindingBoundary(content, index, startOfLine, word, before, state);
+  observeRubyBindingBoundary(content, index, word, before, state);
   if (index - state.statement > 1024 || !rubyBindingStart(content, index, word, before, state)) return;
   const pattern = rubyPatternBindings(content, index + 2);
   if (pattern === undefined) return;
