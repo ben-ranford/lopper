@@ -1328,6 +1328,24 @@ type patchlessGateCase struct {
 	protectedClassifier, classifierUnavailable, legacyClassifier bool
 }
 
+func configurePatchlessFixtureClassifier(t *testing.T, env map[string]string, dir string, tc patchlessGateCase) {
+	t.Helper()
+	if !tc.protectedClassifier {
+		return
+	}
+	env["PR_BASE_REF"] = "main"
+	responsePath := filepath.Join(dir, "classifier.json")
+	env["DETECTOR_RESPONSE"] = responsePath
+	if tc.classifierUnavailable {
+		return
+	}
+	detector := readFile(t, "inline_suppression_tracker.js")
+	if tc.legacyClassifier {
+		detector = "module.exports.testables = {usesLexicalCommentScan() { return true; }, scanFullFileMarkers() { return []; }};"
+	}
+	writeFile(t, responsePath, baseClassifierContents(t, detector))
+}
+
 func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
 	t.Helper()
 	dir := t.TempDir()
@@ -1410,17 +1428,7 @@ esac
 		"SNAPSHOT_READS": filepath.Join(dir, "snapshot-reads"), "CHANGED_HEAD": strings.Repeat("c", 40),
 		"SUPPRESSIONS_FILE": filepath.Join(dir, "absent.json"),
 	}
-	if tc.protectedClassifier {
-		env["PR_BASE_REF"] = "main"
-		env["DETECTOR_RESPONSE"] = filepath.Join(dir, "classifier.json")
-		if !tc.classifierUnavailable {
-			detector := readFile(t, "inline_suppression_tracker.js")
-			if tc.legacyClassifier {
-				detector = "module.exports.testables = {usesLexicalCommentScan() { return true; }, scanFullFileMarkers() { return []; }};"
-			}
-			writeFile(t, env["DETECTOR_RESPONSE"], baseClassifierContents(t, detector))
-		}
-	}
+	configurePatchlessFixtureClassifier(t, env, dir, tc)
 	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate, env)
 	if tc.diagnostic != "" {
 		if err == nil || !strings.Contains(output, tc.diagnostic) {
