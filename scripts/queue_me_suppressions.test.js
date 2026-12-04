@@ -363,6 +363,22 @@ test('nested cases in an unquoted here-document leave the outer arm executable',
   assert.equal((await verifySuppressions(fixture({ 'build.sh': literal }).args)).count, 0);
 });
 
+test('a pending outer here-document does not hide a real comment inside an argument', async () => {
+  const marker = '#no' + 'lint';
+  const source = 'cat <<END "$(\nprintf /dev/null; ' + marker +
+    `\n)"\ndata\nEND\ncat <<'LITERAL'\ntext; ` + marker + '\nLITERAL\n';
+  assert.deepEqual(scan('build.sh', source).map(({ line }) => line), [2]);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), /build\.sh:2/);
+
+  const nested = `cat <<OUTER "$(cat <<'INNER' >/dev/null\ninner\nINNER\nprintf /dev/null; ` +
+    marker + '\n)"\nouter\nOUTER\n';
+  assert.deepEqual(scan('build.sh', nested).map(({ line }) => line), [5]);
+
+  // The outer cat has an argument, so its body remains ambiguous to the queue.
+  const ambiguous = source.replace('data\n', 'data; ' + marker + '\n');
+  assert.deepEqual(scan('build.sh', ambiguous).map(({ line }) => line), [2, 4]);
+});
+
 test('configuration exclusions and unsupported marker syntax remain actionable holds', () => {
   for (const [path, content] of [
     ['.sonarcloud.properties', 'sonar.exclusions=testdata/js/cjs/index.cjs,testdata/js/esm/index.js'],

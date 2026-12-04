@@ -385,6 +385,7 @@ function shellExpansionWidth(content, index, state) {
 }
 
 function closeShellFrame(state, frame) {
+  if (frame.pendingHereDocuments) state.unresolvedHereDocument = true;
   state.frames.pop();
   state.quote = frame.returnQuote;
 }
@@ -436,7 +437,7 @@ function advanceShellFrame(content, index, state, expansionClosers) {
     if (frame.kind === 'arithmetic') expansionClosers.add(index + 1);
     return 2;
   } else if (char === ')' && shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
-  else if (char === ')' && frame?.kind === 'group') state.frames.pop();
+  else if (char === ')' && frame?.kind === 'group') closeShellFrame(state, frame);
   else if (shellCurrentCommandFrame(state)) advanceShellCommandWord(content, index, frame);
   return 1;
 }
@@ -482,13 +483,25 @@ function advanceShellSyntax(content, index, state, expansionClosers) {
   return shellExpansionWidth(content, index, state) ?? advanceShellFrame(content, index, state, expansionClosers);
 }
 
+function takeShellHereDocuments(state, lineContinues) {
+  if (lineContinues || state.quote) return [];
+  // An inner newline can start only that frame's own here-documents.
+  const owner = state.frames.at(-1) ?? state;
+  const pending = [];
+  for (let next = owner.pendingHereDocuments; next; next = next.previous) {
+    pending.push(next.document);
+  }
+  delete owner.pendingHereDocuments;
+  return pending.reverse();
+}
+
 function scanShellLine(content, initialState = {}, recognizeHereDocuments = true) {
   const state = {
     quote: initialState.quote,
     frames: (initialState.frames ?? []).map((frame) => ({ ...frame })),
-    pendingHereDocuments: [...(initialState.pendingHereDocuments ?? [])],
+    pendingHereDocuments: initialState.pendingHereDocuments,
   };
-  const continuedHereDocument = Boolean(initialState.lineContinues) || state.pendingHereDocuments.length > 0;
+  let firstHereDocument;
   const expansionClosers = new Set();
   const literalHashIndices = new Set();
   let commentIndex = -1;
@@ -513,7 +526,9 @@ function scanShellLine(content, initialState = {}, recognizeHereDocuments = true
     const hereDocument = recognizeHereDocuments && readShellHereDocument(content, index, state);
     if (hereDocument) {
       finishShellWord(state);
-      state.pendingHereDocuments.push(hereDocument);
+      const owner = state.frames.at(-1) ?? state;
+      owner.pendingHereDocuments = { document: hereDocument, previous: owner.pendingHereDocuments };
+      firstHereDocument ??= hereDocument;
       index = hereDocument.end;
       continue;
     }
@@ -521,7 +536,9 @@ function scanShellLine(content, initialState = {}, recognizeHereDocuments = true
   }
   finishShellLine(state, lineContinues);
   state.lineContinues = lineContinues;
-  const hereDocuments = !lineContinues && !state.quote ? state.pendingHereDocuments.splice(0) : [];
+  const hereDocuments = takeShellHereDocuments(state, lineContinues);
+  const continuedHereDocument = Boolean(initialState.lineContinues) ||
+    (hereDocuments.length > 0 && hereDocuments[0] !== firstHereDocument);
   return { state, expansionClosers, commentIndex, literalHashIndices, hereDocuments, continuedHereDocument };
 }
 
@@ -1570,6 +1587,7 @@ function scanShellSourceRange(lines, start, limit, initialState, layout, depth =
     const line = lines[index];
     const scan = scanShellLine(line, state);
     state = scan.state;
+    layout.incomplete ||= Boolean(state.unresolvedHereDocument);
     const kind = layout.payload.get(index);
     if (kind && scan.commentIndex >= 0) layout.comments.set(index, scan.commentIndex);
     layout.observe?.(index, line, scan, kind);
@@ -1585,7 +1603,9 @@ function scanShellSourceRange(lines, start, limit, initialState, layout, depth =
     }
     cursor = bounds.at(-1).close.last + 1;
   }
-  if (state.pendingHereDocuments?.length) layout.incomplete = true;
+  if (state.pendingHereDocuments || state.frames?.some((frame) => frame.pendingHereDocuments)) {
+    layout.incomplete = true;
+  }
   return state;
 }
 

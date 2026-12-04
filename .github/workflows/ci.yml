@@ -2313,8 +2313,14 @@ jobs:
                 shell_modes = shell_modes "n"
                 shell_starts = shell_starts "y"
                 shell_eligibles = shell_eligibles "y"
+                if (shell_here_depth) here_owner[shell_here_depth, length(shell_frames)] = ++here_next_owner
               }
-              function shell_pop() {
+              function shell_pop(    frame) {
+                if (shell_here_depth) {
+                  frame = length(shell_frames)
+                  if (here_owner[shell_here_depth, frame] in here_count) shell_here_invalid = 1
+                  delete here_owner[shell_here_depth, frame]
+                }
                 shell_quote = substr(shell_returns, length(shell_returns), 1)
                 if (shell_quote == "n") shell_quote = ""
                 shell_frames = substr(shell_frames, 1, length(shell_frames) - 1)
@@ -2331,7 +2337,7 @@ jobs:
                   shell_push("u")
                 } else shell_push("g")
               }
-              function shell_here_redirect(s, start, depth,    top, first, i, c, word, quote, quoted, tabs, next_char, slot) {
+              function shell_here_redirect(s, start, depth,    top, first, i, c, word, quote, quoted, tabs, next_char, owner, slot) {
                 if (!depth || shell_quote != "" || substr(s, start, 2) != "<<" ||
                     (start > 1 && substr(s, start - 1, 1) == "<") || substr(s, start + 2, 1) == "<") return 0
                 top = shell_frames
@@ -2364,10 +2370,12 @@ jobs:
                   }
                 }
                 if (quote != "" || i == first) return 0
-                slot = ++here_count[depth]
-                here_word[depth, slot] = word
-                here_tabs[depth, slot] = tabs
-                here_quoted[depth, slot] = quoted
+                owner = here_owner[depth, length(shell_frames)]
+                slot = ++here_count[owner]
+                here_pending[depth]++
+                here_word[owner, slot] = word
+                here_tabs[owner, slot] = tabs
+                here_quoted[owner, slot] = quoted
                 return i
               }
               function shell_here_text(source, row,    text) {
@@ -2423,21 +2431,21 @@ jobs:
                 }
                 here_comment[row] = column
               }
-              function shell_here_close(first, limit, depth, slot,    i, text, logical, continued, source) {
+              function shell_here_close(first, limit, depth, owner, slot,    i, text, logical, continued, source) {
                 source = here_view[depth]
                 here_close_start = first
                 here_continued_body = 0
                 for (i = first; i <= limit; i++) {
                   if (shell_here_skipped(source, i)) continue
                   text = shell_here_text(source, i)
-                  if (!here_quoted[depth, slot] && shell_here_continues(text)) {
+                  if (!here_quoted[owner, slot] && shell_here_continues(text)) {
                     logical = logical substr(text, 1, length(text) - 1)
                     continued = 1
                     continue
                   }
                   logical = logical text
-                  if (here_tabs[depth, slot]) sub(/^\t+/, "", logical)
-                  if (logical == here_word[depth, slot]) return i
+                  if (here_tabs[owner, slot]) sub(/^\t+/, "", logical)
+                  if (logical == here_word[owner, slot]) return i
                   if (continued) here_continued_body = 1
                   here_close_start = i + 1
                   logical = ""
@@ -2447,24 +2455,28 @@ jobs:
               }
               # The layout is valid only when every collected delimiter closes.
               # Nested command substitution has its own pending input queue.
-              function shell_here_layout(first, limit, state, depth,    i, text, body, slot, close_line, close_first, row, completed) {
+              function shell_here_layout(first, limit, state, depth,    i, text, body, owner, slot, close_line, close_first, row, completed) {
                 if (depth > 32) return 0
-                here_count[depth] = 0
+                # A frame gets a new owner ID on every push, even at a reused depth.
+                here_owner[depth, 0] = ++here_next_owner
+                here_pending[depth] = 0
                 for (i = first; i <= limit; i++) {
                   if (shell_here_skipped(here_view[depth], i)) continue
                   text = shell_here_text(here_view[depth], i)
                   shell_mask_expansion_closers(text, state, depth)
                   state = final_shell_state
+                  if (shell_here_invalid) return 0
                   if (depth > 1 && shell_comment_index) shell_here_record_comment(here_view[depth], i, shell_comment_index)
-                  if (!shell_ready_here || !here_count[depth]) continue
+                  owner = here_owner[depth, length(shell_frames)]
+                  if (!shell_ready_here || !(owner in here_count)) continue
                   body = i + 1
-                  completed = here_count[depth]
+                  completed = here_count[owner]
                   for (slot = 1; slot <= completed; slot++) {
-                    close_line = shell_here_close(body, limit, depth, slot)
+                    close_line = shell_here_close(body, limit, depth, owner, slot)
                     if (!close_line) return 0
                     close_first = here_close_start
                     for (row = body; row <= close_line; row++) here_payload[row] = 1
-                    if (!here_quoted[depth, slot]) {
+                    if (!here_quoted[owner, slot]) {
                       here_view[depth + 1] = here_view[depth]
                       if (here_continued_body) {
                         shell_here_join(body, close_first - 1, here_view[depth], depth + 1)
@@ -2472,9 +2484,13 @@ jobs:
                       }
                       if (!shell_here_layout(body, close_first - 1, "h", depth + 1)) return 0
                     }
+                    delete here_word[owner, slot]
+                    delete here_tabs[owner, slot]
+                    delete here_quoted[owner, slot]
                     body = close_line + 1
                   }
-                  here_count[depth] = 0
+                  delete here_count[owner]
+                  here_pending[depth] -= completed
                   i = body - 1
                 }
                 if (depth > 1 && state != "h" && substr(state, 1, 2) != "h" SUBSEP) return 0
@@ -2482,10 +2498,12 @@ jobs:
                   split(state, here_final, SUBSEP)
                   if (here_final[2] != "") return 0
                 }
-                return here_count[depth] == 0
+                return here_pending[depth] == 0
               }
               function shell_mask_expansion_closers(s, initial_state, here_depth,    i, c, n, top, arithmetic, result, line_continues, redirect_end) {
                 shell_comment_index = 0
+                shell_here_depth = here_depth
+                shell_here_invalid = 0
                 if (tolower(fname) !~ /\.(bash|ksh|sh|zsh)$/) { final_shell_state = ""; return s }
                 split(initial_state, state_parts, SUBSEP)
                 shell_quote = state_parts[1]

@@ -61,3 +61,18 @@ func TestInlineSuppressionCheckRetainsNestedCaseHeredocComment(t *testing.T) {
 	after := strings.Replace(source, literal, comment, 1)
 	assertSuppressionDetectedWithContext(t, "build.sh", before, after, comment)
 }
+
+const outerHeredocSubstitution = "cat <<END \"$(\nprintf /dev/null; "
+const outerHeredocBody = "\n)\"\ndata; "
+const ownedHeredocSource = outerHeredocSubstitution + nestedCaseHeredocMarker +
+	outerHeredocBody + nestedCaseHeredocMarker + "\nEND\n"
+
+func TestInlineSuppressionCheckDoesNotConsumeOuterHeredocAtInnerNewline(t *testing.T) {
+	t.Parallel()
+
+	const sourceComment = "printf /dev/null; " + nestedCaseHeredocMarker
+	const comment = sourceComment + " rationale=temporary shell parser mismatch; owner=@security; remove-when=parser fixed"
+	const before = outerHeredocSubstitution + outerHeredocBody + "old data\nEND\n"
+	after := strings.Replace(ownedHeredocSource, sourceComment, comment, 1)
+	assertSuppressionDetectedWithContext(t, "build.sh", before, after, comment)
+}

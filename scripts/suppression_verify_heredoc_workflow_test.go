@@ -32,6 +32,22 @@ func TestCIWorkflowSuspectScanUsesCompleteHereDocument(t *testing.T) {
 			want: "build.sh\x019\x01" + nestedCaseHeredocArm + nestedCaseHeredocMarker + "\n",
 		},
 		{
+			name: "outer redirect waits for the command substitution to close",
+			patch: "@@ -2 +2 @@\n-old command\n+printf /dev/null; " + marker + "\n" +
+				"@@ -4 +4 @@\n-old body\n+data; " + marker + "\n",
+			blob: ownedHeredocSource,
+			want: "build.sh\x012\x01printf /dev/null; " + marker + "\n",
+		},
+		{
+			name: "inner redirect consumes its own body while outer redirect remains pending",
+			patch: "@@ -3 +3 @@\n-old inner body\n+inner; " + marker + "\n" +
+				"@@ -5 +5 @@\n-old command\n+printf /dev/null; " + marker + "\n" +
+				"@@ -7 +7 @@\n-old outer body\n+outer; " + marker + "\n",
+			blob: "cat <<OUTER \"$(cat <<'INNER' >/dev/null\ninner; " + marker +
+				"\nINNER\nprintf /dev/null; " + marker + "\n)\"\nouter; " + marker + "\nOUTER\n",
+			want: "build.sh\x015\x01printf /dev/null; " + marker + "\n",
+		},
+		{
 			name:  "continued opener retains exact executable comment row",
 			patch: "@@ -4 +4 @@\n-old\n+printf sub; " + marker + "\n",
 			blob:  "cat <<END\n$\\\n(\nprintf sub; " + marker + "\n)\nEND\n",
@@ -91,6 +107,10 @@ func TestCIWorkflowPatchlessScanUsesCompleteHereDocument(t *testing.T) {
 		{name: "executable nested case arm", filename: "build.sh", status: "modified",
 			source:     "cat <<END\n" + nestedCaseHeredocBody + "END\n",
 			diagnostic: "could not establish complete marker evidence"},
+		{name: "argument comment with pending outer redirect", filename: "build.sh", status: "modified",
+			source: ownedHeredocSource, diagnostic: "could not establish complete marker evidence"},
+		{name: "only the outer body contains a marker", filename: "build.sh", status: "modified",
+			source: outerHeredocSubstitution + outerHeredocBody + marker + "\nEND\n"},
 		{name: "later comment", filename: "build.sh", status: "modified", source: literal + ": " + marker + "\n",
 			diagnostic: "could not establish complete marker evidence"},
 		{name: "missing terminator", filename: "build.sh", status: "modified", source: "cat <<END\n:; " + marker + "\n",

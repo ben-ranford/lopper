@@ -797,6 +797,36 @@ test('here-document tracker records the later outer case arm from a changed patc
   assert.ok(harness.calls.created[0].body.includes(comment));
 });
 
+test('here-document bodies begin at the newline of their owning command', () => {
+  const marker = '#no' + 'lint';
+  const reviewSource = 'cat <<END "$(\nprintf /dev/null; ' + marker + '\n)"\ndata\nEND\n';
+  const markedBody = reviewSource.replace('data\n', 'data; ' + marker + '\n');
+  const nested = `cat <<OUTER "$(cat <<'INNER' >/dev/null\ninner; ` + marker +
+    '\nINNER\nprintf /dev/null; ' + marker + '\n)"\nouter; ' + marker + '\nOUTER\n';
+  for (const [source, locations] of [[reviewSource, [2]], [markedBody, [2]], [nested, [5]]]) {
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), '', source);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), locations, source);
+  }
+});
+
+test('here-document tracker distinguishes the argument comment from the moved body', async () => {
+  const marker = '#no' + 'lint';
+  const comment = 'printf /dev/null; ' + marker + ' rationale=temporary parser mismatch; owner=@security; remove-when=parser fixed';
+  const literal = 'data; ' + marker;
+  const source = `cat <<END "$(\n${comment}\n)"\n${literal}\nEND\n`;
+  const patch = `@@ -2 +2 @@\n-old command\n+${comment}\n@@ -4 +4 @@\n-old data\n+${literal}\n`;
+  const harness = makeHarness({
+    files: [{ filename: 'build.sh', status: 'modified', patch }],
+    fullFileContents: { 'build.sh': source },
+  });
+  await trackInlineSuppressions(harness.args);
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `build.sh:2`/);
+  assert.ok(harness.calls.created[0].body.includes(comment));
+});
+
 test('incomplete heredocs never make unverified suffix input inert', () => {
   const marker = ':;#no' + 'lint';
   for (const opener of ["cat <<'END'", "cat <<''"]) {
