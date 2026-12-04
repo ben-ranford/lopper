@@ -157,22 +157,21 @@ def stock_helper(args):
 def startup_flags(args):
     match args:
         case ("-ldflags", flags) if flags in LINKER_FLAGS:
-            return ("-ldflags", LINKER_FLAGS[LINKER_FLAGS.index(flags)])
+            return ["-ldflags", LINKER_FLAGS[LINKER_FLAGS.index(flags)]]
         case ("-overlay", overlay, "-ldflags", flags) if flags in LINKER_FLAGS:
             path = scratch_path(overlay)
             if path.name != "overlay.json" or path.parent.stat().st_uid != 0 or not path.is_file():
                 raise ValueError("invalid report overlay")
-            return ("-overlay", str(path), "-ldflags", LINKER_FLAGS[LINKER_FLAGS.index(flags)])
+            return ["-overlay", str(path), "-ldflags", LINKER_FLAGS[LINKER_FLAGS.index(flags)]]
         case _:
             raise ValueError("unexpected report Go build flags")
 
 
-def stock_arguments(args):
+def stock_operations():
     for operation in (("version",), ("env", "GOVERSION"), ("env", "GOROOT"),
                       ("env", "-json", *ENV_FIELDS), ("mod", "verify"),
                       ("list", "./internal/lang/shared", "./internal/report")):
-        if args == operation:
-            return operation
+        yield operation
     for package in PACKAGES:
         for operation in (
             ("list", "-json", package),
@@ -180,16 +179,20 @@ def stock_arguments(args):
             ("list", "-f", "{{.Dir}}", package),
             ("list", "-test", "-f", TEST_FILES, package),
         ):
-            if args == operation:
-                return operation
+            yield operation
         for flags in LINKER_FLAGS:
             test = ("test", "-ldflags", flags, "-run", "^$")
             for operation in (
                 (*test, "-list", "^Benchmark", package),
                 (*test, "-bench", BENCHMARKS[package], "-benchmem", "-count=3", "-benchtime=200ms", package),
             ):
-                if args == operation:
-                    return operation
+                yield operation
+
+
+def stock_arguments(args):
+    for operation in stock_operations():
+        if args == operation:
+            return operation
     raise ValueError("unsupported report qualification Go command")
 
 
@@ -221,7 +224,7 @@ def isolated_go(args):
             "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "CGO_ENABLED": "1",
             "GOENV": "off", "GOWORK": "off", "GOTOOLCHAIN": "local",
             "CC": "/usr/bin/gcc", "CXX": "/usr/bin/g++",
-            "GOCACHE": str(cache), "HOME": str(private), "TMPDIR": str(private),
+            "GOCACHE": str(cache), "HOME": str(private), "TMPDIR": str(private), "XDG_CONFIG_HOME": "/helpers/config",
         }
         status = subprocess.run([*UNPRIVILEGED, GO, *arguments], env=environment, check=False).returncode
         if status == 0 and target is not None:

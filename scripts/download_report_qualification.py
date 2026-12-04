@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import zipfile
@@ -43,12 +44,20 @@ def verify_archive(path, directory, files, identity, size):
         extract(archive, directory, files)
 
 
+def file_inventory(root):
+    path = root / "measurement-inventory.json"
+    require(not path.is_symlink() and path.is_file(), "missing inventory from the hosted API")
+    return path.read_bytes()
+
+
 def collect(args):
     require(args.run_id > 0 and args.attempt > 0, "invalid workflow run or attempt")
-    pages = json.loads(args.inventory.read_bytes())
+    root = Path(os.environ["RUNNER_TEMP"])
+    destination = root / "receipts"
+    pages = json.loads(file_inventory(root))
     inventory = [artifact for page in pages for artifact in page["artifacts"]]
-    if args.archives is not None:
-        args.destination.mkdir()
+    if args.extract:
+        destination.mkdir()
     receipts = {}
     for channel in CHANNELS:
         for kind, files in (("startup", {"report-startup.json"}), ("allocations", FILES | {"runner.json"})):
@@ -62,9 +71,9 @@ def collect(args):
                     "unexpected source run for measurement artifact")
             identity = archive_identity(artifact)
             receipts[folder] = identity
-            if args.archives is not None:
-                path = args.archives / f"{identity['artifact_id']}.zip"
-                verify_archive(path, args.destination / folder, files, identity, artifact["size_in_bytes"])
+            if args.extract:
+                path = root / "measurement-archives" / f"{identity['artifact_id']}.zip"
+                verify_archive(path, destination / folder, files, identity, artifact["size_in_bytes"])
     require(len({record["artifact_id"] for record in receipts.values()}) == len(receipts), "duplicate artifact ID")
     return receipts
 
@@ -74,7 +83,5 @@ if __name__ == "__main__":
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--attempt", type=int, required=True)
     parser.add_argument("--base", required=True)
-    parser.add_argument("--inventory", type=Path, required=True)
-    parser.add_argument("--archives", type=Path)
-    parser.add_argument("--destination", type=Path, required=True)
+    parser.add_argument("--extract", action="store_true")
     print(json.dumps(collect(parser.parse_args()), indent=2, sort_keys=True))
