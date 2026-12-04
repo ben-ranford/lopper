@@ -59,6 +59,78 @@ func TestRepairPreservesCustomHookConfiguration(t *testing.T) {
 	}
 }
 
+func TestRepairRelocatedRefreshedHook(t *testing.T) {
+	repo, previous, selected := moveRefreshedHookFixture(t)
+	runCommand(t, repo, "make", "hooks-repair")
+	relocated := filepath.Join(repo, ".git", "lopper-hooks", filepath.Base(selected))
+	if got := hookConfig(t, repo, "core.hooksPath"); got != filepath.ToSlash(relocated) {
+		t.Fatalf("repair selected %q, want relocated generation %q", got, relocated)
+	}
+	runCommand(t, repo, "make", "hooks-repair")
+	retained, err := os.ReadFile(filepath.Join(repo, ".git", "lopper-hooks", "pre-commit"))
+	if err != nil || !bytes.Equal(retained, previous) {
+		t.Fatalf("repair changed the retained generation: %v", err)
+	}
+	command := exec.Command("git", "commit", "--allow-empty", "-m", "run relocated managed hook")
+	command.Dir = repo
+	if output, err := command.CombinedOutput(); err != nil || !strings.Contains(string(output), "relocated refreshed hook ran") {
+		t.Fatalf("Git did not execute the relocated generation: %v\n%s", err, output)
+	}
+}
+
+func TestRepairPreservesCustomHookAfterRefresh(t *testing.T) {
+	repo, _, _ := moveRefreshedHookFixture(t)
+	custom := filepath.Join(t.TempDir(), "custom-hooks")
+	runCommand(t, repo, "git", "config", "--local", "--replace-all", "core.hooksPath", custom)
+	config := filepath.Join(repo, ".git", "config")
+	before, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("make", "hooks-repair")
+	command.Dir = repo
+	if output, err := command.CombinedOutput(); err == nil || !strings.Contains(string(output), "does not match") {
+		t.Fatalf("custom path was admitted after refresh: %v\n%s", err, output)
+	}
+	after, err := os.ReadFile(config)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("failed repair changed custom configuration: %v", err)
+	}
+}
+
+func moveRefreshedHookFixture(t *testing.T) (string, []byte, string) {
+	t.Helper()
+	original := newHookFixture(t)
+	managed := filepath.Join(original, ".git", "lopper-hooks")
+	previous, err := os.ReadFile(filepath.Join(managed, "pre-commit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(original, ".githooks", "pre-commit")
+	writeFile(t, source, "#!/bin/sh\nprintf '%s\\n' 'relocated refreshed hook ran'\n")
+	runCommand(t, original, "make", "hooks-install")
+	selected := hookConfig(t, original, "core.hooksPath")
+	if filepath.Clean(filepath.Dir(selected)) != managed || !strings.HasPrefix(filepath.Base(selected), "snapshot-") {
+		t.Fatalf("refresh selected %q, want a generation below %q", selected, managed)
+	}
+	repo := filepath.Join(filepath.Dir(original), "moved repository")
+	if err := os.Rename(original, repo); err != nil {
+		t.Fatal(err)
+	}
+	return repo, previous, selected
+}
+
+func hookConfig(t *testing.T, repo, key string) string {
+	t.Helper()
+	command := exec.Command("git", "config", "--get", key)
+	command.Dir = repo
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("read hook config %s: %v", key, err)
+	}
+	return strings.TrimSpace(string(output))
+}
+
 func TestMovedRepositoryPreservesLinkedWorktreeOverride(t *testing.T) {
 	original := newHookFixture(t)
 	base := filepath.Dir(original)
