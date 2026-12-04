@@ -1003,11 +1003,24 @@ function rubyPatternToken(content, cursor) {
   return { value: first === '?' ? '' : match[0], end: cursor + match[0].length };
 }
 
-function rubyPatternCaptures(content, token, end, previous) {
+function rubyPatternShorthand(content, colon, enclosingEnd) {
+  const limit = Math.min(colon + 1024, content.length);
+  let cursor = colon + 1;
+  while (cursor < limit) {
+    const trivia = matchAt(RUBY_BINDING_TRIVIA, content, cursor)?.[0];
+    if (!trivia) break;
+    if (!enclosingEnd && (trivia[0] === '#' || trivia === '\n')) return true;
+    cursor += trivia.length;
+  }
+  if (cursor >= limit) return cursor === content.length;
+  return content[cursor] === ',' || content[cursor] === enclosingEnd ||
+    (!enclosingEnd && matchAt(RUBY_BINDING_END, content, cursor) !== null);
+}
+
+function rubyPatternCaptures(content, token, end, previous, enclosingEnd) {
   if (!token || previous === '^' || previous === 'symbol' ||
       !matchAt(RUBY_BINDING_WORD, token, 0) || RUBY_BINDING_CONSTANT.test(token)) return false;
-  if (content[end] !== ':') return true;
-  return /^[ \t]*(?:[,}#\r\n]|$)/u.test(content.slice(end + 1, end + 80));
+  return content[end] !== ':' || rubyPatternShorthand(content, end, enclosingEnd);
 }
 
 function captureRubyPatternToken(content, token, previous, delimiters, names) {
@@ -1017,7 +1030,7 @@ function captureRubyPatternToken(content, token, previous, delimiters, names) {
     delimiters.push({ end: RUBY_PERCENT_PAIRS.get(value), pin: previous === '^' || outer?.pin });
   } else if (value === outer?.end) {
     delimiters.pop();
-  } else if (!outer?.pin && rubyPatternCaptures(content, token.name ?? value, end, previous)) {
+  } else if (!outer?.pin && rubyPatternCaptures(content, token.name ?? value, end, previous, outer?.end)) {
     names.add(token.name ?? value);
   }
   const symbol = value === ':' && !/[\p{ID_Continue}"']/u.test(content[end - 2] ?? '');

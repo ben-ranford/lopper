@@ -101,6 +101,16 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       'object.', '  `("foo") ' + marker,
       'object.', '  `("bar") ' + marker,
     ], [6, 8]],
+    ...['decoy:', '"decoy": # explicit value follows'].map((label, index) => [
+      `multiline-hash-value-${index}`, [
+        method, 'q = 3', 'case {decoy: 4}', `in {${label}`, '  n}', 'end',
+        'text = decoy %q!"!', marker, 'ratio = n %q; ' + marker, ';',
+      ], [8, 9],
+    ]),
+    ['multiline-hash-shorthand', [
+      'q = 3', 'case {n: 4}', 'in {n:', '  # hash value is omitted', '}',
+      '  ratio = n %q; ' + marker, '  ;', 'end',
+    ], [6]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
