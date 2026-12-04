@@ -707,6 +707,18 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '!;',
       hash,
     ], found: [5, 9] },
+    { file: 'ruby-backtick-tokens-preserve-comments.rb', lines: [
+      'prefix = $`',
+      hash,
+      'other = $`',
+      'value = ?`',
+      hash,
+      'other = ?`',
+      'if false; payload = `ordinary text',
+      hash,
+      'literal end`; end',
+      hash,
+    ], found: [2, 5, 10] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {

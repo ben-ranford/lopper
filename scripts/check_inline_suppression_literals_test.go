@@ -130,6 +130,14 @@ func TestInlineSuppressionCheckKeepsRubyBranchBindingsLocal(t *testing.T) {
 	})
 }
 
+func TestInlineSuppressionCheckPreservesRubyBacktickTokens(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"global.rb", "prefix = $`\n" + annotation + "\nother = $`\n", []int{2}},
+		{"character.rb", "value = ?`\n" + annotation + "\nother = ?`\n", []int{2}},
+	})
+}
+
 func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
 	t.Helper()
 	repo := newInlineSuppressionRepo(t)

@@ -1199,8 +1199,9 @@ function completeRubyPatternLiteral(pattern) {
 
 function rubyQuoteFrame(content, index, ruby, pattern) {
   const delimiter = content[index];
+  if (delimiter === '`' && ':$?'.includes(content[index - 1] ?? '\n')) return undefined;
   if (delimiter === '`' && !pattern) {
-    if (ruby.methodNames || content[index - 1] === ':' || rubyWordFollowsReceiver(content, index)) return undefined;
+    if (ruby.methodNames || rubyWordFollowsReceiver(content, index)) return undefined;
   } else if (!pattern || !['"', "'", '`'].includes(delimiter) || matchAt(RUBY_PATTERN_QUOTED_KEY, content, index)) {
     return undefined;
   }
