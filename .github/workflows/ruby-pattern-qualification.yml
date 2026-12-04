@@ -73,7 +73,7 @@ jobs:
             (.fixtures | length == 23) and
             ([.fixtures[] | select(.pass == false) | .file] |
               index("ruby-spaced-receiver-keeps-method-scope.rb") != null and
-              index("ruby-receiver-keywords-and-real-pattern.rb") != null)
+              index("ruby-receiver-keywords-and-real-pattern.rb") == null)
           ' "$RUNNER_TEMP/ruby-pattern-prior-results.json"
       - name: Upload comment-position evidence
         if: always()
