@@ -2066,6 +2066,27 @@ test('Ruby raw lexical ambiguity leaves real comments to ordinary scanning', asy
   }
 });
 
+test('Ruby data sections stop optional evidence at a physical terminator', () => {
+  const remainder = 'amount = bound %q; # NO' + 'SONAR';
+  const prefix = ['q = 3', '[4] in [bound]', remainder, ';'];
+  const later = ['[7] in [bound]', remainder, ';'];
+  for (const [ending, suffix, expected, finalOperatorLine] of [
+    ['\n', ['__END__', 'inventory row'], [3], undefined],
+    ['\r\n', ['__END__', 'inventory row'], [3], undefined],
+    ['\n', ['__END__'], [3], undefined],
+    ['\n', ['  __END__', ...later], [3, 7], 7],
+    ['\n', ['__END__ ', ...later], [3, 7], 7],
+    ['\n', ['label = "ordinary words', '__END__', 'later words"', ...later], [3, 9], 9],
+  ]) {
+    const source = [...prefix, ...suffix].join(ending);
+    const observer = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+    assert.equal(observer.index, source.indexOf('%q;'));
+    assert.equal(observer.operatorLine, finalOperatorLine, suffix[0]);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), expected);
+  }
+});
+
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
   const literal = ['%q!plain text', 'second row', '!'].join('\n');
   const command = `text = identity ${literal};`;

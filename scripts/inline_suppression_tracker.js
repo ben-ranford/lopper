@@ -899,6 +899,7 @@ const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
+const RUBY_DATA_SECTION_START = /__END__(?:\r?\n|$)/y;
 const RUBY_CASE_ARM = /(?:^|;)[ \t]*in[ \t]+/mu;
 const RUBY_PATTERN_RECEIVER = /[)\]}\d][ \t]*(?:in[ \t]+|=>)/u;
 const RUBY_RIGHTWARD_CONTROL = /\bend[ \t]*=>/u;
@@ -1649,6 +1650,9 @@ function recordRubyRemainder(position) {
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
   if (frame === undefined && rubyBindings) {
+    if (index === position.startOfLine && matchAt(RUBY_DATA_SECTION_START, content, index)) {
+      stopRubyBindingEvidence(position, content.length);
+    }
     rememberRubyReceiver(content, index, position);
     observeRubyBinding(content, position, rubyBindings);
   }
