@@ -888,6 +888,7 @@ function markerStartAfterPrefix(content, index, prefix) {
 }
 
 const JAVASCRIPT_EXTENSIONS = new Set(['cjs', 'js', 'jsx', 'mjs', 'ts', 'tsx']);
+const JS_LINE_TERMINATOR = /[\r\n\u2028\u2029]/u;
 const C_FAMILY_EXTENSIONS = new Set(['c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
 const CPP_RAW_EXTENSIONS = new Set(['cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
 const REGEX_PREFIX_WORDS = new Set(['case', 'delete', 'in', 'instanceof', 'new', 'return', 'throw', 'typeof', 'void']);
@@ -1247,7 +1248,10 @@ function deliverLexicalComment(content, extension, position, frame, prefix, onCo
   const newline = content.indexOf('\n', index);
   const lineEnd = newline < 0 ? content.length : newline;
   const blockEnd = prefix === '/*' ? blockCommentEnd(content, index, extension === 'rs') : undefined;
-  if (blockEnd !== undefined && isConfirmedBlockComment(content, position, frame, blockEnd)) onData(index + 2, blockEnd);
+  if (blockEnd !== undefined && isConfirmedBlockComment(content, position, frame, blockEnd)) {
+    onData(index + 2, blockEnd);
+    if (JAVASCRIPT_EXTENSIONS.has(extension)) recordJavaScriptHTMLCommentEnd(content, position, blockEnd);
+  }
   if (frame?.unclassifiedSlash !== undefined) frame.unclassifiedSlash = undefined;
   const end = prefix === '/*' ? (blockEnd ?? content.length) : lineEnd;
   onComment({ index, end, line, column: index - startOfLine, prefix, inExpression: (frame?.expressionDepth ?? 0) > 0 });
@@ -1273,7 +1277,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   if (frame?.delimiter !== undefined) return advanceRubyPercent(content, index, frame, frames, onData);
   const prefix = sourceCommentPrefix(content, index, extension);
   if (prefix !== undefined) return deliverLexicalComment(content, extension, position, frame, prefix, onComment, onData);
-  if (unclassifiedLexicalBoundary(content, index, extension, js)) return undefined;
+  if (unclassifiedLexicalBoundary(content, position, extension, js)) return undefined;
   if (js && content[index] === '`') {
     frame.regexAllowed = false;
     frame.statementAllowed = false;
@@ -1307,10 +1311,36 @@ function rubyHeredocBoundary(content, index) {
   return !/(?:\b\d+|[)\]}]|(?:@@?|\$)[\p{ID_Start}_]\p{ID_Continue}*)[ \t]*$/u.test(prior);
 }
 
-function unclassifiedLexicalBoundary(content, index, extension, js) {
+function javaScriptHTMLTriviaOnly(content, { index, startOfLine, htmlCloseTriviaEnd = 0 }) {
+  const boundary = Math.max(startOfLine, htmlCloseTriviaEnd);
+  for (let cursor = index - 1; cursor >= boundary; cursor -= 1) {
+    const char = content[cursor];
+    if (JS_LINE_TERMINATOR.test(char)) return true;
+    if (!/\s/u.test(char)) return false;
+  }
+  return true;
+}
+
+function recordJavaScriptHTMLCommentEnd(content, position, end) {
+  // Annex B permits adjacent block comments at the start of this form,
+  // including a block comment that supplies its own line terminator.
+  const block = content.slice(position.index, end);
+  if (JS_LINE_TERMINATOR.test(block) || javaScriptHTMLTriviaOnly(content, position)) {
+    position.htmlCloseTriviaEnd = end;
+  }
+}
+
+function javaScriptHTMLBoundary(content, position) {
+  const { index } = position;
+  return content.startsWith('<!--', index) ||
+    (content.startsWith('-->', index) && javaScriptHTMLTriviaOnly(content, position));
+}
+
+function unclassifiedLexicalBoundary(content, position, extension, js) {
   // Keep the protected scan for the remainder when this pass encounters
   // syntax that needs a different lexer, such as Ruby heredoc declarations or JSX.
-  return (js && content.startsWith('<!--', index)) ||
+  const { index } = position;
+  return (js && javaScriptHTMLBoundary(content, position)) ||
     ((extension === 'jsx' || extension === 'tsx') && content[index] === '<' &&
       /[A-Za-z>]/.test(content[index + 1] ?? '')) ||
     (extension === 'rb' && rubyHeredocBoundary(content, index));
@@ -1322,7 +1352,7 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
   const frames = js ? [javaScriptCodeFrame()] : [];
   const position = { index: 0, line: 1, startOfLine: 0 };
   if (js && content.startsWith('#!')) {
-    const end = content.search(/[\r\n\u2028\u2029]/u);
+    const end = content.search(JS_LINE_TERMINATOR);
     position.index = end < 0 ? content.length : end;
   }
   while (position.index < content.length) {
