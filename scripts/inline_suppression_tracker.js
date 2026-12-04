@@ -902,12 +902,14 @@ const RUBY_PERCENT_CLOSE = /[ \t]*[;)]/y;
 const RUBY_PERCENT_PLAIN_LINE = /^[ \t\p{L}\p{N}_]*$/u;
 const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
 const RUBY_PATTERN_END_WORDS = new Set(['and', 'else', 'elsif', 'end', 'if', 'in', 'or', 'then', 'unless', 'when']);
-const RUBY_SCOPE_WORDS = new Set(['class', 'def', 'module']);
+const RUBY_SCOPE_WORDS = new Set(['class', 'module']);
 const RUBY_CONTROL_WORDS = new Set(['for', 'if', 'unless', 'until', 'while']);
 const RUBY_NON_BINDINGS = new Set(['false', 'nil', 'self', 'true', '__ENCODING__', '__FILE__', '__LINE__']);
 const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]\p{ID_Continue}*$/u;
 const RUBY_CONTINUED_LINE = /\\\r?\n/y;
 const RUBY_PATTERN_QUOTED_KEY = /(["'])([\p{ID_Start}_]\p{ID_Continue}*)\1:(?!:)/uy;
+const RUBY_METHOD_NAME = /[ \t]+(?:(?:[@$]?[\p{ID_Start}_]\p{ID_Continue}*)(?:\.|::))*[\p{ID_Start}_]\p{ID_Continue}*[!?]?/uy;
+const RUBY_ENDLESS_CONTINUATION = /(?:[=,+*/%&|^<>?:-]|\b(?:and|or|in|rescue))[ \t]*$/u;
 
 function clangTidyMarkerIndex(content, file) {
   if (!C_FAMILY_EXTENSIONS.has(fileExtension(file))) return -1;
@@ -1316,6 +1318,46 @@ function opensRubyDoScope(ruby) {
   return ruby.statementWord !== 'until' && ruby.statementWord !== 'while';
 }
 
+function rubyMethodScope(content, index, ruby) {
+  const name = matchAt(RUBY_METHOD_NAME, content, index);
+  const scope = { closes: 'end', isolated: true, locals: new Set(), depth: ruby.delimiters.length };
+  if (name) {
+    const end = index + name[0].length;
+    const next = rubyPatternKeyEnd(content, end, false);
+    if (content[next] === '=') {
+      if (next !== end || content[rubyPatternKeyEnd(content, next + 1, false)] !== '(') scope.headerEnd = next;
+    } else if (content[next] === '(') {
+      scope.parametersStart = next;
+    }
+    scope.nameEnd = end;
+  }
+  ruby.scopes.push(scope);
+  return scope.nameEnd ?? index;
+}
+
+function finishRubyEndlessMethod(content, index, ruby) {
+  const scope = ruby.scopes.at(-1);
+  if (!scope?.endless || scope.depth !== ruby.delimiters.length) return;
+  const char = content[index];
+  if (char === '\n') {
+    const end = ruby.lineCommentStart ?? index;
+    const preceding = content.slice(content.lastIndexOf('\n', end - 1) + 1, end);
+    if (!preceding.trim() || RUBY_ENDLESS_CONTINUATION.test(preceding)) return;
+    const following = rubyPatternKeyEnd(content, index + 1, false);
+    if (content[following] === '.' && !content.startsWith('..', following)) return;
+  } else if (!';)]}'.includes(char)) {
+    return;
+  }
+  ruby.scopes.pop();
+  ruby.operand = undefined;
+}
+
+function markRubyEndlessBody(content, index, ruby) {
+  const scope = ruby.scopes.at(-1);
+  if (scope?.headerEnd !== index || content[index] !== '=') return;
+  scope.endless = true;
+}
+
 function advanceRubyScopeWord(content, index, word, ruby) {
   const end = index + word.length;
   if ('.:@$'.includes(content[index - 1] ?? '\n') || ':!?'.includes(content[end] ?? '\n')) {
@@ -1324,11 +1366,16 @@ function advanceRubyScopeWord(content, index, word, ruby) {
   }
   ruby.operand = { name: word, end };
   if (ruby.statementWord === undefined) ruby.statementWord = word;
-  if (word === 'end') {
+  if (word === 'alias' || word === 'undef') {
+    ruby.methodNames = true;
+    ruby.operand = undefined;
+  } else if (word === 'end') {
     if (ruby.scopes.at(-1)?.closes === 'end') {
       ruby.scopes.pop();
       ruby.closedExpressionEnd = end;
     }
+  } else if (word === 'def') {
+    return rubyMethodScope(content, end, ruby);
   } else if (RUBY_SCOPE_WORDS.has(word)) {
     ruby.scopes.push({ closes: 'end', isolated: true, locals: new Set() });
   } else if (word === 'do') {
@@ -1353,10 +1400,12 @@ function advanceRubyScopeDelimiter(content, index, ruby) {
   if (close) {
     const scope = char === '{' && !rubyValueContext(content, index);
     const rightward = !scope && rubyAtStatementStart(content, index, ruby);
-    ruby.delimiters.push({ close, scope, associations: !scope, rightward });
+    ruby.delimiters.push({ close, scope, associations: !scope, rightward, start: index });
     if (scope) ruby.scopes.push({ closes: '}', locals: new Set() });
   } else if (ruby.delimiters.at(-1)?.close === char) {
     const closed = ruby.delimiters.pop();
+    const method = ruby.scopes.at(-1);
+    if (method?.parametersStart === closed.start) method.headerEnd = rubyPatternKeyEnd(content, index + 1, false);
     if (closed.scope && ruby.scopes.at(-1)?.closes === '}') ruby.scopes.pop();
     if (closed.rightward) ruby.closedLiteralEnd = index + 1;
   }
@@ -1364,11 +1413,17 @@ function advanceRubyScopeDelimiter(content, index, ruby) {
     const header = rubyForHeader(ruby);
     if (header?.forHeader === 'body') header.forHeader = undefined;
     ruby.statementWord = undefined;
+    ruby.methodNames = false;
     ruby.statementStart = index + 1;
   }
 }
 
 function advanceRubyPatternContext(content, index, ruby) {
+  const continuation = matchAt(RUBY_CONTINUED_LINE, content, index);
+  if (continuation) return index + continuation[0].length;
+  finishRubyEndlessMethod(content, index, ruby);
+  if (content[index] === '\n') ruby.lineCommentStart = undefined;
+  markRubyEndlessBody(content, index, ruby);
   if (index < (ruby.unclassifiedRegexEnd ?? 0)) return undefined;
   if (!ruby.pattern && content[index] === '/') {
     const value = rubyValueContext(content, index);
@@ -1389,6 +1444,7 @@ function advanceRubyPatternContext(content, index, ruby) {
     const end = advanceRubyPattern(content, index, word, ruby);
     if (end !== undefined) return end;
   }
+  if (ruby.methodNames && word) return index + word.length;
   const width = openRubyPattern(content, index, word, ruby);
   if (width !== undefined) {
     ruby.pattern = { delimiters: [], continues: true };
@@ -1396,8 +1452,7 @@ function advanceRubyPatternContext(content, index, ruby) {
     return index + width;
   }
   if (word) {
-    advanceRubyScopeWord(content, index, word, ruby);
-    return index + word.length;
+    return advanceRubyScopeWord(content, index, word, ruby) ?? index + word.length;
   }
   advanceRubyScopeDelimiter(content, index, ruby);
   return undefined;
@@ -1429,6 +1484,7 @@ function advanceRubyCode(content, index, frame, frames, ruby) {
 
 function deliverLexicalComment(content, extension, position, frame, prefix, onComment, onData) {
   const { index, line, startOfLine } = position;
+  if (position.ruby && frame === undefined) position.ruby.lineCommentStart = index;
   const newline = content.indexOf('\n', index);
   const lineEnd = newline < 0 ? content.length : newline;
   const blockEnd = prefix === '/*' ? blockCommentEnd(content, index, extension === 'rs') : undefined;

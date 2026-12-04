@@ -72,6 +72,16 @@ func TestInlineSuppressionCheckResumesAfterRubyPatternLiterals(t *testing.T) {
 	})
 }
 
+func TestInlineSuppressionCheckKeepsRubyMethodBindingsLocal(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	preamble := "def decoy(text = nil); text; end\n"
+	command := "text = decoy %q!'\n!;\n" + annotation + "\n"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"endless.rb", preamble + "def probe = ([4] in [decoy])\n" + command, []int{5}},
+		{"alias.rb", preamble + "alias in decoy\n" + command, []int{5}},
+	})
+}
+
 func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
 	t.Helper()
 	repo := newInlineSuppressionRepo(t)

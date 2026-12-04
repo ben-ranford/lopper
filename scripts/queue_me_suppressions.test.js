@@ -609,6 +609,28 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '  ratio = bound %q; ' + hash,
       'end',
     ], found: [9, 13] },
+    { file: 'ruby-endless-method-bindings-stay-local.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def other(text = nil); text; end',
+      'def probe = ([4] in [decoy])',
+      'def self.with_default(q = 3) =',
+      '  ([4] in [other]) &&',
+      '    (other %q == 1) ' + hash,
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      "text = other %q!'",
+      '!;',
+      hash,
+    ], found: [6, 9, 12] },
+    { file: 'ruby-alias-keyword-name-is-not-a-pattern.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'alias in decoy',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'q = 3; [4] in [real]; ratio = real %q; ' + hash,
+    ], found: [5, 6] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
