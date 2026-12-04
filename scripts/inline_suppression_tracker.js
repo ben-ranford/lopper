@@ -910,7 +910,11 @@ const RUBY_NON_BINDINGS = new Set(['false', 'nil', 'self', 'true', '__ENCODING__
 const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]\p{ID_Continue}*$/u;
 const RUBY_CONTINUED_LINE = /\\\r?\n/y;
 const RUBY_PATTERN_QUOTED_KEY = /(["'])([\p{ID_Start}_]\p{ID_Continue}*)\1:(?!:)/uy;
-const RUBY_PATTERN_CHARACTER = /\?(?:\\(?:[0-7]{1,3}|x[\da-f]{1,2}|u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|(?:[CM]-|c)(?:\\(?:[CM]-|c))?[^\r\n]|[^\r\n])|[^\s\\])/iyu;
+const RUBY_PATTERN_CHARACTER = /\?[^\s\\]/uy;
+const RUBY_PATTERN_CHARACTER_CONTROL = /(?:[CM]-|c)(?:\\(?:[CM]-|c))?[^\r\n]/uy;
+const RUBY_PATTERN_CHARACTER_UNICODE = /(?:\{[\da-f]{1,6}\}|[\da-f]{4})/iy;
+const RUBY_PATTERN_CHARACTER_BYTE = /(?:[0-7]{1,3}|x[\da-f]{1,2})/iy;
+const RUBY_PATTERN_CHARACTER_SIMPLE_ESCAPE = /[^\r\n]/uy;
 const RUBY_METHOD_NAME = /[ \t]+(?:(?:[@$]?[\p{ID_Start}_]\p{ID_Continue}*)(?:\.|::))*(?:[\p{ID_Start}_]\p{ID_Continue}*[!?]?|`)/uy;
 const RUBY_ENDLESS_CONTINUATION = /(?:[=,+*/%&|^<>?:-]|\b(?:and|or|in|rescue))[ \t]*$/u;
 
@@ -1209,11 +1213,27 @@ function rubyQuoteFrame(content, index, ruby, pattern) {
   return { delimiter, end: delimiter, depth: 1, confirmed: true, interpolates: delimiter !== "'", width: 1 };
 }
 
+function rubyPatternCharacterEnd(content, index) {
+  if (content[index] !== '?') return undefined;
+  const plain = matchAt(RUBY_PATTERN_CHARACTER, content, index);
+  if (plain) return index + plain[0].length;
+  if (content[index + 1] !== '\\') return undefined;
+  const escapeStart = index + 2;
+  if (content[escapeStart] === 'u' || content[escapeStart] === 'U') {
+    const unicode = matchAt(RUBY_PATTERN_CHARACTER_UNICODE, content, escapeStart + 1);
+    if (unicode) return escapeStart + 1 + unicode[0].length;
+  }
+  const escaped = matchAt(RUBY_PATTERN_CHARACTER_BYTE, content, escapeStart) ??
+    matchAt(RUBY_PATTERN_CHARACTER_CONTROL, content, escapeStart) ??
+    matchAt(RUBY_PATTERN_CHARACTER_SIMPLE_ESCAPE, content, escapeStart);
+  return escaped ? escapeStart + escaped[0].length : undefined;
+}
+
 function advanceRubyPatternValue(content, index, word, pattern, ruby) {
   const char = content[index];
-  const character = matchAt(RUBY_PATTERN_CHARACTER, content, index);
+  const character = rubyPatternCharacterEnd(content, index);
   const regexp = char === '/' && !pattern.delimiters.at(-1)?.pin ? regexLiteralEnd(content, index, true) : undefined;
-  const literalEnd = character ? index + character[0].length : regexp;
+  const literalEnd = character ?? regexp;
   if (literalEnd !== undefined) {
     completeRubyPatternLiteral(pattern);
     return literalEnd;
