@@ -793,7 +793,7 @@ func TestCIWorkflowSuspectScanMatchesBoundedLexicalCases(t *testing.T) {
 			}
 			var expected strings.Builder
 			for _, line := range fixture.lines {
-				fmt.Fprintf(&expected, "%s\x01%d\x01%s\n", fixture.file, line, lines[line-1])
+				fmt.Fprintf(&expected, "%s\x01%d\x01%s\n", fixture.file, line, strings.TrimSuffix(lines[line-1], "\r"))
 			}
 			if output != expected.String() {
 				t.Errorf("verifier output = %q, want %q", output, expected.String())
