@@ -40,6 +40,7 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 		{"operand-regex.js", "async function fixture() {\nawait /[/*]/.test('text'); " + js + "\nconst end = \"*/\";\n}\n", []int{2}},
 		{"member-division.js", "const ratio = obj.return / 2; // note `\nconst keep = true; " + js + "\nconst text = `fixture`;\n", []int{2}},
 		{"assertion-division.ts", "const value: number | undefined = 4; const ratio = value! / 2; // note `\nconst keep = true; " + js + "\nconst text = `fixture`;\n", []int{2}},
+		{"hashbang.js", "#!/usr/bin/env node /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{2}},
 		{"html-like-comment.js", "<!-- /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{2}},
 		{"raw.go", "package sample\nconst a = `data " + slash + "`\nconst b = `trailing\\` " + slash + "\n", []int{3}},
 		{"percent.rb", "bits = 2\nshifted = 1 <<bits\nshifted = shifted<<bits\n@shifted = shifted << bits\nshifted = @shifted <<bits\n" +
