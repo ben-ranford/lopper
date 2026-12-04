@@ -1,0 +1,85 @@
+name: Ruby pattern qualification
+
+on:
+  push:
+    branches:
+      - bug/2088-hosted-ruby-9d93b1ac
+
+permissions: {}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CANDIDATE: 9d93b1acb5d89ca516acfcb2111c0fb7b7b9834a
+    steps:
+      - name: Check out the qualification branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Set up the repository Node version
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Set up the Ruby version from the bug report
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38
+        with:
+          ruby-version: 4.0.10
+      - name: Compare Ruby comment positions with the detector
+        shell: bash
+        run: |
+          git merge-base --is-ancestor "$CANDIDATE" HEAD
+          test "$(ruby -e 'print RUBY_VERSION')" = 4.0.10
+          sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-review.XXXXXX")"
+          mkdir "$sandbox/scripts"
+          while read -r blob file; do
+            test "$(git rev-parse "$CANDIDATE:$file")" = "$blob"
+            git show "$CANDIDATE:$file" > "$sandbox/$file"
+            test "$(git hash-object "$sandbox/$file")" = "$blob"
+          done <<'BLOBS'
+          176b95eaea2c14213041140f990675bfd1201c16 scripts/queue_me_suppressions.test.js
+          a7400a513a3eabb6c2306ac15ba0e8f67e3f5e4b scripts/inline_suppression_tracker.js
+          f46f699f34d3f9c78098b15b99148fc4160a891b scripts/queue_me_suppressions.js
+          61461c245e2e8a18c4d18923c63ecf53fa665f95 scripts/check-inline-suppressions.sh
+          83e97c96786e585491b65bdb2a05e86c20e69a1b scripts/inline_suppression_tracker_cli.mjs
+          BLOBS
+          env -i PATH="$PATH" LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            node scripts/qualify_ruby_pattern_fixtures.cjs \
+            "$sandbox" "$CANDIDATE" "$RUNNER_TEMP/ruby-pattern-results.json"
+      - name: Confirm the preceding scanner misses the new review cases
+        shell: bash
+        env:
+          PRIOR: e5ba1dcf0ca823c0d5496e2219e29c99e596860e
+        run: |
+          sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-review-prior.XXXXXX")"
+          mkdir "$sandbox/scripts"
+          for file in queue_me_suppressions.test.js queue_me_suppressions.js check-inline-suppressions.sh inline_suppression_tracker_cli.mjs; do
+            git show "$CANDIDATE:scripts/$file" > "$sandbox/scripts/$file"
+          done
+          git show "$PRIOR:scripts/inline_suppression_tracker.js" > "$sandbox/scripts/inline_suppression_tracker.js"
+          set +e
+          env -i PATH="$PATH" LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            node scripts/qualify_ruby_pattern_fixtures.cjs \
+            "$sandbox" "$PRIOR" "$RUNNER_TEMP/ruby-pattern-prior-results.json"
+          status=$?
+          set -e
+          test "$status" -eq 1
+          jq -e '
+            (.fixtures | length == 28) and
+            ([.fixtures[] | select(.pass == false) | .file] |
+              index("ruby-branch-control-keeps-pattern-binding-local.rb") != null)
+          ' "$RUNNER_TEMP/ruby-pattern-prior-results.json"
+      - name: Upload comment-position evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ruby-pattern-results
+          path: |
+            ${{ runner.temp }}/ruby-pattern-results.json
+            ${{ runner.temp }}/ruby-pattern-prior-results.json
+          if-no-files-found: error
