@@ -1947,6 +1947,14 @@ test('Ruby continued method operands do not change pattern binding scope', () =>
   assert.equal(observer.index, endless.indexOf('%q;'));
   assert.equal(observer.operatorLine, 4);
   assert.deepEqual(methodComments, [{ line: 4, column: arithmetic.indexOf('#') }, { line: 7, column: 0 }]);
+
+  const marker = '# NO' + 'SONAR';
+  const singleton = endless.replace('  measure =', '  self.measure =')
+    .replace(comment, marker).replace('# ordinary file comment', marker);
+  const declined = { index: -1 };
+  testables.scanLexicalSourceComments(singleton, 'fixture.rb', () => {}, undefined, declined);
+  assert.equal(declined.index, -1);
+  assert.deepEqual(testables.scanFullFileMarkers(singleton, 'fixture.rb'), [4, 7]);
 });
 
 test('Ruby optional binding evidence stays separate from ordinary markers and literal data', () => {
@@ -1954,6 +1962,7 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
   const cases = [
     ['accept /ordinary words/', false],
     ['true&&/ordinary words/', false],
+    ['text = %x(ordinary words)\n[4] in [bound]', false],
     ['value = /ordinary words/', true],
     ['bound /2', true],
   ];
@@ -1964,7 +1973,8 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
     const observer = { index: -1 };
     testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
     assert.equal(observer.index, knownBinding ? source.indexOf('%q;') : -1, expression);
-    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [5], expression);
+    const expectedLine = source.split('\n').indexOf(remainder) + 1;
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [expectedLine], expression);
   }
 
   const regex = [
@@ -1986,6 +1996,18 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
   }, observer);
   assert.equal(observer.index, source.indexOf('%q;'));
   assert.deepEqual(data, [literal]);
+
+  const sameLine = [
+    '[4] in [bound]', 'q = 3', remainder, ';',
+    'amount = bound %q; text = %x(ordinary words); # NO' + 'SONAR', ';',
+  ].join('\n');
+  const stopped = { index: -1 };
+  const promoted = [];
+  testables.scanLexicalSourceComments(sameLine, 'fixture.rb', ({ line }) => {
+    if (stopped.operatorLine === line) promoted.push(line);
+  }, undefined, stopped);
+  assert.deepEqual(promoted, [3]);
+  assert.deepEqual(testables.scanFullFileMarkers(sameLine, 'fixture.rb'), [3, 5]);
 });
 
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
