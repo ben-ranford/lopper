@@ -3,6 +3,7 @@ package scripts
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ben-ranford/lopper/internal/testutil"
@@ -74,5 +75,39 @@ func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.
 		if !slices.Equal(lines[fixture.file], fixture.lines) {
 			t.Errorf("%s annotation lines = %v, want %v", fixture.file, lines[fixture.file], fixture.lines)
 		}
+	}
+}
+
+func TestInlineSuppressionCheckPreservesRubyOpaqueBacktick(t *testing.T) {
+	repo := newInlineSuppressionRepo(t)
+	const file = "command.rb"
+	contents := []string{
+		"run = false", "if run", "  payload=`ordinary text", "  more text",
+		"  more text", "  more text", "  more text", "  replace text", "  literal end`",
+		"end", "# replace outside", "",
+	}
+	target := filepath.Join(repo, file)
+	writeFile(t, target, strings.Join(contents, "\n"))
+	testutil.RunGit(t, repo, "add", file)
+	testutil.RunGit(t, repo, "commit", "-m", "seed multiline command")
+
+	marker := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	contents[7], contents[10] = "  "+marker, marker
+	writeFile(t, target, strings.Join(contents, "\n"))
+	testutil.RunGit(t, repo, "add", file)
+
+	// The staged checker reads a zero-context patch. Only the two marker
+	// rows changed, so the literal opener must come from the index blob.
+	outputPath := filepath.Join(repo, ".artifacts", "source-annotations.json")
+	output, err := runSuppressionCheckWithEnv(repo, "SUPPRESSION_TRACKING_OUTPUT="+outputPath)
+	if err != nil {
+		t.Fatalf("local checker failed: %v\n%s", err, output)
+	}
+	var lines []int
+	for _, entry := range readSuppressionRecords(t, outputPath).Suppressions {
+		lines = append(lines, entry.Line)
+	}
+	if !slices.Equal(lines, []int{11}) {
+		t.Fatalf("%s annotation lines = %v, want [11]", file, lines)
 	}
 }
