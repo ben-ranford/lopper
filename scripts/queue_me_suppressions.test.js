@@ -202,6 +202,22 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       'def accept(*values); values; end', 'accept 0,', '', '  # the command continues',
       '  1; [4] => [n]', 'q = 3', 'ratio = n %q; ' + marker, ';',
     ], [7]],
+    ['unary-command-hash', [
+      'def accept(*values); values; end', method, 'accept !', '  [4] => [decoy]',
+      'text = decoy %q!"!', marker,
+    ], [6]],
+    ['bang-method-before-match', [
+      'def predicate!; true; end', 'predicate!', '[4] => [n]',
+      'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [5]],
+    ['for-as-command-argument', [
+      method, 'def probe', '  puts for', '    (n, x) in [[decoy, 0]]',
+      '    text = decoy %q!"!', '    ' + marker, '  end', 'end',
+    ], [6]],
+    ['for-member-before-match', [
+      'def Object.for; 4; end', 'Object . for', '[4] in [n]',
+      'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [5]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

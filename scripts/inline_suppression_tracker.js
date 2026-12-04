@@ -1072,12 +1072,13 @@ function observeRubyBindingBoundary(content, index, word, before, state) {
   }
   if ((atStart && (word === 'case' || word === 'begin')) ||
       (word === 'for' && (atStart || /=\s*$/u.test(before)))) {
-    state.control = { word, statement: state.statement, depth: state.containers.length, awaitingIn: word === 'for' };
+    state.control = { word, statement: state.statement };
   } else if (index !== state.ignoreThrough && ['begin', 'case', 'do', 'for', 'if', 'unless', 'until', 'while'].includes(word) &&
       !(word === 'do' && state.control?.word === 'for' && state.control.statement === state.statement)) {
     state.control = undefined;
   }
   if (word !== 'end') return;
+  state.forHeaderDepth = undefined;
   if (!state.control) state.locals.clear();
   if (state.control?.word === 'begin') state.rightward = index + word.length;
   state.control = undefined;
@@ -1102,9 +1103,9 @@ function rubyStandaloneReceiver(source) {
 
 function rubyBindingStart(content, index, word, before, state) {
   if (word === 'in') {
-    if (state.control?.awaitingIn && state.control.depth === state.containers.length) {
-      state.control.awaitingIn = false;
-      state.control.statement = state.statement;
+    if (state.forHeaderDepth === state.containers.length) {
+      state.forHeaderDepth = undefined;
+      if (state.control?.word === 'for') state.control.statement = state.statement;
       return false;
     }
     const arm = state.control?.word === 'case' && before.trim() === '';
@@ -1151,18 +1152,35 @@ function rubyContinuesLine(content, position, pending) {
   return prior === position.rubyContinuation || (pending && prior < startOfLine);
 }
 
+function rubyContinuationMarker(content, index, char) {
+  if (char !== '!') return RUBY_CONTINUATION_PUNCTUATION.includes(char);
+  return sourceTokenBoundary(content, index) && !rubyExplicitReceiver(content, rubyPreviousHorizontalIndex(content, index));
+}
+
+function rubyForHeader(content, index, before, position) {
+  const suffix = content[index + 'for'.length] ?? ' ';
+  return !':!?='.includes(suffix) && !':@$'.includes(content[index - 1] ?? ' ') &&
+    !/^[ \t]*(?:alias|def|undef)\b/u.test(before) &&
+    rubyPreviousCodeIndex(content, index, position) !== position.rubyReceiver;
+}
+
+function observeRubyStatementBoundary(content, position, state) {
+  const { index } = position;
+  const char = content[index];
+  if (!';\n'.includes(char)) return false;
+  if (char === ';') state.forHeaderDepth = undefined;
+  state.continues = rubyContinuesLine(content, position, state.continues);
+  if (state.continues) return true;
+  if (state.clearAtLine && char === '\n') state.locals.clear();
+  state.statement = index + 1;
+  return true;
+}
+
 function observeRubyBinding(content, position, state) {
   const { index } = position;
   const char = content[index];
-  if (index < state.ignoreThrough) return;
-  if (char === ';' || char === '\n') {
-    state.continues = rubyContinuesLine(content, position, state.continues);
-    if (state.continues) return;
-    if (state.clearAtLine && char === '\n') state.locals.clear();
-    state.statement = index + 1;
-    return;
-  }
-  if (RUBY_CONTINUATION_PUNCTUATION.includes(char)) position.rubyContinuation = index;
+  if (index < state.ignoreThrough || observeRubyStatementBoundary(content, position, state)) return;
+  if (rubyContinuationMarker(content, index, char)) position.rubyContinuation = index;
   observeRubyContainer(content, index, char, state);
   if (char === '/' && rubyValueContext(content, index)) {
     state.ignoreThrough = regexLiteralEnd(content, index) ?? index;
@@ -1170,6 +1188,9 @@ function observeRubyBinding(content, position, state) {
   if (!'=bcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   const before = content.slice(Math.max(state.statement, index - 1024), index);
+  if (word === 'for' && rubyForHeader(content, index, before, position)) {
+    state.forHeaderDepth = state.containers.length;
+  }
   observeRubyBindingBoundary(content, index, word, before, state);
   if (index - state.statement > 1024 || !rubyBindingStart(content, index, word, before, state)) return;
   const pattern = rubyPatternBindings(content, index + 2);
