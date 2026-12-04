@@ -20,9 +20,9 @@ type reuseWorkflowConfig struct {
 	Jobs        map[string]workflowJobConfig `yaml:"jobs"`
 }
 
-func (workflow reuseWorkflowConfig) eventFilters(t *testing.T, event string) map[string][]string {
+func (w *reuseWorkflowConfig) eventFilters(t *testing.T, event string) map[string][]string {
 	t.Helper()
-	node := workflow.On[event]
+	node := w.On[event]
 	var filters map[string][]string
 	if err := node.Decode(&filters); err != nil {
 		t.Fatalf("read %s trigger filters: %v", event, err)
