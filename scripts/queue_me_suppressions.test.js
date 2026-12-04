@@ -659,6 +659,24 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       hash,
       'q = 3; [4] in [bound]; ratio = bound %q; ' + hash,
     ], found: [11, 12] },
+    { file: 'ruby-assigned-loop-do-keeps-method-scope.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe; [4] in [decoy]; result = while false do; end; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'def until_probe; [4] in [decoy]; result = until true do; end; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5, 9] },
+    { file: 'ruby-backtick-text-does-not-bind-patterns.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'if false; payload = `literal in decoy`; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {

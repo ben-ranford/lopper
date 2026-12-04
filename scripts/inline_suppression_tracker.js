@@ -904,11 +904,12 @@ const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
 const RUBY_PATTERN_END_WORDS = new Set(['and', 'else', 'elsif', 'end', 'if', 'in', 'or', 'then', 'unless', 'when']);
 const RUBY_SCOPE_WORDS = new Set(['class', 'module']);
 const RUBY_CONTROL_WORDS = new Set(['for', 'if', 'unless', 'until', 'while']);
+const RUBY_CONDITIONAL_LOOPS = new Set(['until', 'while']);
 const RUBY_NON_BINDINGS = new Set(['false', 'nil', 'self', 'true', '__ENCODING__', '__FILE__', '__LINE__']);
 const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]\p{ID_Continue}*$/u;
 const RUBY_CONTINUED_LINE = /\\\r?\n/y;
 const RUBY_PATTERN_QUOTED_KEY = /(["'])([\p{ID_Start}_]\p{ID_Continue}*)\1:(?!:)/uy;
-const RUBY_METHOD_NAME = /[ \t]+(?:(?:[@$]?[\p{ID_Start}_]\p{ID_Continue}*)(?:\.|::))*[\p{ID_Start}_]\p{ID_Continue}*[!?]?/uy;
+const RUBY_METHOD_NAME = /[ \t]+(?:(?:[@$]?[\p{ID_Start}_]\p{ID_Continue}*)(?:\.|::))*(?:[\p{ID_Start}_]\p{ID_Continue}*[!?]?|`)/uy;
 const RUBY_ENDLESS_CONTINUATION = /(?:[=,+*/%&|^<>?:-]|\b(?:and|or|in|rescue))[ \t]*$/u;
 
 function clangTidyMarkerIndex(content, file) {
@@ -1195,9 +1196,13 @@ function completeRubyPatternLiteral(pattern) {
   pattern.continues = false;
 }
 
-function rubyPatternQuoteFrame(content, index) {
+function rubyQuoteFrame(content, index, ruby, pattern) {
   const delimiter = content[index];
-  if (!['"', "'", '`'].includes(delimiter) || matchAt(RUBY_PATTERN_QUOTED_KEY, content, index)) return undefined;
+  if (delimiter === '`' && !pattern) {
+    if (ruby.methodNames || content[index - 1] === ':' || rubyWordFollowsReceiver(content, index)) return undefined;
+  } else if (!pattern || !['"', "'", '`'].includes(delimiter) || matchAt(RUBY_PATTERN_QUOTED_KEY, content, index)) {
+    return undefined;
+  }
   return { delimiter, end: delimiter, depth: 1, confirmed: true, interpolates: delimiter !== "'", width: 1 };
 }
 
@@ -1247,15 +1252,15 @@ function advanceRubyPattern(content, index, word, ruby) {
   return index + 1;
 }
 
-function rubyForHeader(ruby) {
+function rubyLoopHeader(ruby) {
   const scope = ruby.scopes.at(-1);
-  return scope?.forHeader && scope.depth === ruby.delimiters.length ? scope : undefined;
+  return scope?.loopHeader && scope.depth === ruby.delimiters.length ? scope : undefined;
 }
 
 function rubyInPatternContext(content, index, ruby) {
-  const header = rubyForHeader(ruby);
-  if (header?.forHeader === 'in') {
-    header.forHeader = 'body';
+  const header = rubyLoopHeader(ruby);
+  if (header?.loopHeader === 'in') {
+    header.loopHeader = 'do';
     return false;
   }
   const scope = ruby.scopes.at(-1);
@@ -1317,12 +1322,12 @@ function startsRubyControl(content, index, word, ruby) {
 }
 
 function opensRubyDoScope(ruby) {
-  const header = rubyForHeader(ruby);
-  if (header?.forHeader === 'body') {
-    header.forHeader = undefined;
+  const header = rubyLoopHeader(ruby);
+  if (header?.loopHeader === 'do') {
+    header.loopHeader = undefined;
     return false;
   }
-  return ruby.statementWord !== 'until' && ruby.statementWord !== 'while';
+  return true;
 }
 
 function rubyMethodScope(content, index, ruby) {
@@ -1373,7 +1378,6 @@ function advanceRubyScopeWord(content, index, word, ruby) {
     return;
   }
   ruby.operand = { name: word, end };
-  if (ruby.statementWord === undefined) ruby.statementWord = word;
   if (word === 'alias' || word === 'undef') {
     ruby.methodNames = true;
     ruby.operand = undefined;
@@ -1390,7 +1394,7 @@ function advanceRubyScopeWord(content, index, word, ruby) {
     if (opensRubyDoScope(ruby)) ruby.scopes.push({ closes: 'end', locals: new Set() });
   } else if (startsRubyControl(content, index, word, ruby)) {
     ruby.scopes.push({ closes: 'end', control: word,
-      forHeader: word === 'for' ? 'in' : undefined, depth: ruby.delimiters.length });
+      loopHeader: word === 'for' ? 'in' : RUBY_CONDITIONAL_LOOPS.has(word) ? 'do' : undefined, depth: ruby.delimiters.length });
   }
 }
 
@@ -1422,9 +1426,8 @@ function advanceRubyScopeDelimiter(content, index, ruby) {
     closeRubyScopeDelimiter(content, index, ruby);
   }
   if ('\n;'.includes(char) || (char === '{' && ruby.delimiters.at(-1)?.scope)) {
-    const header = rubyForHeader(ruby);
-    if (header?.forHeader === 'body') header.forHeader = undefined;
-    ruby.statementWord = undefined;
+    const header = rubyLoopHeader(ruby);
+    if (header?.loopHeader === 'do') header.loopHeader = undefined;
     ruby.methodNames = false;
     ruby.statementStart = index + 1;
   }
@@ -1482,7 +1485,7 @@ function rubyCodePercent(content, index, ruby, pattern) {
 
 function advanceRubyCode(content, index, frame, frames, ruby) {
   const pattern = frame === undefined ? ruby.pattern : undefined;
-  const quoted = pattern ? rubyPatternQuoteFrame(content, index) : undefined;
+  const quoted = rubyQuoteFrame(content, index, ruby, pattern);
   const literal = quoted ?? rubyCodePercent(content, index, ruby, pattern);
   if (literal !== undefined) {
     frames.push({ ...literal, pattern, start: index, data: [] });
