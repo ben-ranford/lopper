@@ -531,17 +531,37 @@ def skipped_writer_step(api, repository, item):
             and apply[0]["started_at"] is None)
 
 
-def scheduled_writer(api, repository, repository_id, current, source, checker):
-    if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
-        raise controller.EventError("Desired-state writer requires the protected scheduled job")
-    activation = ownership.activation_number(os.environ.get(ownership.ACTIVATION_ENV))
-    readers = custody.JournalReaders(
+def journal_readers():
+    return custody.JournalReaders(
         read_journal=read_journal, names=artifact_name, never_applied=apply_was_skipped,
         writer_committed=writer_committed, seed_committed=seed_committed,
         read_backup=read_backup, backup_committed=backup_committed,
     )
+
+
+def require_head_custody(api, snapshot, root):
+    source = snapshot["policy_source"]
+    checker = artifacts.source_checker(root, source)
+    document = ownership.protected_workflow(source, root)
+    writer, _ = ownership.scheduled_job(document)
+    if ownership.workflow_activation(document, writer) == "":
+        ownership.verify_seed_workflow(document)
+        return
+    activation = ownership.activation_number(ownership.verify_workflow(document))
+    _, manifests, receipts, unstarted = custody.retained(
+        api, snapshot["repository"], snapshot["repository_id"], None, activation, source, checker, journal_readers(),
+    )
+    _, unresolved = replay_history(manifests, receipts, unstarted, checker=checker)
+    if snapshot["head"] in unresolved:
+        raise controller.EventError("Protected status journal holds this commit")
+
+
+def scheduled_writer(api, repository, repository_id, current, source, checker):
+    if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
+        raise controller.EventError("Desired-state writer requires the protected scheduled job")
+    activation = ownership.activation_number(os.environ.get(ownership.ACTIVATION_ENV))
     cursor, manifests, receipts, unstarted = custody.retained(
-        api, repository, repository_id, current, activation, source, checker, readers,
+        api, repository, repository_id, current, activation, source, checker, journal_readers(),
     )
     origins = {}
     history = replay_history(manifests, receipts, unstarted, origins=origins, checker=checker)
