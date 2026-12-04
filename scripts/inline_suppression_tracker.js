@@ -1203,13 +1203,15 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
     }
     advanceSourcePosition(content, position, end);
   }
+  return position.index;
 }
 
 function lexicalMarkerIndexes(lines, file) {
   if (!usesLexicalCommentScan(file)) return undefined;
   const indexes = new Map();
   const data = [];
-  scanLexicalSourceComments(lines.join('\n'), file, ({ line, column, prefix, end, index }) => {
+  const source = lines.join('\n');
+  const coveredThrough = scanLexicalSourceComments(source, file, ({ line, column, prefix, end, index }) => {
     if (indexes.has(line)) return;
     const content = lines[line - 1];
     if (fileExtension(file) !== 'go' && !isCommentBoundary(content, column, file, prefix)) return;
@@ -1218,7 +1220,7 @@ function lexicalMarkerIndexes(lines, file) {
     if (marker !== -1) indexes.set(line, column + marker);
   }, (start, end) => data.push([start, end]));
   data.sort(([a], [b]) => a - b);
-  return { indexes, data };
+  return { indexes, data, unclassifiedSource: source.slice(coveredThrough) };
 }
 
 function markerIndexInLexicalComment(comment, prefix, file) {
@@ -1398,9 +1400,8 @@ function legacyMarkerIndexes(lines, file) {
   return indexes;
 }
 
-function markerIndexesInFile(lines, file) {
+function markerIndexesInFile(lines, file, lexical = lexicalMarkerIndexes(lines, file)) {
   const legacyIndexes = legacyMarkerIndexes(lines, file);
-  const lexical = lexicalMarkerIndexes(lines, file);
   if (lexical === undefined) return legacyIndexes;
   let offset = 0;
   let span = 0;
@@ -1421,6 +1422,16 @@ function markerIndexesInFile(lines, file) {
 
 function scanFullFileMarkers(content, file) {
   return [...markerIndexesInFile(content.split('\n').map(stripTrailingCR), file).keys()];
+}
+
+function scanFullFileMarkerEvidence(content, file) {
+  const lines = content.split('\n').map(stripTrailingCR);
+  const lexical = lexicalMarkerIndexes(lines, file);
+  if (lexical === undefined) return undefined;
+  return {
+    markers: [...markerIndexesInFile(lines, file, lexical).keys()],
+    unclassifiedSource: lexical.unclassifiedSource,
+  };
 }
 
 function localAddedLines(diff) {
@@ -1880,6 +1891,7 @@ module.exports.testables = {
   parseHunkStart,
   legacyMarkerIndexes,
   recomputeSuppressionRecords,
+  scanFullFileMarkerEvidence,
   scanFullFileMarkers,
   scanLexicalSourceComments,
   scanPatch,
