@@ -232,6 +232,18 @@ test('Ruby pattern remainder and literal suppression markers retain their native
     ['match-on-line-after-endless-method', [
       method, 'def probe = ([4] in [decoy])', '[4] => [n]; q = 3; ratio = n %q; ' + marker, ';',
     ], [3]],
+    ['regex-command-argument', [method, 'puts /[4] in [decoy];/', 'text = decoy %q!"!', marker], [4]],
+    ['division-before-real-pattern', [
+      'q = 3; value = 8; ratio = value / 2; [4] => [n]', 'ratio = n %q; ' + marker, ';',
+    ], [2]],
+    ['endless-with-nested-control', [
+      method, 'def probe = (', '  begin', '    [4] in [decoy]', '  end', ')',
+      'text = decoy %q!"!', marker,
+    ], [8]],
+    ['endless-binding-survives-inner-end', [
+      method, 'def probe(q = 3) = (', '  begin', '    [4] in [decoy]', '  end',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [6, 9]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

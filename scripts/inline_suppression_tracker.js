@@ -1120,7 +1120,6 @@ function observeRubyBindingBoundary(content, index, word, before, state) {
   if (!state.control) state.locals.clear();
   if (state.control?.word === 'begin') state.rightward = index + word.length;
   state.control = undefined;
-  state.endlessDepth = undefined;
 }
 
 function rubyStandaloneReceiver(source) {
@@ -1230,15 +1229,22 @@ function observeRubyStatementBoundary(content, position, state) {
   return true;
 }
 
+function rubyBindingRegexEnd(content, index) {
+  if (content[index] !== '/') return undefined;
+  const command = ' \t'.includes(content[index - 1] ?? '') && !/\s/u.test(content[index + 1] ?? ' ');
+  // An ambiguous slash can hide source text from binding inference. Leave
+  // comment detection to the repository's existing Ruby scanner.
+  return command || rubyValueContext(content, index) ? regexLiteralEnd(content, index) : undefined;
+}
+
 function observeRubyBinding(content, position, state) {
   const { index } = position;
   const char = content[index];
   if (index < state.ignoreThrough || observeRubyStatementBoundary(content, position, state)) return;
   if (rubyContinuationMarker(content, index, char)) position.rubyContinuation = index;
   observeRubyContainer(content, index, char, state);
-  if (char === '/' && rubyValueContext(content, index)) {
-    state.ignoreThrough = regexLiteralEnd(content, index) ?? index;
-  }
+  const regexpEnd = rubyBindingRegexEnd(content, index);
+  if (regexpEnd !== undefined) state.ignoreThrough = regexpEnd;
   if (!'=bcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   const before = content.slice(Math.max(state.statement, index - 1024), index);
