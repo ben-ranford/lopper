@@ -641,6 +641,27 @@ test('literal cat heredocs are data; shell interpreter heredocs and active follo
   assert.throws(() => scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\n"), /unterminated/);
 });
 
+test('shared header extension preserves C comments around possible C++ raw literals', () => {
+  const sonar = 'NO' + 'SONAR';
+  const marker = 'NO' + 'LINT';
+  const cpp = [
+    `const char *s = R"(quoted " /* explanation ${sonar} */ )";`,
+    `const char *t = u8R"tag(quoted " /* explanation ${sonar} */ )tag";`,
+    `int real; /* explanation ${sonar} */`,
+  ].join('\n');
+  const c = `#define R\nconst char *s = R"(prefix " /* ${marker} */ "suffix)";`;
+  assert.deepEqual(scan('fixture.h', cpp).map(({ line }) => line), [3]);
+  assert.deepEqual(scan('fixture.h', c).map(({ line }) => line), [2]);
+  const embedded = `#define R\nconst char *s = R"(prefix " /* explanation " // ${marker} */ "suffix)";`;
+  const dual = `#define R\nconst char *s = R"(prefix " // ${marker} )";\n;`;
+  const spliced = c.replace('suffix', 'su\\\r\nffix').replace(')";', ')" "extra";');
+  const multiline = `const char *s = R"tag(first\n/* explanation ${sonar} */\n)tag";\nint real; /* explanation ${sonar} */`;
+  assert.deepEqual(scan('fixture.h', multiline).map(({ line }) => line), [4]);
+  for (const header of [embedded, dual, spliced]) {
+    assert.deepEqual(scan('fixture.h', header).map(({ line }) => line), [2]);
+  }
+});
+
 test('embedded native clang-tidy block directives keep their physical rows', () => {
   const clang = 'NO' + 'LINT';
   for (const path of ['example.c', 'example.cpp', 'example.hpp']) {

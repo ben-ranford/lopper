@@ -889,7 +889,7 @@ function markerStartAfterPrefix(content, index, prefix) {
 
 const JAVASCRIPT_EXTENSIONS = new Set(['cjs', 'js', 'jsx', 'mjs', 'ts', 'tsx']);
 const C_FAMILY_EXTENSIONS = new Set(['c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
-const CPP_RAW_EXTENSIONS = new Set(['cc', 'cpp', 'cxx', 'hh', 'hpp']);
+const CPP_RAW_EXTENSIONS = new Set(['cc', 'cpp', 'cxx', 'h', 'hh', 'hpp']);
 const REGEX_PREFIX_WORDS = new Set(['case', 'delete', 'in', 'instanceof', 'new', 'return', 'throw', 'typeof', 'void']);
 const JAVASCRIPT_CONTROL_WORDS = new Set(['catch', 'for', 'if', 'switch', 'while', 'with']);
 const JAVASCRIPT_BLOCK_WORDS = new Set(['do', 'else', 'finally', 'try']);
@@ -937,13 +937,45 @@ function sourceTokenBoundary(content, index) {
   return index === 0 || !/[$_\p{ID_Continue}]/u.test(content[index - 1]);
 }
 
+function headerRequiresRawString(content, start, rawEnd) {
+  // A shared header can use R as a C macro before ordinary string literals.
+  // Only mask the span when ordinary C would leave a string unterminated.
+  let cursor = start;
+  while (cursor < rawEnd) {
+    if (content.startsWith('/*', cursor)) {
+      cursor = blockCommentEnd(content, cursor, false) ?? content.length;
+    } else if (content.startsWith('//', cursor)) {
+      const end = content.indexOf('\n', cursor + 2);
+      cursor = end < 0 ? content.length : end + 1;
+    } else if (content[cursor] === '"') {
+      const end = escapedLiteralEnd(content, cursor, false, true);
+      if (end === undefined) {
+        const newline = content.indexOf('\n', cursor);
+        const physicalLines = content.slice(start, newline < 0 ? content.length : newline + 1);
+        return !/(?:\\|\?\?\/)\r?\n/.test(physicalLines);
+      }
+      cursor = end;
+    } else if (content[cursor] === "'") {
+      // A character literal or digit separator needs more C lexical context.
+      return false;
+    } else {
+      cursor += 1;
+    }
+  }
+  return false;
+}
+
 function rawLiteralEnd(content, index, extension) {
   if (extension === 'go' && content[index] === '`') {
     return delimiterEnd(content, index + 1, '`');
   }
   if (!sourceTokenBoundary(content, index)) return undefined;
   const cpp = CPP_RAW_EXTENSIONS.has(extension) ? matchAt(CPP_RAW_START, content, index) : null;
-  if (cpp) return delimiterEnd(content, index + cpp[0].length, `)${cpp[1]}"`);
+  if (cpp) {
+    const end = delimiterEnd(content, index + cpp[0].length, `)${cpp[1]}"`);
+    if (end !== undefined && extension === 'h' && !headerRequiresRawString(content, index, end)) return undefined;
+    return end;
+  }
   const rust = extension === 'rs' ? matchAt(RUST_RAW_START, content, index) : null;
   if (rust) return delimiterEnd(content, index + rust[0].length, `"${rust[1]}`);
   return undefined;
@@ -1261,7 +1293,7 @@ function escapedLiteralEnd(content, index, multiline, requireClose = false) {
   for (let cursor = index + 1; cursor < content.length; cursor += 1) {
     const char = content[cursor];
     if (char === quote) return cursor + 1;
-    if (char === '\n' && !multiline) return cursor;
+    if (char === '\n' && !multiline) return requireClose ? undefined : cursor;
     if (char === '\\') cursor += 1;
   }
   return requireClose ? undefined : content.length;
@@ -1281,7 +1313,7 @@ function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
   const prefix = content.slice(start, index);
   const separator = prefix.lastIndexOf(';');
   if (start !== startOfLine && separator < 0) return undefined;
-  const assignment = /^[ \t]*[a-z_][a-zA-Z0-9_]*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
+  const assignment = /^[ \t]*[a-z_]\w*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
   if (assignment === null) return undefined;
   // "name=" can be the first operand of an alias continued from an earlier line.
   if (assignment[1] === '' && separator < 0 && rubyMayContinueMethodNames(content, startOfLine)) return undefined;
