@@ -1613,6 +1613,13 @@ function observeRubyCharacterBoundary(content, position, frame) {
   }
 }
 
+function rubyQuoteOriginUncertain(content, index, end) {
+  // A quote attached to an identifier or sigil may belong to that token.
+  // A double-quote span can also end inside an unmodeled interpolation.
+  return !sourceTokenBoundary(content, index) ||
+    (content[index] === '"' && rubySpanMayInterpolate(content, index, end));
+}
+
 function sourceLiteralEnd(content, position, extension, jsFrame) {
   const { index } = position;
   const char = content[index];
@@ -1627,10 +1634,7 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   const end = escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
-  // A quote attached to an identifier or sigil may belong to that token.
-  // A double-quote span can also end inside an unmodeled interpolation.
-  if (extension === 'rb' && position.rubyBindings && (!sourceTokenBoundary(content, index) ||
-      (char === '"' && rubySpanMayInterpolate(content, index, end)))) {
+  if (extension === 'rb' && position.rubyBindings && rubyQuoteOriginUncertain(content, index, end)) {
     stopRubyBindingEvidence(position, content.length);
   }
   return end;
