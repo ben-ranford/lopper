@@ -899,7 +899,24 @@ const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
+const RUBY_NON_CODE_SECTION_START = /__END__(?:\r?\n|$)|=begin(?=[ \t\r\n]|$)/y;
+const RUBY_CASE_ARM = /(?:^|;)[ \t]*in[ \t]+/mu;
+const RUBY_PATTERN_RECEIVER = /[)\]}\d][ \t]*(?:in[ \t]+|=>)/u;
+const RUBY_RIGHTWARD_CONTROL = /\bend[ \t]*=>/u;
+const RUBY_CONTINUATION_PUNCTUATION = ',=+*/%&|^<>?:.-~';
 const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/du;
+const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n]|[^\s\\])/iuy;
+const RUBY_CONTROL_CHARACTER = /\?(?:\\(?:[CM]-|c))+(?:\\[^\r\n]|[^\s\\])/iuy;
+const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
+const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
+const RUBY_BINDING_SCOPE_KEYWORD = /^(?:alias|begin|case|class|def|do|end|for|if|in|module|unless|until|while)$/u;
+const RUBY_CONTINUED_METHOD = /(?:^|;)[ \t]*(alias|def|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/u;
+const RUBY_SIMPLE_METHOD = /^def[ \t]+(?:[\p{ID_Start}_]\p{ID_Continue}*\.)?(?:[\p{ID_Start}_]\p{ID_Continue}*[!?=]?|[+`])[ \t]*/u;
+const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
+const RUBY_BINDING_PUNCTUATION = /(?:=>|\*\*?|[:^,|()[\]{}])/uy;
+const RUBY_BINDING_NUMBER = /\d[\d_]*(?![.\p{ID_Continue}])/uy;
+const RUBY_BINDING_END = /(?:[;)}\]]|(?:and|or|if|unless|then|rescue|end)\b)/y;
+const RUBY_BINDING_CONSTANT = /^(?:\p{Uppercase_Letter}|true$|false$|nil$|self$)/u;
 const RUBY_PERCENT_CLOSE = /[ \t]*[;)]/y;
 const RUBY_PERCENT_PLAIN_LINE = /^[ \t\p{L}\p{N}_]*$/u;
 const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
@@ -989,7 +1006,10 @@ function rubyPercentFrame(content, position) {
   if (!explicitForm && (!confirmed || !RUBY_PERCENT_PAIRS.has(form))) {
     // An unhandled percent opener can leave the ordinary Ruby path uncertain.
     const delimiter = content[index + (form === 'x' ? 2 : 1)];
-    if (rubyPercentDelimiter(delimiter)) position.rubyCommandPercentUncertain = true;
+    if (rubyPercentDelimiter(delimiter)) {
+      position.rubyCommandPercentUncertain = true;
+      stopRubyBindingEvidence(position, content.length);
+    }
     return undefined;
   }
   const delimiter = content[index + (explicitForm ? 2 : 1)];
@@ -1028,9 +1048,338 @@ function provenRubyCommandPercent(content, frame, index) {
     (RUBY_PERCENT_PLAIN_LINE.test(line) && !RUBY_PERCENT_NAME_CONTEXT.test(line)));
 }
 
-function advanceRubyPercent(content, index, frame, frames, onData) {
+function rubyCharacterMatch(content, cursor) {
+  return matchAt(RUBY_CONTROL_CHARACTER, content, cursor) ?? matchAt(RUBY_PATTERN_CHARACTER, content, cursor);
+}
+
+function rubyPatternToken(content, cursor) {
+  const first = content[cursor];
+  if (first === '"' || first === "'") {
+    const key = matchAt(RUBY_BINDING_QUOTED_KEY, content, cursor);
+    if (key) return { value: '', name: key[2], end: cursor + key[0].length };
+    return { value: '', end: escapedLiteralEnd(content, cursor, true) };
+  }
+  const match = first === '?'
+    ? rubyCharacterMatch(content, cursor)
+    : (matchAt(RUBY_BINDING_TRIVIA, content, cursor) ??
+      matchAt(RUBY_BINDING_PUNCTUATION, content, cursor) ??
+      matchAt(RUBY_BINDING_WORD, content, cursor) ??
+      matchAt(RUBY_BINDING_NUMBER, content, cursor));
+  if (!match) return undefined;
+  return { value: first === '?' ? '' : match[0], end: cursor + match[0].length };
+}
+
+function rubyPatternShorthand(content, colon, enclosingEnd) {
+  const limit = Math.min(colon + 1024, content.length);
+  let cursor = colon + 1;
+  while (cursor < limit) {
+    const trivia = matchAt(RUBY_BINDING_TRIVIA, content, cursor)?.[0];
+    if (!trivia) break;
+    if (!enclosingEnd && (trivia[0] === '#' || trivia === '\n')) return true;
+    cursor += trivia.length;
+  }
+  if (cursor >= limit) return cursor === content.length;
+  return content[cursor] === ',' || content[cursor] === enclosingEnd ||
+    (!enclosingEnd && matchAt(RUBY_BINDING_END, content, cursor) !== null);
+}
+
+function rubyPatternCaptures(content, token, end, previous, enclosingEnd) {
+  if (!token || previous === '^' || previous === 'symbol' ||
+      !matchAt(RUBY_BINDING_WORD, token, 0) || RUBY_BINDING_CONSTANT.test(token)) return false;
+  return content[end] !== ':' || rubyPatternShorthand(content, end, enclosingEnd);
+}
+
+function captureRubyPatternToken(content, token, previous, delimiters, names) {
+  const { value, end } = token;
+  const outer = delimiters.at(-1);
+  if (RUBY_PERCENT_PAIRS.has(value)) {
+    delimiters.push({ end: RUBY_PERCENT_PAIRS.get(value), pin: previous === '^' || outer?.pin });
+  } else if (value === outer?.end) {
+    delimiters.pop();
+  } else if (!outer?.pin && rubyPatternCaptures(content, token.name ?? value, end, previous, outer?.end)) {
+    names.add(token.name ?? value);
+  }
+  const symbol = value === ':' && !/[\p{ID_Continue}"']/u.test(content[end - 2] ?? '');
+  return symbol ? 'symbol' : value;
+}
+
+function rubyPatternBindings(content, start) {
+  const names = new Set();
+  const delimiters = [];
+  const limit = Math.min(start + 1024, content.length);
+  let previous;
+  for (let cursor = start; cursor < limit;) {
+    const current = content[cursor];
+    if (!delimiters.length && (current === '\n' || matchAt(RUBY_BINDING_END, content, cursor))) {
+      return { names, end: cursor };
+    }
+    const token = rubyPatternToken(content, cursor);
+    if (token === undefined || token.end > limit) return undefined;
+    cursor = token.end;
+    if (token.value && ' \t\r\n#\\'.includes(token.value[0])) continue;
+    previous = captureRubyPatternToken(content, token, previous, delimiters, names);
+  }
+  return undefined;
+}
+
+function observeRubyMethodBoundary(content, position, word, before, state) {
+  if (!['class', 'def', 'module'].includes(word) || /(?:[.:][ \t]*)$/u.test(before)) return;
+  state.locals.clear();
+  state.control = undefined;
+  state.methodParameters = undefined;
+  state.endlessDepth = undefined;
+  if (word !== 'def') return;
+  const { index } = position;
+  const method = RUBY_SIMPLE_METHOD.exec(content.slice(index, index + 1024));
+  const end = index + (method?.[0].length ?? 0);
+  const delimiter = content[end] ?? '\n';
+  const assignment = delimiter === '=' && !/[=>~]/u.test(content[end + 1] ?? '');
+  if (!method || (!'(#;\r\n'.includes(delimiter) && !assignment)) {
+    // An unsupported header cannot establish the bounds of the optional method scope.
+    stopRubyBindingEvidence(position, content.length);
+    return;
+  }
+  if (delimiter === '(') state.methodParameters = end;
+  if (assignment) state.endlessDepth = state.containers.length;
+}
+
+function observeRubyBindingBoundary(content, position, word, before, state) {
+  const { index } = position;
+  const atStart = before.trim() === '';
+  observeRubyMethodBoundary(content, position, word, before, state);
+  if ((atStart && (word === 'case' || word === 'begin')) ||
+      (word === 'for' && (atStart || /=\s*$/u.test(before)))) {
+    state.control = { word, statement: state.statement };
+  } else if (index !== state.ignoreThrough && ['begin', 'case', 'do', 'for', 'if', 'unless', 'until', 'while'].includes(word) &&
+      !(word === 'do' && state.control?.word === 'for' && state.control.statement === state.statement)) {
+    state.control = undefined;
+  }
+  if (word !== 'end') return;
+  state.forHeaderDepth = undefined;
+  if (!state.control) state.locals.clear();
+  if (state.control?.word === 'begin') state.rightward = index + word.length;
+  state.control = undefined;
+}
+
+function rubyStandaloneReceiver(source) {
+  const value = source.trim();
+  if (/^\d[\d_]*$/u.test(value)) return true;
+  if (!value.startsWith('[') && !value.startsWith('{')) return false;
+  const delimiters = [];
+  for (let index = 0; index < value.length;) {
+    const token = rubyPatternToken(value, index);
+    if (token === undefined) return false;
+    if (RUBY_PERCENT_PAIRS.has(token.value)) delimiters.push(RUBY_PERCENT_PAIRS.get(token.value));
+    if (token.value === delimiters.at(-1)) delimiters.pop();
+    index = token.end;
+    if (delimiters.length === 0) return index === value.length;
+  }
+  return false;
+}
+
+function rubyBindingStart(content, index, word, before, state) {
+  if (word === 'in') {
+    if (state.forHeaderDepth === state.containers.length) {
+      state.forHeaderDepth = undefined;
+      if (state.control?.word === 'for') state.control.statement = state.statement;
+      return false;
+    }
+    const arm = state.control?.word === 'case' && before.trim() === '';
+    return arm || (/[)\]}0-9][ \t]+$/u.test(before) && !/\bfor\b/u.test(before));
+  }
+  const container = state.containers.at(-1);
+  if (!content.startsWith('=>', index) || (container && !container.allowsStandalone)) return false;
+  const receiver = rubyStandaloneReceiver(before);
+  const expression = state.rightward !== undefined && /^[ \t]*$/u.test(content.slice(state.rightward, index));
+  return receiver || expression;
+}
+
+function observeRubyContainer(content, index, char, state) {
+  const close = RUBY_PERCENT_PAIRS.get(char);
+  if (close && char !== '<') {
+    // A brace may open a block without parameters. Drop names observed inside
+    // on close. Explicit block parameters also establish a rightward context.
+    const locals = char === '{' ? new Set() : undefined;
+    const allowsStandalone = locals !== undefined && /^[ \t]*\|/u.test(content.slice(index + 1, index + 129));
+    state.containers.push({ close, locals, allowsStandalone, methodParameters: index === state.methodParameters });
+  }
+  if (state.containers.at(-1)?.close === char) {
+    const container = state.containers.pop();
+    if (container.methodParameters && /^[ \t]*=(?![=>~])/u.test(content.slice(index + 1, index + 129))) {
+      state.endlessDepth = state.containers.length;
+    }
+    if (container.locals) for (const name of container.locals) state.locals.delete(name);
+  }
+}
+
+function rememberRubyBindings(pattern, state) {
+  state.ignoreThrough = pattern.end;
+  const block = state.containers.findLast(container => container.locals)?.locals;
+  for (const name of pattern.names) {
+    if (!state.locals.has(name)) block?.add(name);
+    state.locals.add(name);
+  }
+}
+
+function rubyContinuesLine(content, position, pending) {
+  const { index, startOfLine } = position;
+  if (content[index] !== '\n') return false;
+  const newline = content[index - 1] === '\r' ? index - 1 : index;
+  const beforeComment = position.rubyLineCommentEnd === index ? position.rubyLineCommentStart : undefined;
+  if (beforeComment === undefined && content[newline - 1] === '\\') return true;
+  const prior = rubyPreviousHorizontalIndex(content, beforeComment ?? newline);
+  return prior === position.rubyContinuation || (pending && prior < startOfLine);
+}
+
+function rubyContinuationMarker(content, index, char) {
+  if (char !== '!') return RUBY_CONTINUATION_PUNCTUATION.includes(char);
+  return sourceTokenBoundary(content, index) && !rubyExplicitReceiver(content, rubyPreviousHorizontalIndex(content, index));
+}
+
+function rubyUnqualifiedKeyword(content, index, word, position) {
+  const suffix = content[index + word.length] ?? ' ';
+  return !':!?='.includes(suffix) && !':@$'.includes(content[index - 1] ?? ' ') &&
+    rubyPreviousCodeIndex(content, index, position) !== position.rubyReceiver;
+}
+
+function rubyForHeader(content, index, before, position) {
+  return !/^[ \t]*(?:alias|def|undef)\b/u.test(before) && rubyUnqualifiedKeyword(content, index, 'for', position);
+}
+
+function rubyEndlessReceiverContinuation(content, index) {
+  if (content[index] !== '\n') return false;
+  const limit = Math.min(index + 1024, content.length);
+  let next = index + 1;
+  while (next < limit) {
+    const trivia = matchAt(RUBY_BINDING_TRIVIA, content, next)?.[0];
+    if (!trivia) break;
+    next += trivia.length;
+  }
+  if (next >= limit) return false;
+  return content.startsWith('&.', next) || (content[next] === '.' && content[next + 1] !== '.');
+}
+
+function observeRubyStatementBoundary(content, position, state) {
+  const { index } = position;
+  const char = content[index];
+  if (!';\n'.includes(char)) return false;
+  if (char === ';') state.forHeaderDepth = undefined;
+  state.continues = rubyContinuesLine(content, position, state.continues);
+  if (state.continues) return true;
+  if (state.endlessDepth === state.containers.length && !rubyEndlessReceiverContinuation(content, index)) {
+    state.locals.clear();
+    state.endlessDepth = undefined;
+  }
+  state.statement = index + 1;
+  return true;
+}
+
+function stopRubyBindingEvidence({ rubyBindings, rubyBaseline }, end) {
+  if (!rubyBindings) return;
+  rubyBindings.locals.clear();
+  rubyBindings.ignoreThrough = end;
+  if (rubyBaseline) rubyBaseline.operatorLine = undefined;
+}
+
+function rubyBindingContinuedMethodName(content, { startOfLine }, state) {
+  // A new statement on the same physical line returns to ordinary scope.
+  if (state.statement > startOfLine) return false;
+  const declaration = rubyContinuedMethodDeclaration(content, startOfLine);
+  return declaration === 'alias' || declaration === 'undef';
+}
+
+function rubyBindingWordIsName(content, position, state, word) {
+  const end = position.index + word.length;
+  const suffix = content[end];
+  if (suffix === '!' || suffix === '?' || (suffix === ':' && content[end + 1] !== ':')) return true;
+  return RUBY_BINDING_SCOPE_KEYWORD.test(word) && rubyBindingContinuedMethodName(content, position, state);
+}
+
+function observeRubyAliasBoundary(content, position, state) {
+  const start = position.index + 'alias'.length;
+  const operands = content.slice(start, start + 128);
+  const complete = /^(?:[ \t]+(?:`|:?[\p{ID_Start}_]\p{ID_Continue}*[!?=]?)){2}[ \t]*/u.exec(operands);
+  const end = start + (complete?.[0].length ?? 0);
+  if (complete && '#;\r\n'.includes(content[end] ?? '')) {
+    state.ignoreThrough = end;
+  } else {
+    // Unknown alias operands cannot be used to infer scope in the rest of the file.
+    stopRubyBindingEvidence(position, content.length);
+  }
+}
+
+function observeRubyBinding(content, position, state) {
+  const { index } = position;
+  const char = content[index];
+  if (index < state.ignoreThrough || observeRubyStatementBoundary(content, position, state)) return;
+  if (rubyContinuationMarker(content, index, char)) position.rubyContinuation = index;
+  observeRubyContainer(content, index, char, state);
+  if (!'=abcdefimu'.includes(char) || !sourceTokenBoundary(content, index)) return;
+  const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
+  if (word !== undefined && rubyBindingWordIsName(content, position, state, word)) return;
+  const before = content.slice(Math.max(state.statement, index - 1024), index);
+  if (word === 'alias') {
+    if (rubyUnqualifiedKeyword(content, index, word, position) && !RUBY_CONTINUED_METHOD.test(before)) {
+      observeRubyAliasBoundary(content, position, state);
+    }
+    return;
+  }
+  if (word === 'for' && rubyForHeader(content, index, before, position)) {
+    state.forHeaderDepth = state.containers.length;
+  }
+  observeRubyBindingBoundary(content, position, word, before, state);
+  if (index - state.statement > 1024 || !rubyBindingStart(content, index, word, before, state)) return;
+  const pattern = rubyPatternBindings(content, index + 2);
+  if (pattern === undefined) return;
+  rememberRubyBindings(pattern, state);
+}
+
+function rubyPreviousCodeIndex(content, index, position) {
+  let prior = index - 1;
+  while (prior >= 0) {
+    const trivia = position.rubyCallTrivia;
+    if (prior + 1 === trivia?.end) {
+      prior = trivia.start - 1;
+      continue;
+    }
+    const char = content[prior];
+    const escapedLine = char === '\\' && (content[prior + 1] === '\n' || content.startsWith('\r\n', prior + 1));
+    if (!escapedLine && !' \t\r\n'.includes(char)) break;
+    prior -= 1;
+  }
+  return prior;
+}
+
+function rememberRubyCallComment(content, position, end) {
+  if (position.rubyReceiver === undefined) return;
+  const prior = rubyPreviousCodeIndex(content, position.index, position);
+  if (prior === position.rubyReceiver) {
+    position.rubyCallTrivia = { start: prior + 1, end };
+  }
+}
+
+function rubyExplicitReceiver(content, prior) {
+  const last = content[prior];
+  return (last === '.' && content[prior - 1] !== '.') || (last === ':' && content[prior - 1] === ':');
+}
+
+function rubyPatternRemainder(content, index, position) {
+  const names = position.rubyBindings?.locals;
+  if (!names?.size) return false;
+  const start = Math.max(0, index - 128);
+  const operand = RUBY_LOCAL_BEFORE_PERCENT.exec(content.slice(start, index));
+  if (!operand || !names.has(operand[1])) return false;
+  return rubyPreviousCodeIndex(content, start + operand.indices[1][0], position) !== position.rubyReceiver;
+}
+
+function advanceRubyPercent(content, position, frame, frames, onData) {
+  const { index } = position;
   const char = content[index];
   if (char === '\\') return Math.min(index + 2, content.length);
+  if (frame.interpolates && char === '#' && (content[index + 1] === '@' || content[index + 1] === '$')) {
+    // The ordinary delimiter step does not establish where a short interpolation ends.
+    stopRubyBindingEvidence(position, content.length);
+  }
   if (frame.interpolates && content.startsWith('#{', index)) {
     frame.data.push([frame.start, index]);
     frames.push({ expressionDepth: 1 });
@@ -1059,13 +1408,18 @@ function escapedLiteralEnd(content, index, multiline, requireClose = false) {
   return requireClose ? undefined : content.length;
 }
 
-function rubyMayContinueMethodNames(content, lineStart) {
+function rubyContinuedMethodDeclaration(content, lineStart) {
   const start = Math.max(0, lineStart - 512);
   const lines = content.slice(start, lineStart).split('\n');
   const prior = lines.findLastIndex((line) => !/^[ \t\r]*(?:#.*)?$/.test(line));
-  if (prior < 0) return start !== 0;
-  if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return true;
-  return /(?:^|;)[ \t]*(?:alias|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.test(lines[prior]);
+  // Preserve the distinction between an incomplete prefix and no declaration.
+  if (prior < 0) return start === 0 ? null : undefined;
+  if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return undefined;
+  return RUBY_CONTINUED_METHOD.exec(lines[prior])?.[1] ?? null;
+}
+
+function rubySpanMayInterpolate(content, index, end) {
+  return content.slice(index + 1, end).includes('#{');
 }
 
 function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
@@ -1076,10 +1430,13 @@ function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
   const assignment = /^[ \t]*[a-z_]\w*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
   if (assignment === null) return undefined;
   // "name=" can be the first operand of an alias continued from an earlier line.
-  if (assignment[1] === '' && separator < 0 && rubyMayContinueMethodNames(content, startOfLine)) return undefined;
+  if (assignment[1] === '' && separator < 0) {
+    const declaration = rubyContinuedMethodDeclaration(content, startOfLine);
+    if (declaration !== null && declaration !== 'def') return undefined;
+  }
   const end = escapedLiteralEnd(content, index, true, true);
   // This pass only restores the ordinary opaque span. Interpolation may contain Ruby code.
-  return end !== undefined && !content.slice(index + 1, end).includes('#{') ? end : undefined;
+  return end !== undefined && !rubySpanMayInterpolate(content, index, end) ? end : undefined;
 }
 
 function regexLiteralEnd(content, index) {
@@ -1228,11 +1585,44 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
   return index + 1;
 }
 
+function rubyProvenBacktickName(content, position) {
+  const { index, rubyBindings, rubyReceiver } = position;
+  if (content[index] !== '`' || !rubyBindings) return false;
+  const parameters = rubyBindings.methodParameters;
+  return rubyPreviousCodeIndex(content, index, position) === rubyReceiver ||
+    (parameters > index && /^[ \t]*$/u.test(content.slice(index + 1, parameters)));
+}
+
 function rubyAmbiguousDelimiterEnd(content, position) {
   const end = content[position.index] === '`' ? rubyOpaqueAssignedBacktickEnd(content, position) : undefined;
   // A raw delimiter can leave command or regex context uncertain across lines.
-  if (end === undefined) position.rubyCommandPercentUncertain = true;
+  if (end === undefined) {
+    position.rubyCommandPercentUncertain = true;
+    if (!rubyProvenBacktickName(content, position)) stopRubyBindingEvidence(position, content.length);
+  }
   return end;
+}
+
+function observeRubyCharacterBoundary(content, position, frame) {
+  const { index, rubyBindings } = position;
+  if (!sourceTokenBoundary(content, index)) return;
+  const character = rubyCharacterMatch(content, index)?.[0];
+  if (character === undefined) return;
+  const end = index + character.length;
+  // These bytes cannot open data or comments in the ordinary top-level walk.
+  if (frame === undefined && /^\?[\\{}\p{L}\p{N}]+$/u.test(character) &&
+      !/[$_\p{ID_Continue}]/u.test(content[end] ?? '')) {
+    rubyBindings.ignoreThrough = Math.max(rubyBindings.ignoreThrough ?? 0, end);
+  } else {
+    stopRubyBindingEvidence(position, content.length);
+  }
+}
+
+function rubyQuoteOriginUncertain(content, index, end) {
+  // A quote attached to an identifier or sigil may belong to that token.
+  // A double-quote span can also end inside an unmodeled interpolation.
+  return !sourceTokenBoundary(content, index) ||
+    (content[index] === '"' && /#[{@$]/u.test(content.slice(index + 1, end)));
 }
 
 function sourceLiteralEnd(content, position, extension, jsFrame) {
@@ -1245,9 +1635,14 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
     return end;
   }
   if (extension === 'rb' && '/`'.includes(char)) return rubyAmbiguousDelimiterEnd(content, position);
+  if (extension === 'rb' && position.rubyBindings && char === '?') observeRubyCharacterBoundary(content, position, jsFrame);
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
-  return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
+  const end = escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
+  if (extension === 'rb' && position.rubyBindings && rubyQuoteOriginUncertain(content, index, end)) {
+    stopRubyBindingEvidence(position, content.length);
+  }
+  return end;
 }
 
 function advanceSourcePosition(content, position, end) {
@@ -1260,10 +1655,34 @@ function advanceSourcePosition(content, position, end) {
   position.index = end;
 }
 
+function rememberRubyReceiver(content, index, position) {
+  const char = content[index];
+  if ((char === '.' || char === ':') && rubyExplicitReceiver(content, index)) position.rubyReceiver = index;
+}
+
+function recordRubyRemainder(position) {
+  const { index, line, startOfLine, rubyBaseline, rubyCommandPercentUncertain } = position;
+  if (!rubyBaseline) return;
+  if (rubyBaseline.index === -1) Object.assign(rubyBaseline, { index, line, startOfLine, markers: [], rubyCommandPercentUncertain });
+  rubyBaseline.operatorLine = line;
+}
+
 function advanceRubyCode(content, position, frame, frames) {
-  const { index } = position;
+  const { index, rubyBindings } = position;
+  if (frame === undefined && rubyBindings) {
+    if (index === position.startOfLine && matchAt(RUBY_NON_CODE_SECTION_START, content, index)) {
+      stopRubyBindingEvidence(position, content.length);
+    }
+    rememberRubyReceiver(content, index, position);
+    observeRubyBinding(content, position, rubyBindings);
+  }
   const percent = rubyPercentFrame(content, position);
-  if (percent !== undefined) {
+  // A semicolon can end a remainder statement or open a typed percent literal.
+  // Use optional binding evidence only for this ambiguous frame.
+  const patternRemainder = frame === undefined && percent?.width === 3 && !percent.confirmed &&
+    percent.delimiter === ';' && rubyPatternRemainder(content, index, position);
+  if (patternRemainder) recordRubyRemainder(position);
+  if (percent !== undefined && !patternRemainder) {
     const commandOpener = frame === undefined && !percent.confirmed && rubyCommandPercentOpener(content, position);
     frames.push({ ...percent, start: index, data: [], commandOpener });
     return index + percent.width;
@@ -1297,6 +1716,11 @@ function deliverLexicalComment(content, extension, position, frame, prefix, onCo
   }
   if (frame?.unclassifiedSlash !== undefined) frame.unclassifiedSlash = undefined;
   const end = prefix === '/*' ? (blockEnd ?? content.length) : lineEnd;
+  if (extension === 'rb' && prefix === '#') {
+    position.rubyLineCommentStart = index;
+    position.rubyLineCommentEnd = end;
+    rememberRubyCallComment(content, position, end);
+  }
   onComment({ index, end, line, column: index - startOfLine, prefix, inExpression: (frame?.expressionDepth ?? 0) > 0 });
   return end;
 }
@@ -1317,7 +1741,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   const { index } = position;
   const frame = frames.at(-1);
   if (frame?.template) return advanceJavaScriptTemplate(content, index, frame, frames, onData);
-  if (frame?.delimiter !== undefined) return advanceRubyPercent(content, index, frame, frames, onData);
+  if (frame?.delimiter !== undefined) return advanceRubyPercent(content, position, frame, frames, onData);
   const prefix = sourceCommentPrefix(content, index, extension);
   if (prefix !== undefined) return deliverLexicalComment(content, extension, position, frame, prefix, onComment, onData);
   if (unclassifiedLexicalBoundary(content, position, extension, js)) return undefined;
@@ -1389,11 +1813,9 @@ function unclassifiedLexicalBoundary(content, position, extension, js) {
     (extension === 'rb' && rubyHeredocBoundary(content, index));
 }
 
-function scanLexicalSourceComments(content, file, onComment, onData = () => {}) {
-  const extension = fileExtension(file);
+function walkLexicalSourceComments(content, extension, position, onComment, onData) {
   const js = JAVASCRIPT_EXTENSIONS.has(extension);
   const frames = js ? [javaScriptCodeFrame()] : [];
-  const position = { index: 0, line: 1, startOfLine: 0 };
   if (js && content.startsWith('#!')) {
     const end = content.search(JS_LINE_TERMINATOR);
     position.index = end < 0 ? content.length : end;
@@ -1410,24 +1832,61 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
   return position.index;
 }
 
+function scanLexicalSourceComments(content, file, onComment, onData, rubyBaseline) {
+  const extension = fileExtension(file);
+  const position = { index: 0, line: 1, startOfLine: 0 };
+  if (rubyBaseline && extension === 'rb' &&
+      (RUBY_CASE_ARM.test(content) || RUBY_PATTERN_RECEIVER.test(content) || RUBY_RIGHTWARD_CONTROL.test(content))) {
+    position.rubyBindings = { locals: new Set(), containers: [], statement: 0, continues: false };
+    position.rubyBaseline = rubyBaseline;
+  }
+  return walkLexicalSourceComments(content, extension, position, onComment, onData === undefined ? () => {} : onData);
+}
+
+function addRubyOperatorMarkers(indexes, markers, data, coveredThrough) {
+  let span = 0;
+  for (const { index, line, column } of markers) {
+    if (index >= coveredThrough) break;
+    while (data[span]?.[1] <= index) span += 1;
+    if (data[span] === undefined || data[span][0] > index) indexes.set(line, column);
+  }
+}
+
 function lexicalMarkerIndexes(lines, file) {
   if (!usesLexicalCommentScan(file)) return undefined;
   const indexes = new Map();
   const data = [];
   const source = lines.join('\n');
-  const coveredThrough = scanLexicalSourceComments(source, file, ({ line, column, prefix, end, index }) => {
+  const extension = fileExtension(file);
+  const rubyBaseline = extension === 'rb' ? { index: -1 } : undefined;
+  const addMarker = ({ line, column, prefix, end, index }, inferred = false) => {
     const content = lines[line - 1];
-    if (fileExtension(file) !== 'go' && !isCommentBoundary(content, column, file, prefix)) return;
+    if (extension !== 'go' && !isCommentBoundary(content, column, file, prefix)) return;
     if (prefix === '/*') {
       recordLexicalBlockMarkers(indexes, source.slice(index, end), line, column, file);
       return;
     }
-    if (indexes.has(line)) return;
+    if (!inferred && indexes.has(line)) return;
     const comment = content.slice(column, column + end - index);
     const marker = markerIndexInLexicalComment(comment, prefix, file);
-    if (marker !== -1) indexes.set(line, column + marker);
-  }, (start, end) => data.push([start, end]));
+    if (marker === -1) return;
+    if (inferred) rubyBaseline.markers.push({ line, column: column + marker, index: index + marker });
+    else indexes.set(line, column + marker);
+  };
+  const collectData = (start, end) => data.push([start, end]);
+  let coveredThrough = scanLexicalSourceComments(source, file, (comment) => {
+    if (!rubyBaseline?.markers) addMarker(comment);
+    else if (comment.line === rubyBaseline.operatorLine) addMarker(comment, true);
+  }, (start, end) => {
+    if (!rubyBaseline?.markers) collectData(start, end);
+  }, rubyBaseline);
+  if (rubyBaseline?.markers) {
+    // Only the operator's own line can add evidence after the first divergence.
+    // The ordinary suffix owns every downstream literal span.
+    coveredThrough = walkLexicalSourceComments(source, 'rb', rubyBaseline, addMarker, collectData);
+  }
   data.sort(([a], [b]) => a - b);
+  if (rubyBaseline?.markers) addRubyOperatorMarkers(indexes, rubyBaseline.markers, data, coveredThrough);
   return { indexes, data, unclassifiedSource: source.slice(coveredThrough) };
 }
 

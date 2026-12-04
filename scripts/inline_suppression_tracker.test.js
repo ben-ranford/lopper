@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { Readable } = require('node:stream');
 const test = require('node:test');
 
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
@@ -1860,6 +1861,322 @@ test('TypeScript function names and ordinary arithmetic preserve the following c
     { line: 3, column: lines[2].indexOf('//'), text: '// units per item' },
     { line: 4, column: lines[3].indexOf('//'), text: '// keep the label as written' },
   ]);
+});
+
+test('Ruby hash labels do not change pattern binding scope', () => {
+  const comment = '# ordinary remainder comment';
+  const arithmetic = '  amount = bound %q; ' + comment;
+  const inScope = [
+    'def measure', '  q = 3', '  [4] in [bound]', '  options = {end: 3}',
+    arithmetic, '  ;', 'end',
+  ].join('\n');
+  const inside = { index: -1 };
+  const comments = [];
+  testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
+    comments.push({ column, text: inScope.slice(index, end) });
+  }, undefined, inside);
+  assert.equal(inside.index, inScope.indexOf('%q;'));
+  assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
+
+  for (const label of ['begin', 'case', 'for']) {
+    const outOfScope = [
+      'def bound(text); text; end', 'def measure', '  [4] in [bound]',
+      '  options = {', '    ' + label + ': 3', '  }', 'end',
+      'text = bound %q;ordinary text;', '# ordinary file comment',
+    ].join('\n');
+    const outside = { index: -1 };
+    const trailingComments = [];
+    testables.scanLexicalSourceComments(outOfScope, 'fixture.rb', ({ index, end, column }) => {
+      trailingComments.push({ column, text: outOfScope.slice(index, end) });
+    }, undefined, outside);
+    assert.equal(outside.index, -1, label);
+    assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], label);
+  }
+});
+
+test('Ruby continued method operands do not change pattern binding scope', async () => {
+  const comment = '# ordinary remainder comment';
+  const arithmetic = '  amount = bound %q; ' + comment;
+  const measured = ['def measure', '  q = 3', '  [4] in [bound]'];
+  const inScope = [
+    'def original; 3; end', ...measured, '  undef', '    end', arithmetic, '  ;', 'end',
+  ].join('\n');
+  const inside = { index: -1 };
+  const comments = [];
+  testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
+    comments.push({ column, text: inScope.slice(index, end) });
+  }, undefined, inside);
+  assert.equal(inside.index, inScope.indexOf('%q;'));
+  assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
+
+  const tracked = '# NO' + 'SONAR rationale=verify evidence; owner=@fixture; remove-when=fixture ends';
+  const marked = arithmetic.replace(comment, tracked);
+  const declinedBodies = [
+    [...measured, '  alias', '    end original'],
+    [...measured.slice(0, -1), '  alias', '    reader `; [4] in [bound]; alias writer `'],
+    [...measured.slice(0, -1), '  undef', '    `; [4] in [bound]; alias writer `'],
+    ['def', '  begin; q = 3; [4] in [bound]'],
+  ];
+  for (const body of declinedBodies) {
+    const lines = ['def original; 3; end', ...body, marked, '  ;', 'end'];
+    const line = lines.indexOf(marked) + 1;
+    const file = 'fixture.rb';
+    const source = lines.join('\n') + '\n';
+    const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(row => '+' + row)].join('\n');
+    const output = [];
+    await trackInlineSuppressions.scanLocalDiffBundle(Readable.from([`\u0001${file}\n${source}`]),
+      `+++ b/${file}\n${patch}`, { write: (record) => output.push(record.split('\0')) });
+    assert.deepEqual(output, [[file, String(line), marked, tracked, '']]);
+    const records = new Map();
+    const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+    await testables.scanPatch(records, {
+      github: { rest: { repos: { getContent: async () => ({ data }) } } }, file, patch,
+      context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: 'a'.repeat(40),
+    });
+    assert.deepEqual([...records.values()].map(record => [record.line, record.owner]), [[line, '@fixture']]);
+  }
+
+  const aliasBody = ['def measure', '  [4] in [bound]', '  alias'];
+  const completedBodies = [
+    [...aliasBody, '    begin original', 'end'],
+    [...aliasBody, '    begin original; end'],
+    ['def', '  begin', '  [4] in [bound]', 'end'],
+    ['def', '  case', '  [4] in [bound]', 'end'],
+  ];
+  for (const body of completedBodies) {
+    const source = [
+      'def original; 3; end', 'def bound(text); text; end', ...body,
+      'text = bound %q;ordinary text;', '# ordinary file comment',
+    ].join('\n');
+    const outside = { index: -1 };
+    const trailingComments = [];
+    testables.scanLexicalSourceComments(source, 'fixture.rb', ({ index, end, column }) => {
+      trailingComments.push({ column, text: source.slice(index, end) });
+    }, undefined, outside);
+    assert.equal(outside.index, -1, body.join(' '));
+    assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], body.join(' '));
+  }
+  const endless = [
+    'def bound(text); text; end', 'def', '  measure = ([4] in [bound]; q = 3;',
+    arithmetic, '  ; amount)', 'text = bound %q;ordinary text;', '# ordinary file comment',
+  ].join('\n');
+  const marker = '# NO' + 'SONAR';
+  const continued = endless.replace(comment, marker).replace('# ordinary file comment', marker);
+  for (const source of [continued, continued.replace('  measure =', '  self.measure =')]) {
+    const declined = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, declined);
+    assert.equal(declined.index, -1);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [4, 7]);
+  }
+});
+
+test('Ruby optional binding evidence stays separate from ordinary markers and literal data', () => {
+  const remainder = 'amount = bound %q; # NO' + 'SONAR';
+  const cases = [
+    ['accept /ordinary words/', false],
+    ['true&&/ordinary words/', false],
+    ['text = %x(ordinary words)\n[4] in [bound]', false],
+    ['value = /ordinary words/', false],
+    ['bound /2', false],
+    ['value = ?\\u{64}', true],
+    ['alias reader to_s', true],
+    ['label = "ordinary words"', true],
+    ["label = 'ordinary #{1 + 2} words'", true],
+    ['label = "ordinary words\n=begin example\nlater words"', true],
+  ];
+  for (const [expression, knownBinding] of cases) {
+    const source = [
+      'def accept(value); value; end', 'q = 3', '[4] in [bound]', expression, remainder, ';',
+    ].join('\n');
+    const observer = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+    assert.equal(observer.index, knownBinding ? source.indexOf('%q;') : -1, expression);
+    const expectedLine = source.split('\n').indexOf(remainder) + 1;
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [expectedLine], expression);
+  }
+
+  const regex = [
+    'def phantom(text); text; end', 'truth = true', 'truth&&/ [4] in [phantom] /',
+    'text = phantom %q;ordinary text;', '# ordinary file comment',
+  ].join('\n');
+  const afterRegex = { index: -1 };
+  testables.scanLexicalSourceComments(regex, 'fixture.rb', () => {}, undefined, afterRegex);
+  assert.equal(afterRegex.index, -1);
+
+  const literal = ['%q!plain text', 'second row', '!'].join('\n');
+  const source = [
+    '[4] in [bound]', 'q = 3', 'amount = bound %q; # ordinary arithmetic', ';', `text = identity ${literal};`,
+  ].join('\n');
+  const observer = { index: -1 };
+  const data = [];
+  testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, (start, end) => {
+    data.push(source.slice(start, end));
+  }, observer);
+  assert.equal(observer.index, source.indexOf('%q;'));
+  assert.deepEqual(data, [literal]);
+
+  const cutoffs = [
+    [['amount = bound %q; text = %x(ordinary words); # NO' + 'SONAR', ';'], 5],
+    [['value = /plain words', 'another row/', '[4] in [bound]', remainder, ';'], 8],
+    [['alias reader', '  to_s', remainder, ';'], 7],
+    [['label = "ordinary #{1 + 2} words"', remainder, ';'], 6],
+    [['label = "ordinary \\#{1 + 2} words"', remainder, ';'], 6],
+  ];
+  for (const [suffix, laterComment] of cutoffs) {
+    const text = ['[4] in [bound]', 'q = 3', remainder, ';', ...suffix].join('\n');
+    const stopped = { index: -1 };
+    const promoted = [];
+    testables.scanLexicalSourceComments(text, 'fixture.rb', ({ line }) => {
+      if (stopped.operatorLine === line) promoted.push(line);
+    }, undefined, stopped);
+    assert.deepEqual(promoted, [3], suffix[0]);
+    assert.deepEqual(testables.scanFullFileMarkers(text, 'fixture.rb'), [3, laterComment]);
+  }
+
+  const continuedMethod = [
+    'q = 3', '[4] in [bound]', remainder, ';', 'def', '  measure(',
+    '    q = 3', '  ) = ([4] in [bound];', '    ' + remainder, '    ; amount)',
+    '[7] in [bound]', remainder, ';',
+  ].join('\n');
+  const stopped = { index: -1 };
+  const promoted = [];
+  testables.scanLexicalSourceComments(continuedMethod, 'fixture.rb', ({ line }) => {
+    if (stopped.operatorLine === line) promoted.push(line);
+  }, undefined, stopped);
+  assert.deepEqual(promoted, [3]);
+  assert.deepEqual(testables.scanFullFileMarkers(continuedMethod, 'fixture.rb'), [3, 9, 12]);
+});
+
+test('Ruby raw lexical ambiguity leaves real comments to ordinary scanning', async (t) => {
+  const remainder = 'amount = bound %q; # NO' + 'SONAR';
+  for (const [name, expression, keepLater = false] of [
+    ['multiline regex after an operator', ['value = true && /plain words', 'another row/']],
+    ['character with an ordinary quote byte', ["quotes = [ ?', ?' ]"]],
+    ['embedded Ruby documentation', ['=begin example', 'Documentation used for tests.', '=end']],
+    ['embedded alias declaration', ['payload = (alias reader', '  to_s)']],
+    ['alias used as a name', ['value = self.alias', 'def alias; 3; end', 'symbol = :alias', '@alias = 3'], true],
+  ]) {
+    await t.test(name, () => {
+      const lines = ['q = 3', '[4] in [bound]', remainder, ';', ...expression, '[7] in [bound]', remainder, ';'];
+      const source = lines.join('\n');
+      const observer = { index: -1 };
+      const promoted = [];
+      testables.scanLexicalSourceComments(source, 'fixture.rb', ({ line }) => {
+        if (observer.operatorLine === line) promoted.push(line);
+      }, undefined, observer);
+      const expectedRows = [3, 6 + expression.length];
+      assert.deepEqual(promoted, keepLater ? expectedRows : [3]);
+      assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), expectedRows);
+    });
+  }
+});
+
+test('Ruby optional method evidence requires a delimited header', () => {
+  const marker = '# NO' + 'SONAR';
+  for (const [receiver, expectedOptionalRows] of [['self', [3, 9, 12]], ['(fixture)', [3]]]) {
+    const lines = [
+      'q = 3', '[4] in [before]', 'prior = before %q; ' + marker, ';',
+      'fixture = Object.new', `def ${receiver}.reading(`, '  q = 3',
+      ') = ([4] in [inside];', '  amount = inside %q; ' + marker, '  ; amount)',
+      '[7] in [after]', 'later = after %q; ' + marker, ';',
+    ];
+    const source = lines.join('\n');
+    const observer = { index: -1 };
+    const promoted = [];
+    testables.scanLexicalSourceComments(source, 'fixture.rb', ({ line }) => {
+      if (observer.operatorLine === line) promoted.push(line);
+    }, undefined, observer);
+    assert.deepEqual(promoted, expectedOptionalRows, receiver);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [3, 9, 12], receiver);
+  }
+});
+
+test('Ruby optional bindings stop when a quote is attached to a token', () => {
+  for (const quote of ["'", '"']) {
+    for (const [expression, carriesEvidence] of [
+      [`label = ${quote}plain words${quote}`, true],
+      [`label = $${quote}; other = $${quote}`, false],
+    ]) {
+      const source = [
+        '[4] in [bound]', 'q = 3', expression, 'amount = bound %q; # ordinary arithmetic', ';',
+      ].join('\n');
+      const observer = { index: -1 };
+      testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+      assert.equal(observer.index, carriesEvidence ? source.indexOf('%q;') : -1, expression);
+    }
+  }
+});
+
+test('Ruby optional bindings respect interpolation in quotes and percent frames', () => {
+  const cases = [
+    ['"total #{1 + 2}"', false],
+    ['"topic #$topic"', false],
+    ['"label #@label"', false],
+    ['"palette #@@palette"', false],
+    ['"literal \\#$topic"', false],
+    ['"sunset #sky"', true],
+    ["'topic #$topic'", true],
+    ['%Q(topic #$topic)', false],
+    ['%Q(label #@label)', false],
+    ['%(palette #@@palette)', false],
+    ['%Q(sunset #sky)', true],
+    ['%Q(total #{1 + 2})', true],
+    ['%Q(literal \\#$topic)', true],
+    ['%q(topic #$topic)', true],
+  ];
+  for (const [value, carriesEvidence] of cases) {
+    const source = [
+      '[4] in [bound]', 'q = 3', `label = ${value}`, 'amount = bound %q; # ordinary arithmetic', ';',
+    ].join('\n');
+    const observer = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+    assert.equal(observer.index, carriesEvidence ? source.indexOf('%q;') : -1, value);
+  }
+});
+
+test('Ruby method header lookup stays within its bounded source prefix', () => {
+  const marker = '# NO' + 'SONAR';
+  const generated = 'def measure(q = 3) = q; def label(value); value; end; # ' + 'documentation '.repeat(96);
+  const source = [
+    generated, 'def probe(', '  q = 3', ') = ([4] in [bound];',
+    '  amount = bound %q; ' + marker, '  ; amount)',
+  ].join('\n');
+  const methodStarts = new Set(Array.from(source.matchAll(/\bdef /g), match => match.index));
+  const boundedReads = new Set();
+  const observedSource = Object.assign(Object(source), {
+    indexOf(token, start) {
+      assert.ok(token !== '\n' || !methodStarts.has(start), 'method headers must not search to the next newline');
+      return source.indexOf(token, start);
+    },
+    slice(start, end) {
+      if (methodStarts.has(start) && end === start + 1024) boundedReads.add(start);
+      return source.slice(start, end);
+    },
+  });
+  testables.scanLexicalSourceComments(observedSource, 'fixture.rb', () => {}, undefined, { index: -1 });
+  assert.deepEqual(boundedReads, methodStarts);
+  assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [5]);
+});
+
+test('Ruby data sections stop optional evidence at a physical terminator', () => {
+  const remainder = 'amount = bound %q; # NO' + 'SONAR';
+  const prefix = ['q = 3', '[4] in [bound]', remainder, ';'];
+  const later = ['[7] in [bound]', remainder, ';'];
+  for (const [ending, suffix, expected, finalOperatorLine] of [
+    ['\n', ['__END__', 'inventory row'], [3], undefined],
+    ['\r\n', ['__END__', 'inventory row'], [3], undefined],
+    ['\n', ['__END__'], [3], undefined],
+    ['\n', ['  __END__', ...later], [3, 7], 7],
+    ['\n', ['__END__ ', ...later], [3, 7], 7],
+    ['\n', ['label = "ordinary words', '__END__', 'later words"', ...later], [3, 9], 9],
+  ]) {
+    const source = [...prefix, ...suffix].join(ending);
+    const observer = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+    assert.equal(observer.index, source.indexOf('%q;'));
+    assert.equal(observer.operatorLine, finalOperatorLine, suffix[0]);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), expected);
+  }
 });
 
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
