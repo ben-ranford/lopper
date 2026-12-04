@@ -59,7 +59,7 @@ jobs:
                 node "scripts/qualify_ruby_$corpus.cjs" "$fixture_sandbox" "$revision" "$output" > /dev/null || test "$?" -eq 1
               jq -e --arg revision "$revision" --arg corpus "$corpus" '
                 .candidate == $revision and
-                (.fixtures | length == (if $corpus == "rescope" then 35 else 4 end)) and
+                (.fixtures | length == (if $corpus == "rescope" then 39 else 4 end)) and
                 all(.fixtures[]; .native.ripper.suppressions == .expected and .native.prism.suppressions == .expected)
               ' "$output"
               jq -r '"\(.candidate) \(.passed)/\(.fixtures|length) " + ([.fixtures[] | select(.pass==false) | .file] | join(", "))' "$output"

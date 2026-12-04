@@ -21,10 +21,31 @@ const fixtures = JSON.parse(vm.runInNewContext(
   Object.create(null), { timeout: 200, contextCodeGeneration: { strings: false, wasm: false } },
 ));
 assert.equal(fixtures.length, 35);
+const plain = '# ' + 'no' + 'qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+const sonar = plain.replace('no' + 'qa', 'NOSO' + 'NAR');
+fixtures.push(
+  { file: 'ruby-original-case-remainder.rb', lines: [
+    'case [4]', 'in [n]', '  q = 3', '  ratio = n %q; ' + sonar, '  ;', 'end',
+  ], found: [4] },
+  { file: 'ruby-original-rightward-remainder.rb', lines: [
+    '[4] => [n]', 'q = 3', 'ratio = n %q; ' + sonar, ';',
+  ], found: [3] },
+  { file: 'ruby-mixed-pattern-local-method.rb', lines: [
+    'def text(s = nil); s; end', 'def probe', '  case [4]', '  in [text]',
+    '    q = 3', '    amount = text %q; ' + plain, '    ;', '  end', 'end',
+    "payload = text %q!'", plain, '!;', plain,
+  ], found: [6, 13] },
+  { file: 'ruby-nested-pattern-does-not-bind-key.rb', lines: [
+    'def decoy(s = nil); s; end', 'known = 3',
+    'case {decoy: [3, 4]}', 'in {decoy: [^known, bound]}', '  q = 3',
+    '  ratio = bound %q; ' + plain, '  ;', 'end',
+    "payload = decoy %q!'", plain, '!;', plain,
+  ], found: [6, 12] },
+);
 
 const { testables: tracker } = require(path.join(repo, 'scripts/inline_suppression_tracker.js'));
 const { testables: queue } = require(path.join(repo, 'scripts/queue_me_suppressions.js'));
-const marker = '# ' + 'no' + 'qa';
+const markers = ['# ' + 'no' + 'qa ', '# ' + 'NOSO' + 'NAR '];
 const sourceByFile = new Map(fixtures.map(({ file, lines }) => {
   assert.match(file, /^ruby-[a-z-]+\.rb$/);
   const source = lines.join('\n') + '\n';
@@ -50,7 +71,7 @@ function nativeRuby(source) {
   ].join('\n')], { input: source }));
   return Object.fromEntries(Object.entries(tokens).map(([parser, comments]) => [parser, {
     comments: comments.map(([line]) => line),
-    suppressions: comments.filter(([, text]) => text.startsWith(marker + ' ')).map(([line]) => line),
+    suppressions: comments.filter(([, text]) => markers.some(marker => text.startsWith(marker))).map(([line]) => line),
   }]));
 }
 
