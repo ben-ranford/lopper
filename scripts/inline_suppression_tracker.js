@@ -1003,7 +1003,10 @@ function rubyPercentFrame(content, position) {
   if (!explicitForm && (!confirmed || !RUBY_PERCENT_PAIRS.has(form))) {
     // An unhandled percent opener can leave the ordinary Ruby path uncertain.
     const delimiter = content[index + (form === 'x' ? 2 : 1)];
-    if (rubyPercentDelimiter(delimiter)) position.rubyCommandPercentUncertain = true;
+    if (rubyPercentDelimiter(delimiter)) {
+      position.rubyCommandPercentUncertain = true;
+      stopRubyBindingEvidence(position, content.length);
+    }
     return undefined;
   }
   const delimiter = content[index + (explicitForm ? 2 : 1)];
@@ -1116,21 +1119,38 @@ function rubyPatternBindings(content, start) {
   return undefined;
 }
 
-function observeRubyMethodBoundary(content, index, word, before, state) {
+function rubyUnsupportedContinuedDef(content, start) {
+  const limit = Math.min(start + 1024, content.length);
+  const nameStart = rubySkipBindingTrivia(content, start, limit);
+  if (nameStart >= limit) return true;
+  if (content[nameStart] === '`') return false;
+  const name = matchAt(RUBY_BINDING_WORD, content, nameStart);
+  if (!name) return true;
+  const end = nameStart + name[0].length;
+  const suffix = /[!?]/u.test(content[end] ?? '') ? end + 1 : end;
+  const after = rubySkipBindingTrivia(content, suffix, limit);
+  return content[after] === '.' || content.startsWith('::', after);
+}
+
+function observeRubyMethodBoundary(content, position, word, before, state) {
+  const { index } = position;
   if (!['class', 'def', 'module'].includes(word) || /(?:[.:][ \t]*)$/u.test(before)) return;
   const newline = content.indexOf('\n', index);
   state.locals.clear();
   state.control = undefined;
   const header = content.slice(index, Math.min(index + 1024, newline < 0 ? content.length : newline));
+  if (word === 'def' && newline >= 0 && rubyMethodDeclarationAtLineEnd(header) === 'def' &&
+      rubyUnsupportedContinuedDef(content, newline + 1)) stopRubyBindingEvidence(position, content.length);
   const parameters = word === 'def' ? /^def[ \t]+[^ \t\r\n#;(]+[ \t]*\(/u.exec(header) : undefined;
   state.methodParameters = parameters ? index + parameters[0].length - 1 : undefined;
   const endless = word === 'def' && !parameters && /\)[ \t]*=|^def[ \t]+\S+[ \t]*=/u.test(header);
   state.endlessDepth = endless ? state.containers.length : undefined;
 }
 
-function observeRubyBindingBoundary(content, index, word, before, state) {
+function observeRubyBindingBoundary(content, position, word, before, state) {
+  const { index } = position;
   const atStart = before.trim() === '';
-  observeRubyMethodBoundary(content, index, word, before, state);
+  observeRubyMethodBoundary(content, position, word, before, state);
   if ((atStart && (word === 'case' || word === 'begin')) ||
       (word === 'for' && (atStart || /=\s*$/u.test(before)))) {
     state.control = { word, statement: state.statement };
@@ -1227,15 +1247,20 @@ function rubyForHeader(content, index, before, position) {
     rubyPreviousCodeIndex(content, index, position) !== position.rubyReceiver;
 }
 
-function rubyEndlessReceiverContinuation(content, index) {
-  if (content[index] !== '\n') return false;
-  const limit = Math.min(index + 1024, content.length);
-  let next = index + 1;
+function rubySkipBindingTrivia(content, start, limit) {
+  let next = start;
   while (next < limit) {
     const trivia = matchAt(RUBY_BINDING_TRIVIA, content, next)?.[0];
     if (!trivia) break;
     next += trivia.length;
   }
+  return next;
+}
+
+function rubyEndlessReceiverContinuation(content, index) {
+  if (content[index] !== '\n') return false;
+  const limit = Math.min(index + 1024, content.length);
+  const next = rubySkipBindingTrivia(content, index + 1, limit);
   if (next >= limit) return false;
   return content.startsWith('&.', next) || (content[next] === '.' && content[next + 1] !== '.');
 }
@@ -1273,6 +1298,13 @@ function rubyUnboundedCommand(content, { index, startOfLine }, state) {
     (content[index] !== '/' || !state.locals.has(command[1]));
 }
 
+function stopRubyBindingEvidence({ rubyBindings, rubyBaseline }, end) {
+  if (!rubyBindings) return;
+  rubyBindings.locals.clear();
+  rubyBindings.ignoreThrough = end;
+  if (rubyBaseline) rubyBaseline.operatorLine = undefined;
+}
+
 function rubyBindingCommandEnd(content, position, state) {
   const { index } = position;
   const end = content[index] === '/' ? rubyBindingSlashEnd(content, index, state)
@@ -1280,7 +1312,7 @@ function rubyBindingCommandEnd(content, position, state) {
   if (end !== undefined || !rubyUnboundedCommand(content, position, state)) return end;
   // Abandon optional binding evidence when the existing bounded scanner
   // cannot distinguish the rest of a command from executable source.
-  state.locals.clear();
+  stopRubyBindingEvidence(position, content.length);
   return content.length;
 }
 
@@ -1350,7 +1382,7 @@ function observeRubyBinding(content, position, state) {
   if (word !== undefined && rubyBindingWordIsName(content, position, state, word)) return;
   const before = content.slice(Math.max(state.statement, index - 1024), index);
   observeRubyBindingHeader(content, position, state, word, before);
-  observeRubyBindingBoundary(content, index, word, before, state);
+  observeRubyBindingBoundary(content, position, word, before, state);
   if (index - state.statement > 1024 || !rubyBindingStart(content, index, word, before, state)) return;
   const pattern = rubyPatternBindings(content, index + 2);
   if (pattern === undefined) return;
@@ -1433,7 +1465,11 @@ function rubyContinuedMethodDeclaration(content, lineStart) {
   // Preserve the distinction between an incomplete prefix and no declaration.
   if (prior < 0) return start === 0 ? null : undefined;
   if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return undefined;
-  return /(?:^|;)[ \t]*(alias|def|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.exec(lines[prior])?.[1] ?? null;
+  return rubyMethodDeclarationAtLineEnd(lines[prior]);
+}
+
+function rubyMethodDeclarationAtLineEnd(line) {
+  return /(?:^|;)[ \t]*(alias|def|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.exec(line)?.[1] ?? null;
 }
 
 function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
