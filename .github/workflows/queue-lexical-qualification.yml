@@ -1,0 +1,45 @@
+name: Verify scanner review corrections
+on:
+  push:
+    branches:
+      - bug/1644-hosted-queue-qualification-c5061595
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: c50615955b26dab70b9139427b06f72e3d0ad93f
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Compare queue rule findings before and after the change
+        run: |
+          test "$(git rev-parse HEAD)" = c50615955b26dab70b9139427b06f72e3d0ad93f
+          test "$(git rev-parse HEAD^)" = 89166d3ac49773b05528c5de1488fea04fe364f4
+          parent_dir="$RUNNER_TEMP/previous"
+          git worktree add --detach "$parent_dir" HEAD^
+          cp scripts/queue_me_suppressions.test.js "$parent_dir/scripts/"
+          set +e
+          (cd "$parent_dir" && node --test --test-reporter=tap --test-name-pattern='regex data cannot hide' scripts/queue_me_suppressions.test.js) > "$RUNNER_TEMP/parent.tap" 2>&1
+          result=$?
+          set -e
+          cat "$RUNNER_TEMP/parent.tap"
+          test "$result" -eq 1
+          grep -F 'ERR_ASSERTION' "$RUNNER_TEMP/parent.tap"
+          grep -F 'not ok 1 - regex data cannot hide' "$RUNNER_TEMP/parent.tap"
+          node --test --test-name-pattern='regex data cannot hide' scripts/queue_me_suppressions.test.js
+      - name: Run tracker, queue and provenance suites
+        run: node --test scripts/inline_suppression_tracker.test.js scripts/queue_me_suppressions.test.js scripts/suppression_provenance.test.js
+      - name: Verify staged, present-patch and omitted-patch classification
+        run: go test ./scripts -run '^Test(InlineSuppressionCheckDistinguishesLanguageCommentsFromData|CIWorkflow(SuspectScan|PatchlessScan)MatchesBoundedLexicalCases)$' -count=1 -v
