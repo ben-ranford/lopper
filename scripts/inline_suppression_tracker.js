@@ -1141,12 +1141,14 @@ function rememberRubyBindings(pattern, state) {
   }
 }
 
-function rubyContinuesLine(content, index, position) {
+function rubyContinuesLine(content, position, pending) {
+  const { index, startOfLine } = position;
   if (content[index] !== '\n') return false;
   const newline = content[index - 1] === '\r' ? index - 1 : index;
   const beforeComment = position.rubyLineCommentEnd === index ? position.rubyLineCommentStart : undefined;
   if (beforeComment === undefined && content[newline - 1] === '\\') return true;
-  return rubyPreviousHorizontalIndex(content, beforeComment ?? newline) === position.rubyContinuation;
+  const prior = rubyPreviousHorizontalIndex(content, beforeComment ?? newline);
+  return prior === position.rubyContinuation || (pending && prior < startOfLine);
 }
 
 function observeRubyBinding(content, position, state) {
@@ -1154,7 +1156,8 @@ function observeRubyBinding(content, position, state) {
   const char = content[index];
   if (index < state.ignoreThrough) return;
   if (char === ';' || char === '\n') {
-    if (rubyContinuesLine(content, index, position)) return;
+    state.continues = rubyContinuesLine(content, position, state.continues);
+    if (state.continues) return;
     if (state.clearAtLine && char === '\n') state.locals.clear();
     state.statement = index + 1;
     return;
@@ -1534,7 +1537,7 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
   const position = { index: 0, line: 1, startOfLine: 0 };
   if (extension === 'rb' &&
       (RUBY_CASE_ARM.test(content) || RUBY_PATTERN_RECEIVER.test(content) || RUBY_RIGHTWARD_CONTROL.test(content))) {
-    position.rubyBindings = { locals: new Set(), containers: [], statement: 0 };
+    position.rubyBindings = { locals: new Set(), containers: [], statement: 0, continues: false };
   }
   while (position.index < content.length) {
     const count = frames.length;

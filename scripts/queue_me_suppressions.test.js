@@ -186,6 +186,18 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       method, 'result = for', '  (n, x) in [[decoy, 0]]', 'end',
       'text = decoy %q!"!', marker, 'q = 3', '[4] in [bound]', 'ratio = bound %q; ' + marker, ';',
     ], [6, 9]],
+    ['continued-command-trivia', [
+      'def accept(*values); values; end', method, 'accept 0,', '  # the command continues',
+      '  [4] => [decoy]', 'text = decoy %q!"!', marker,
+    ], [7]],
+    ['continued-operator-trivia', [
+      'def accept(*values); values; end', method, 'accept [] +', '', '  # the expression continues',
+      '  [4] => [decoy]', 'text = decoy %q!"!', marker,
+    ], [8]],
+    ['true-match-after-continuation', [
+      'def accept(*values); values; end', 'accept 0,', '  # the command continues', '  1',
+      '[4] => [n]', 'q = 3', 'ratio = n %q; ' + marker, ';',
+    ], [7]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
