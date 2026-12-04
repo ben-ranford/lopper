@@ -909,6 +909,7 @@ const RUBY_CONTROL_CHARACTER = /\?(?:\\(?:[CM]-|c))+(?:\\[^\r\n]|[^\s\\])/iuy;
 const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
 const RUBY_BINDING_SCOPE_KEYWORD = /^(?:begin|case|class|def|do|end|for|if|in|module|unless|until|while)$/u;
+const RUBY_CONTINUED_METHOD = /(?:^|;)[ \t]*(alias|def|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/u;
 const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
 const RUBY_BINDING_PUNCTUATION = /(?:=>|\*\*?|[:^,|()[\]{}])/uy;
 const RUBY_BINDING_NUMBER = /\d[\d_]*(?![.\p{ID_Continue}])/uy;
@@ -1119,21 +1120,28 @@ function rubyPatternBindings(content, start) {
   return undefined;
 }
 
-function observeRubyMethodBoundary(content, index, word, before, state) {
+function observeRubyMethodBoundary(content, position, word, before, state) {
   if (!['class', 'def', 'module'].includes(word) || /(?:[.:][ \t]*)$/u.test(before)) return;
+  const { index } = position;
   const newline = content.indexOf('\n', index);
   state.locals.clear();
   state.control = undefined;
   const header = content.slice(index, Math.min(index + 1024, newline < 0 ? content.length : newline));
+  if (word === 'def' && RUBY_CONTINUED_METHOD.exec(header)?.index === 0) {
+    // The observer does not establish a scope for a method starting on a later line.
+    stopRubyBindingEvidence(position, content.length);
+    return;
+  }
   const parameters = word === 'def' ? /^def[ \t]+[^ \t\r\n#;(]+[ \t]*\(/u.exec(header) : undefined;
   state.methodParameters = parameters ? index + parameters[0].length - 1 : undefined;
   const endless = word === 'def' && !parameters && /\)[ \t]*=|^def[ \t]+\S+[ \t]*=/u.test(header);
   state.endlessDepth = endless ? state.containers.length : undefined;
 }
 
-function observeRubyBindingBoundary(content, index, word, before, state) {
+function observeRubyBindingBoundary(content, position, word, before, state) {
+  const { index } = position;
   const atStart = before.trim() === '';
-  observeRubyMethodBoundary(content, index, word, before, state);
+  observeRubyMethodBoundary(content, position, word, before, state);
   if ((atStart && (word === 'case' || word === 'begin')) ||
       (word === 'for' && (atStart || /=\s*$/u.test(before)))) {
     state.control = { word, statement: state.statement };
@@ -1294,11 +1302,10 @@ function rubyBindingCommandEnd(content, position, state) {
   return content.length;
 }
 
-function rubyBindingContinuedMethodName(content, { index, startOfLine }, state) {
+function rubyBindingContinuedMethodName(content, { startOfLine }, state) {
   // A new statement on the same physical line returns to ordinary scope.
   if (state.statement > startOfLine) return false;
   const declaration = rubyContinuedMethodDeclaration(content, startOfLine);
-  if (declaration === 'def') return /^[ \t]*$/u.test(content.slice(startOfLine, index));
   return declaration === 'alias' || declaration === 'undef';
 }
 
@@ -1343,21 +1350,6 @@ function observeRubyAliasBoundary(content, position, state) {
   }
 }
 
-function observeRubyBindingHeader(content, position, state, word, before) {
-  const { index, startOfLine } = position;
-  if (word === 'for' && rubyForHeader(content, index, before, position)) {
-    state.forHeaderDepth = state.containers.length;
-  }
-  const assignment = content[index] === '=' && !/[=>~]/u.test(content[index + 1] ?? '');
-  if (!assignment || state.statement !== startOfLine || rubyContinuedMethodDeclaration(content, startOfLine) !== 'def') return;
-  // Only a proved bare-name header can establish a continued endless scope.
-  if (/^[ \t]*[\p{ID_Start}_]\p{ID_Continue}*[!?]?[ \t]+$/u.test(before)) {
-    state.endlessDepth = state.containers.length;
-  } else {
-    stopRubyBindingEvidence(position, content.length);
-  }
-}
-
 function observeRubyBinding(content, position, state) {
   const { index } = position;
   const char = content[index];
@@ -1377,8 +1369,10 @@ function observeRubyBinding(content, position, state) {
     observeRubyAliasBoundary(content, position, state);
     return;
   }
-  observeRubyBindingHeader(content, position, state, word, before);
-  observeRubyBindingBoundary(content, index, word, before, state);
+  if (word === 'for' && rubyForHeader(content, index, before, position)) {
+    state.forHeaderDepth = state.containers.length;
+  }
+  observeRubyBindingBoundary(content, position, word, before, state);
   if (index - state.statement > 1024 || !rubyBindingStart(content, index, word, before, state)) return;
   const pattern = rubyPatternBindings(content, index + 2);
   if (pattern === undefined) return;
@@ -1461,7 +1455,7 @@ function rubyContinuedMethodDeclaration(content, lineStart) {
   // Preserve the distinction between an incomplete prefix and no declaration.
   if (prior < 0) return start === 0 ? null : undefined;
   if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return undefined;
-  return /(?:^|;)[ \t]*(alias|def|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.exec(lines[prior])?.[1] ?? null;
+  return RUBY_CONTINUED_METHOD.exec(lines[prior])?.[1] ?? null;
 }
 
 function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {

@@ -1900,7 +1900,6 @@ test('Ruby continued method operands do not change pattern binding scope', async
   const measured = ['def measure', '  q = 3', '  [4] in [bound]'];
   const bindingBodies = [
     [...measured, '  undef', '    end'],
-    ['def', '  begin; q = 3; [4] in [bound]'],
     ['def measure', '  q = 3', '  undef', '    `; [4] in [bound]; alias writer `'],
   ];
   for (const body of bindingBodies) {
@@ -1916,9 +1915,13 @@ test('Ruby continued method operands do not change pattern binding scope', async
 
   const tracked = '# NO' + 'SONAR rationale=verify evidence; owner=@fixture; remove-when=fixture ends';
   const marked = arithmetic.replace(comment, tracked);
-  for (const declaration of ['end original', 'reader `; [4] in [bound]; alias writer `']) {
-    const body = declaration.startsWith('end') ? measured : measured.slice(0, -1);
-    const lines = ['def original; 3; end', ...body, '  alias', '    ' + declaration, marked, '  ;', 'end'];
+  const declinedBodies = [
+    [...measured, '  alias', '    end original'],
+    [...measured.slice(0, -1), '  alias', '    reader `; [4] in [bound]; alias writer `'],
+    ['def', '  begin; q = 3; [4] in [bound]'],
+  ];
+  for (const body of declinedBodies) {
+    const lines = ['def original; 3; end', ...body, marked, '  ;', 'end'];
     const line = lines.indexOf(marked) + 1;
     const file = 'fixture.rb';
     const source = lines.join('\n') + '\n';
@@ -1960,22 +1963,14 @@ test('Ruby continued method operands do not change pattern binding scope', async
     'def bound(text); text; end', 'def', '  measure = ([4] in [bound]; q = 3;',
     arithmetic, '  ; amount)', 'text = bound %q;ordinary text;', '# ordinary file comment',
   ].join('\n');
-  const observer = { index: -1 };
-  const methodComments = [];
-  testables.scanLexicalSourceComments(endless, 'fixture.rb', ({ line, column }) => {
-    methodComments.push({ line, column });
-  }, undefined, observer);
-  assert.equal(observer.index, endless.indexOf('%q;'));
-  assert.equal(observer.operatorLine, 4);
-  assert.deepEqual(methodComments, [{ line: 4, column: arithmetic.indexOf('#') }, { line: 7, column: 0 }]);
-
   const marker = '# NO' + 'SONAR';
-  const singleton = endless.replace('  measure =', '  self.measure =')
-    .replace(comment, marker).replace('# ordinary file comment', marker);
-  const declined = { index: -1 };
-  testables.scanLexicalSourceComments(singleton, 'fixture.rb', () => {}, undefined, declined);
-  assert.equal(declined.index, -1);
-  assert.deepEqual(testables.scanFullFileMarkers(singleton, 'fixture.rb'), [4, 7]);
+  const continued = endless.replace(comment, marker).replace('# ordinary file comment', marker);
+  for (const source of [continued, continued.replace('  measure =', '  self.measure =')]) {
+    const declined = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, declined);
+    assert.equal(declined.index, -1);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [4, 7]);
+  }
 });
 
 test('Ruby optional binding evidence stays separate from ordinary markers and literal data', () => {
@@ -2034,6 +2029,19 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
     assert.deepEqual(promoted, [3], suffix[0]);
     assert.deepEqual(testables.scanFullFileMarkers(text, 'fixture.rb'), [3, laterComment]);
   }
+
+  const continuedMethod = [
+    'q = 3', '[4] in [bound]', remainder, ';', 'def', '  measure(',
+    '    q = 3', '  ) = ([4] in [bound];', '    ' + remainder, '    ; amount)',
+    '[7] in [bound]', remainder, ';',
+  ].join('\n');
+  const stopped = { index: -1 };
+  const promoted = [];
+  testables.scanLexicalSourceComments(continuedMethod, 'fixture.rb', ({ line }) => {
+    if (stopped.operatorLine === line) promoted.push(line);
+  }, undefined, stopped);
+  assert.deepEqual(promoted, [3]);
+  assert.deepEqual(testables.scanFullFileMarkers(continuedMethod, 'fixture.rb'), [3, 9, 12]);
 });
 
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
