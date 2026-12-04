@@ -42,6 +42,11 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 		{"assertion-division.ts", "const value: number | undefined = 4; const ratio = value! / 2; // note `\nconst keep = true; " + js + "\nconst text = `fixture`;\n", []int{2}},
 		{"hashbang.js", "#!/usr/bin/env node /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{2}},
 		{"html-like-comment.js", "<!-- /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{2}},
+		{"html-close-comment.js", "--> /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{2}},
+		{"html-close-indented.js", "const prior = 0;\n \t--> /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{3}},
+		{"html-close-block-prefix.js", "/* first */ /* second */ --> /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{2}},
+		{"html-close-multiline-prefix.js", "const prior = 0; /* first\n */ --> /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{3}},
+		{"postfix-greater-than.js", "let x = 1; const positive = x-->0;\nconst text = `literal\n" + js + "\n`;\nconst keep = true; " + js + "\n", []int{5}},
 		{"raw.go", "package sample\nconst a = `data " + slash + "`\nconst b = `trailing\\` " + slash + "\n", []int{3}},
 		{"percent.rb", "bits = 2\nshifted = 1 <<bits\nshifted = shifted<<bits\n@shifted = shifted << bits\nshifted = @shifted <<bits\n" +
 			"text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{7}},

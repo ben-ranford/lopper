@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { Script } = require('node:vm');
 const { verifySuppressions, testables } = require('./queue_me_suppressions.js');
 
 const HEAD = 'a'.repeat(40);
@@ -449,6 +450,26 @@ test('JavaScript hashbang text cannot start a block comment on the next line', (
     assert.deepEqual(scan('fixture.js', source).map(({ line }) => line), [2]);
   }
   assert.deepEqual(scan('fixture.js', '#!/usr/bin/env node /*'), []);
+});
+
+test('HTML close comments preserve later JavaScript suppression rows', () => {
+  const directive = '// eslint' + '-disable-line no-unused-vars';
+  for (const beginning of ['', 'const prior = 0;\n \t', 'const prior = 0;\r\n \t',
+    'const prior = 0;\r', 'const prior = 0;\u2028', 'const prior = 0;\u2029',
+    '/* prefix */ ', '  /* first */ /* second */ ', 'const prior = 0; /* first\n */ ',
+    'const prior = 0; /* first\n */ /* second */ ']) {
+    const source = beginning + '--> /*\nconst keep = true; ' + directive + '\nconst end = "*/";';
+    assert.doesNotThrow(() => new Script(source));
+    const expectedLine = beginning.includes('\n') ? 3 : 2;
+    assert.deepEqual(scan('fixture.js', source).map(({ line }) => line), [expectedLine]);
+  }
+
+  for (const trivia of ['', ' /* trivia */ ', ' /* trivia */ '.repeat(128)]) {
+    const comparison = 'let x = 1; const positive = x' + trivia + '-->0;\nconst text = `literal\n' + directive +
+      '\n`;\nconst keep = true; ' + directive;
+    assert.doesNotThrow(() => new Script(comparison));
+    assert.deepEqual(scan('fixture.js', comparison).map(({ line }) => line), [5]);
+  }
 });
 
 test('shared header extension preserves C comments around possible C++ raw literals', () => {
