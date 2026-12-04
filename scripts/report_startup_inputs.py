@@ -20,10 +20,15 @@ UNIX_SUM = "h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs="
 UNIX_ASSEMBLY = {"asm_linux_amd64.s": "14c826e5d2db337e49c32e0b5a66317b58da198874a0eb950c33aac571e9573c"}
 OPEN_RESULT = re.compile(r"= \d+<([^>]+)>\s*$")
 OPEN_SUCCESS = re.compile(r"= \d+(?:<.*>)?\s*$")
+TRACE_PID = r"(?:\[pid\s+)?(\d+)\]?\s+"
+EXEC_EVENT = re.compile(r"^" + TRACE_PID + r"execve\((\"[^\"]+\").*\)\s+= 0\s*$")
+OPEN_EVENT = re.compile(r"^" + TRACE_PID + r"(?:open(?:at2?)?\(|<\.\.\. open(?:at2?)? resumed>)")
 INIT = re.compile(r"^init (\S+) @", re.MULTILINE)
 JSON_SPACE = re.compile(r"\s*")
 CGROUP_CPU_FILES = {"cpu.max", "cpu.cfs_quota_us", "cpu.cfs_period_us"}
-PROC_RUNTIME_FILES = {"/proc/self/auxv", "/proc/self/cgroup", "/proc/self/mountinfo"}
+PROC_RUNTIME_FILES = {
+    "auxv": "auxiliary-vector", "cgroup": "control-group", "maps": "memory-map", "mountinfo": "mount-table",
+}
 
 
 def require(condition, message):
@@ -194,26 +199,35 @@ def elf_loader(command, binary, directory, environment):
     return entries
 
 
-def opened_files(raw):
+def opened_files(raw, binary):
+    lines = raw.splitlines()
+    executable = json.dumps(str(binary))
+    process_ids = {match[1] for line in lines if (match := EXEC_EVENT.match(line)) and match[2] == executable}
+    require(len(process_ids) == 1, "file trace did not identify the report executable process")
+    process_id = next(iter(process_ids))
     paths = {}
-    for line in raw.splitlines():
+    for line in lines:
+        if not OPEN_EVENT.match(line):
+            continue
         require(not re.search(r"\b(O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_TMPFILE)\b", line),
                 "qualification executable attempted to open a file for writing")
         if not OPEN_SUCCESS.search(line):
             continue
         match = OPEN_RESULT.search(line)
         require(match, "successful file open did not report its resolved file descriptor")
-        path, receipt = runtime_input(Path(match[1]))
+        path, receipt = runtime_input(Path(match[1]), process_id)
         paths[path] = receipt
-    return paths
+    return paths, int(process_id)
 
 
-def runtime_input(opened):
+def runtime_input(opened, process_id):
     require(opened.is_absolute(), "unexpected non-file descriptor in file trace")
     if opened.is_relative_to("/proc"):
-        path = re.sub(r"^/proc/\d+(?=/|$)", "/proc/self", str(opened))
-        require(path in PROC_RUNTIME_FILES, f"unexpected process input {path}")
-        return path, {"kind": "procfs"}
+        require(opened.parent == Path("/proc") / process_id and opened.name in PROC_RUNTIME_FILES,
+                f"unexpected process input {opened}")
+        return f"/proc/self/{opened.name}", {
+            "kind": "procfs", "process": "traced-report-executable", "input": PROC_RUNTIME_FILES[opened.name],
+        }
     if opened.is_relative_to("/sys"):
         huge_page = Path("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size")
         require(opened == huge_page
@@ -234,7 +248,7 @@ def runtime_input(opened):
 def run_with_startup_trace(binary, directory, environment, test_args, *, file_trace=None):
     args = [str(binary), *test_args]
     if file_trace is not None:
-        args = ["/usr/bin/strace", "-f", "-qq", "-y", "-s", "4096", "-e", "trace=open,openat,openat2",
+        args = ["/usr/bin/strace", "-f", "-qq", "-y", "-s", "4096", "-e", "trace=execve,open,openat,openat2",
                 "-o", str(file_trace), *args]
     result = subprocess.run(args, cwd=directory, env=environment | {"GODEBUG": "inittrace=1"},
                             text=True, capture_output=True, timeout=180)

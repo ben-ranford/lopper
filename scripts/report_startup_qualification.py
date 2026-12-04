@@ -237,6 +237,7 @@ def observe(go, checkout, scratch, moved, build_channel):
             "unexpected callback symbol mappings")
     require(toolchain_identity(go, checkout, environment) == toolchain,
             "toolchain changed during startup probe")
+    runtime_files, runtime_process = opened_files(trace_path.read_text(), plain_binary)
     return {
         "toolchain": toolchain,
         "defaultGODEBUG": plain["packages"][REPORT + ".test"]["defaultGODEBUG"],
@@ -245,7 +246,8 @@ def observe(go, checkout, scratch, moved, build_channel):
         "overlayStartup": instrumented,
         "runtimeInitializationOrder": plain_init,
         "runtimeLoader": loader,
-        "runtimeOpenedFiles": opened_files(trace_path.read_text()),
+        "runtimeOpenedFiles": runtime_files,
+        "runtimeTraceProcess": runtime_process,
         "observations": record,
     }
 

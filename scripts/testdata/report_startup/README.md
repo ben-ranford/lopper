@@ -41,10 +41,14 @@ once to collect runtime evidence. Both binaries report Go's `inittrace`
 package sequence with the same `GODEBUG=inittrace=1` setting. The receipt
 includes the uninstrumented binary's ELF interpreter and dynamic entries and
 successful file opens observed through `strace`. Regular file hashes are
-observed after execution. The receipt records process-specific procfs inputs
-by normalized path, cgroup CPU limits and huge-page size by content hash, and
-device inputs by type. The receipt describes the tested invocation and runner,
-including the trace setting. It provides no allocation measurements.
+observed after execution. The trace ties each allowed procfs descriptor to the
+PID that executed the report test binary. The receipt records that PID and
+normalizes the paths of its auxiliary vector, control group, memory map, and
+mount table for comparison. Procfs entries record which file the executable
+opened. Their process-specific contents are outside the comparison. Cgroup
+CPU limits and huge-page size are recorded by content hash, and device inputs
+by type. The receipt describes the tested invocation and runner, including
+the trace setting. It provides no allocation measurements.
 
 Review the uninstrumented package sequences, retained importers, `init`
 functions, generated registration, and `TestMain` for the selected pair.
