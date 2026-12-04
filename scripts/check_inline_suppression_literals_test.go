@@ -36,6 +36,7 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 		{"regex.js", "const text = /[//" + "no" + "lint:]/;\nconst re = /['\"]+/; " + js + "\nconst ratio = 1 / 2; " + js + "\n", []int{2, 3}},
 		{"function-regex.js", "function fixture() {}\n/[/*]/.test('text'); " + js + "\nconst end = \"*/\";\n", []int{2}},
 		{"class-regex.js", "class Fixture {}\n/[/*]/.test('text'); " + js + "\nconst end = \"*/\";\n", []int{2}},
+		{"operand-regex.js", "async function fixture() {\nawait /[/*]/.test('text'); " + js + "\nconst end = \"*/\";\n}\n", []int{2}},
 		{"raw.go", "package sample\nconst a = `data " + slash + "`\nconst b = `trailing\\` " + slash + "\n", []int{3}},
 		{"percent.rb", "bits = 2\nshifted = 1 <<bits\nshifted = shifted<<bits\n@shifted = shifted << bits\nshifted = @shifted <<bits\n" +
 			"text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{7}},

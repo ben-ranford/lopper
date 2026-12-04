@@ -1099,6 +1099,7 @@ function advanceJavaScriptToken(content, index, frame, frames) {
   frame.control = false;
   frame.statementAllowed = char === ';';
   if ((char === '+' || char === '-') && content[index + 1] === char) return index + 2;
+  if (char === '/') frame.unclassifiedSlash = index;
   frame.regexAllowed = '=([{;,!~?:&|^%*+-<>/'.includes(char);
   return index + 1;
 }
@@ -1155,12 +1156,22 @@ function advanceRubyCode(content, index, frame, frames) {
   return undefined;
 }
 
+function isConfirmedBlockComment(content, position, frame, blockEnd) {
+  const slash = frame?.unclassifiedSlash;
+  if (slash === undefined || slash < position.startOfLine) return true;
+  const regexEnd = regexLiteralEnd(content, slash);
+  // A possible earlier regex can include the apparent block opener. Do
+  // not use that span to erase evidence when the lexical goal is uncertain.
+  return regexEnd === undefined || regexEnd <= position.index + 2 || regexEnd >= blockEnd;
+}
+
 function deliverLexicalComment(content, extension, position, frame, prefix, onComment, onData) {
   const { index, line, startOfLine } = position;
   const newline = content.indexOf('\n', index);
   const lineEnd = newline < 0 ? content.length : newline;
   const blockEnd = prefix === '/*' ? blockCommentEnd(content, index, extension === 'rs') : undefined;
-  if (blockEnd !== undefined) onData(index + 2, blockEnd);
+  if (blockEnd !== undefined && isConfirmedBlockComment(content, position, frame, blockEnd)) onData(index + 2, blockEnd);
+  if (frame?.unclassifiedSlash !== undefined) frame.unclassifiedSlash = undefined;
   const end = prefix === '/*' ? (blockEnd ?? content.length) : lineEnd;
   onComment({ index, end, line, column: index - startOfLine, prefix, inExpression: (frame?.expressionDepth ?? 0) > 0 });
   return end;
