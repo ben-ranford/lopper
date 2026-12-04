@@ -498,10 +498,10 @@ func TestReuseWorkflowArtifactLocatorHasNoExecutionAuthority(t *testing.T) {
 		t.Fatal("artifact locator must be a single isolated step after the producer")
 	}
 	assertWorkflowStringValues(t, []workflowStringValue{
-		{label: "direct artifact locator", got: job.Name, want: "suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}"},
+		{label: "direct artifact locator", got: job.Name, want: "suppression-evidence"},
 		{label: "artifact locator event", got: job.If, want: "${{ github.event_name == 'pull_request' }}"},
 	})
-	step := workflowStepByName(t, workflow.Jobs, "suppression-evidence", "Expose exact producer artifact locator")
+	step := workflowStepByName(t, workflow.Jobs, "suppression-evidence", "suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}")
 	assertWorkflowStepEnv(t, step, "artifact locator", map[string]string{
 		"ARTIFACT_ID": "${{ needs.verify-checks.outputs.pr_report_artifact_id }}",
 	})
@@ -518,7 +518,7 @@ func TestReuseWorkflowArtifactLocatorValidatesLiteralIDs(t *testing.T) {
 	t.Parallel()
 	var workflow workflowConfig
 	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
-	step := workflowStepByName(t, workflow.Jobs, "suppression-evidence", "Expose exact producer artifact locator")
+	step := workflowStepByName(t, workflow.Jobs, "suppression-evidence", "suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}")
 	for _, artifactID := range []string{"7", "123456789", "", "0", "-1", "01", " 7", "7\n8", "$(touch injected)", "`touch injected`"} {
 		t.Run(artifactID, func(t *testing.T) {
 			assertReuseArtifactLocatorID(t, step, artifactID, artifactID == "7" || artifactID == "123456789")

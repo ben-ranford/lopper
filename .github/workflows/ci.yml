@@ -619,13 +619,13 @@ jobs:
         run: exit 1
 
   suppression-evidence:
-    name: suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}
+    name: suppression-evidence
     needs: verify-checks
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Expose exact producer artifact locator
+      - name: suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}
         if: ${{ !env.ACT }}
         env:
           ARTIFACT_ID: ${{ needs.verify-checks.outputs.pr_report_artifact_id }}
