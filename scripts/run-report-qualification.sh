@@ -14,7 +14,12 @@ python3 -B scripts/benchmark_transition.py verify "$base" "$head"
 test "$(git show "$base:.github/benchmark-transition.json" | jq -er '.version')" = 1
 
 scratch=$(mktemp -d)
-trap 'sudo rm -rf -- "$scratch"' EXIT
+image="lopper-report-qualification:run-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-$channel"
+cleanup() {
+  docker image rm "$image" >/dev/null 2>&1 || true
+  sudo rm -rf -- "$scratch"
+}
+trap cleanup EXIT
 export GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 export GOMODCACHE="$scratch/modules"
 mkdir -p "$output" "$GOMODCACHE" "$scratch/helpers"
@@ -32,26 +37,31 @@ for side in before after; do
   git -C "$scratch/$side" -c core.hooksPath=/dev/null checkout --quiet --detach "$revision"
 done
 
-sandbox=(--die-with-parent --new-session --unshare-pid --unshare-net --unshare-ipc --unshare-uts --unshare-cgroup-try --clearenv
-  --cap-add CAP_SETUID --cap-add CAP_SETGID --cap-add CAP_SETPCAP --cap-add CAP_SYS_PTRACE --cap-add CAP_CHOWN
-  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64
-  --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group
-  --proc /proc --dev /dev --ro-bind /sys/fs/cgroup /sys/fs/cgroup
-  --ro-bind /sys/kernel/mm/transparent_hugepage /sys/kernel/mm/transparent_hugepage
-  --tmpfs /tmp --ro-bind "$(go env GOROOT)" /go --ro-bind "$GOMODCACHE" /modules
-  --ro-bind "$root/scripts" /controller/scripts --ro-bind "$scratch/helpers" /helpers
-  --bind "$output" /out --setenv PATH /usr/bin:/bin --setenv HOME /tmp
-  --setenv GITHUB_SHA "$base" --setenv GITHUB_RUN_ID "${GITHUB_RUN_ID:?}"
-  --setenv ImageOS "${ImageOS:?}" --setenv ImageVersion "${ImageVersion:?}"
-  --setenv GIT_CONFIG_COUNT 1 --setenv GIT_CONFIG_KEY_0 safe.directory --setenv GIT_CONFIG_VALUE_0 '*')
+# Use the runner's own userspace and toolchain. The container starts with only
+# directory mount points and the standard Linux executable/library symlinks.
+layout="$scratch/layout"
+mkdir -p "$layout"/{usr,etc,tmp,go,modules,controller/scripts,helpers,before,after,out}
+ln -s usr/bin "$layout/bin"
+ln -s usr/lib "$layout/lib"
+ln -s usr/lib64 "$layout/lib64"
+tar --numeric-owner --owner=0 --group=0 -C "$layout" -cf - . | docker import - "$image" >/dev/null
+sandbox=(--rm --read-only --network none --user 0:0 --cap-drop ALL
+  --cap-add SETUID --cap-add SETGID --cap-add SETPCAP --cap-add SYS_PTRACE --cap-add CHOWN
+  --security-opt no-new-privileges --tmpfs "/tmp:rw,exec,nosuid,nodev,mode=1777"
+  -v /usr:/usr:ro -v /etc/ld.so.cache:/etc/ld.so.cache:ro
+  -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro
+  -v /sys/fs/cgroup:/sys/fs/cgroup:ro
+  -v "$(go env GOROOT):/go:ro" -v "$GOMODCACHE:/modules:ro"
+  -v "$root/scripts:/controller/scripts:ro" -v "$scratch/helpers:/helpers:ro" -v "$output:/out:rw"
+  -e PATH=/usr/bin:/bin -e HOME=/tmp -e GITHUB_SHA="$base" -e GITHUB_RUN_ID
+  -e ImageOS -e ImageVersion)
 # Only the controller needs to register and remove stock-gate temporary worktrees.
 for side in before after; do
   sudo chown -R root:root "$scratch/$side"
-  sandbox+=(--ro-bind "$scratch/$side" "/$side" --bind "$scratch/$side/.git" "/$side/.git")
+  sandbox+=(-v "$scratch/$side:/$side:ro" -v "$scratch/$side/.git:/$side/.git:rw")
 done
 sudo chown root:root "$output"
-sudo bwrap "${sandbox[@]}" -- /bin/bash -eu -c '
-  chmod 1777 /tmp
+docker run "${sandbox[@]}" "$image" /bin/bash -eu -c '
   mkdir -p "/out/report-startup-$3"
   go=/controller/scripts/report-qualification-go
   export PYTHONDONTWRITEBYTECODE=1
