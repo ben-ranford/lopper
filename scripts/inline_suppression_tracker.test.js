@@ -1862,6 +1862,37 @@ test('TypeScript function names and ordinary arithmetic preserve the following c
   ]);
 });
 
+test('Ruby hash labels do not change pattern binding scope', () => {
+  const comment = '# ordinary remainder comment';
+  const arithmetic = '  amount = bound %q; ' + comment;
+  const inScope = [
+    'def measure', '  q = 3', '  [4] in [bound]', '  options = {end: 3}',
+    arithmetic, '  ;', 'end',
+  ].join('\n');
+  const inside = { index: -1 };
+  const comments = [];
+  testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
+    comments.push({ column, text: inScope.slice(index, end) });
+  }, undefined, inside);
+  assert.equal(inside.index, inScope.indexOf('%q;'));
+  assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
+
+  for (const label of ['begin', 'case', 'for']) {
+    const outOfScope = [
+      'def bound(text); text; end', 'def measure', '  [4] in [bound]',
+      '  options = {', '    ' + label + ': 3', '  }', 'end',
+      'text = bound %q;ordinary text;', '# ordinary file comment',
+    ].join('\n');
+    const outside = { index: -1 };
+    const trailingComments = [];
+    testables.scanLexicalSourceComments(outOfScope, 'fixture.rb', ({ index, end, column }) => {
+      trailingComments.push({ column, text: outOfScope.slice(index, end) });
+    }, undefined, outside);
+    assert.equal(outside.index, -1, label);
+    assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], label);
+  }
+});
+
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
   const literal = ['%q!plain text', 'second row', '!'].join('\n');
   const command = `text = identity ${literal};`;
