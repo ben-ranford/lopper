@@ -65,6 +65,14 @@ jobs:
           path: ${{ runner.temp }}/report-results/report-allocations-${{ matrix.channel }}/
           if-no-files-found: error
 
+      - name: Preserve startup receipt and stock benchmark logs if measurement fails
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rehearsal-failure-${{ matrix.channel }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report-results/
+          if-no-files-found: warn
+
   fixtures:
     name: Verifier and source snapshot fixtures
     runs-on: ubuntu-latest
