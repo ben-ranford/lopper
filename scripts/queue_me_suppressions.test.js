@@ -339,6 +339,63 @@ test('literal cat heredocs are data; shell interpreter heredocs and active follo
   assert.throws(() => scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\n"), /unterminated/);
 });
 
+test('strict here-document audit retains real comments and executable or uncertain input', () => {
+  const marker = '# no' + 'lint';
+  const body = `raw; ${marker}`;
+  assert.deepEqual(scan('data.sh', `cat <<E'N'D <<-OTHER\n${body}\nEND\n\t${body}\n\tOTHER\n`), []);
+  assert.deepEqual(scan('data.sh', `cat <<END\n${body}\n$(\nprintf hello; ${marker}\n)\nEND\n: ${marker}\n`).map(({ line }) => line), [4, 7]);
+  for (const opener of ["bash <<'END'", "cat <<'END' | sh", "consumer <<'END'"]) {
+    assert.deepEqual(scan('data.sh', `${opener}\n${body}\nEND\n`).map(({ line }) => line), [2]);
+  }
+  assert.throws(() => scan('data.sh', `cat <<''\n${body}\n`), /unterminated/);
+});
+
+test('immutable-source audit applies here-document distinctions before reaching a conclusion', async () => {
+  const marker = '#no' + 'lint';
+  const literal = `cat <<-PAYLOAD\n\ttext; ${marker}\n\tPAYLOAD\n`;
+  const ok = fixture({ 'build.sh': literal });
+  const evidence = await verifySuppressions(ok.args);
+  assert.equal(evidence.count, 0);
+  assert.equal(evidence.filesScanned, 1);
+
+  const command = `cat <<PAYLOAD\n$(\nprintf text; ${marker}\n)\nPAYLOAD\n`;
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': command }).args), /build\.sh:3/);
+
+  const joinedCommand = 'cat <<PAYLOAD\n$\\\n(\nprintf text; ' + marker + '\n)\nPAYLOAD\n';
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': joinedCommand }).args), /build\.sh:4/);
+
+  const joinedLiteral = 'cat <<PAYLOAD\nhello\\\nworld; ' + marker + '\nPAYLOAD\n';
+  assert.equal((await verifySuppressions(fixture({ 'build.sh': joinedLiteral }).args)).count, 0);
+});
+
+test('nested cases in an unquoted here-document leave the outer arm executable', async () => {
+  const marker = '#no' + 'lint';
+  const body = '$(\ncase b in\na)\ncase b in\nb) :;;\nesac\n;;\n' +
+    'b) printf hello; ' + marker + '\n;;\nesac\n)\n';
+  const command = `cat <<END\n${body}END\n`;
+  const literal = `cat <<'END'\n${body}END\n`;
+  assert.deepEqual(scan('build.sh', command).map(({ line }) => line), [9]);
+  assert.deepEqual(scan('build.sh', literal), []);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': command }).args), /build\.sh:9/);
+  assert.equal((await verifySuppressions(fixture({ 'build.sh': literal }).args)).count, 0);
+});
+
+test('a pending outer here-document does not hide a real comment inside an argument', async () => {
+  const marker = '#no' + 'lint';
+  const source = 'cat <<END "$(\nprintf /dev/null; ' + marker +
+    `\n)"\ndata\nEND\ncat <<'LITERAL'\ntext; ` + marker + '\nLITERAL\n';
+  assert.deepEqual(scan('build.sh', source).map(({ line }) => line), [2]);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), /build\.sh:2/);
+
+  const nested = `cat <<OUTER "$(cat <<'INNER' >/dev/null\ninner\nINNER\nprintf /dev/null; ` +
+    marker + '\n)"\nouter\nOUTER\n';
+  assert.deepEqual(scan('build.sh', nested).map(({ line }) => line), [5]);
+
+  // The outer cat has an argument, so its body remains ambiguous to the queue.
+  const ambiguous = source.replace('data\n', 'data; ' + marker + '\n');
+  assert.deepEqual(scan('build.sh', ambiguous).map(({ line }) => line), [2, 4]);
+});
+
 test('configuration exclusions and unsupported marker syntax remain actionable holds', () => {
   for (const [path, content] of [
     ['.sonarcloud.properties', 'sonar.exclusions=testdata/js/cjs/index.cjs,testdata/js/esm/index.js'],

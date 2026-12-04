@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const test = require('node:test');
 
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
@@ -709,6 +710,128 @@ test('detects case-variant markers inside quoted shell substitutions', async () 
     await trackInlineSuppressions(harness.args);
     assert.equal(harness.calls.created.length, 1);
     assert.ok(harness.calls.created[0].body.includes(line));
+  }
+});
+
+const nestedCaseMarker = '#no' + 'lint';
+const nestedCaseSubstitution = '$(\ncase b in\na)\ncase b in\nb) :;;\nesac\n;;\n' +
+  'b) printf hello; ' + nestedCaseMarker + '\n;;\nesac\n)\n';
+
+test('here-document classification follows ordinary Bash data and command substitution', () => {
+  const marker = '#no' + 'lint';
+  const cases = [
+    [`cat <<END\n${nestedCaseSubstitution}END\n`, 'hello\n', [9]],
+    [`cat <<'END'\n${nestedCaseSubstitution}END\n`, nestedCaseSubstitution, []],
+    [`cat <<'DOC'\ntext;${marker}\nraw ' "\nDOC\n:${' '}${marker}\n`, `text;${marker}\nraw ' "\n`, [5]],
+    [`cat <<DOC\ntext;${marker}\n$(\nprintf sub; ${marker}\n)\nDOC\n`, `text;${marker}\nsub\n`, [4]],
+    [`cat <<DOC\n$(\nprintf sub; # explanation ${marker}\n)\nDOC\n`, "sub\n", [3]],
+    [`cat <<OUTER\n$(\ncat <<'INNER'\nnested;${marker}\nINNER\nprintf done; ${marker}\n)\nOUTER\n`, `nested;${marker}\ndone\n`, [6]],
+    [`cat <<D'O'C <<-END\nignored;${marker}\nDOC\n\tkept;${marker}\n\tEND\n`, `kept;${marker}\n`, []],
+    [`value="$(\ncat <<"END TEXT"\nquoted;${marker}\nEND TEXT\n)"\nprintf '%s\\n' "$value"\n`, `quoted;${marker}\n`, []],
+    [`cat <<END\nliteral;${marker}\nE\\\nND\nprintf '%s\\n' after\n`, `literal;${marker}\nafter\n`, []],
+    [`cat <<''\nliteral;${marker}\n\nprintf '%s\\n' after\n`, `literal;${marker}\nafter\n`, []],
+    [`(\ncat <<END\nsubshell;${marker}\nEND\n)\n(((2 << 1)))${marker}\n: ${marker}\n`, `subshell;${marker}\n`, [6, 7]],
+    [`cat <<< 'literal;${marker}'\nprintf '%s\\n' "$((2 << 1))"\n: ${marker}\n`, `literal;${marker}\n4\n`, [3]],
+  ];
+  for (const [source, stdout, locations] of cases) {
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), stdout, source);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), locations, source);
+  }
+});
+
+test('continued here-document bodies retain potential comments at their physical locations', () => {
+  const marker = '#no' + 'lint';
+  const executable = 'cat <<END\n$\\\n(\nprintf hello; ' + marker + '\n)\nEND\n: ' + marker + '\n';
+  const quoted = "cat <<'END'\n$\\\ntext; " + marker + '\nEND\n';
+  const paired = 'cat <<END\nword\\\\\ntext; ' + marker + '\nEND\n';
+  const delimiter = 'cat <<END\ntext; ' + marker + '\nE\\\nND\n';
+  const literal = 'cat <<END\nhello\\\nworld; ' + marker + '\nEND\n';
+  const nested = 'cat <<OUTER\n$\\\n(\ncat <<\'INNER\'\nleft\\\nright; ' + marker +
+    '\nINNER\nprintf hel\\\nlo; ' + marker + '\n)\nOUTER\n';
+  for (const [source, stdout, locations] of [
+    [executable, 'hello\n', [4, 7]],
+    [quoted, '$\\\ntext; ' + marker + '\n', []],
+    [paired, 'word\\\ntext; ' + marker + '\n', []],
+    [delimiter, 'text; ' + marker + '\n', []],
+    [literal, 'helloworld; ' + marker + '\n', []],
+    [nested, 'leftright; ' + marker + '\nhello\n', [9]],
+  ]) {
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), stdout, source);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), locations, source);
+  }
+});
+
+test('here-document tracker keeps original metadata and exact hunk line', async () => {
+  const bodyLine = 'raw;#no' + 'lint';
+  const comment = 'printf sub;#no' + 'lint rationale=temporary parser mismatch; owner=@security; remove-when=parser fixed';
+  const source = `cat <<END\nunchanged\n${bodyLine}\n$(\n${comment}\n)\nEND\n`;
+  const patch = `@@ -3 +3 @@\n-old-data\n+${bodyLine}\n@@ -5 +5 @@\n-old-command\n+${comment}\n`;
+  const harness = makeHarness({
+    files: [{ filename: 'build.sh', status: 'modified', patch }],
+    fullFileContents: { 'build.sh': source },
+  });
+  await trackInlineSuppressions(harness.args);
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `build.sh:5`/);
+  assert.ok(harness.calls.created[0].body.includes(comment));
+  assert.match(harness.calls.created[0].body, /Owner: @security/);
+});
+
+test('here-document tracker records the later outer case arm from a changed patch', async () => {
+  const literal = 'b) printf hello; ' + nestedCaseMarker;
+  const comment = literal + ' rationale=temporary parser mismatch; owner=@security; remove-when=parser fixed';
+  const source = `cat <<END\n${nestedCaseSubstitution.replace(literal, comment)}END\n` +
+    `cat <<'TEXT'\n${nestedCaseSubstitution}TEXT\n`;
+  const patch = `@@ -9 +9 @@\n-old command\n+${comment}\n@@ -22 +22 @@\n-old data\n+${literal}\n`;
+  const harness = makeHarness({
+    files: [{ filename: 'build.sh', status: 'modified', patch }],
+    fullFileContents: { 'build.sh': source },
+  });
+  await trackInlineSuppressions(harness.args);
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `build.sh:9`/);
+  assert.ok(harness.calls.created[0].body.includes(comment));
+});
+
+test('here-document bodies begin at the newline of their owning command', () => {
+  const marker = '#no' + 'lint';
+  const reviewSource = 'cat <<END "$(\nprintf /dev/null; ' + marker + '\n)"\ndata\nEND\n';
+  const markedBody = reviewSource.replace('data\n', 'data; ' + marker + '\n');
+  const nested = `cat <<OUTER "$(cat <<'INNER' >/dev/null\ninner; ` + marker +
+    '\nINNER\nprintf /dev/null; ' + marker + '\n)"\nouter; ' + marker + '\nOUTER\n';
+  for (const [source, locations] of [[reviewSource, [2]], [markedBody, [2]], [nested, [5]]]) {
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), '', source);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), locations, source);
+  }
+});
+
+test('here-document tracker distinguishes the argument comment from the moved body', async () => {
+  const marker = '#no' + 'lint';
+  const comment = 'printf /dev/null; ' + marker + ' rationale=temporary parser mismatch; owner=@security; remove-when=parser fixed';
+  const literal = 'data; ' + marker;
+  const source = `cat <<END "$(\n${comment}\n)"\n${literal}\nEND\n`;
+  const patch = `@@ -2 +2 @@\n-old command\n+${comment}\n@@ -4 +4 @@\n-old data\n+${literal}\n`;
+  const harness = makeHarness({
+    files: [{ filename: 'build.sh', status: 'modified', patch }],
+    fullFileContents: { 'build.sh': source },
+  });
+  await trackInlineSuppressions(harness.args);
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `build.sh:2`/);
+  assert.ok(harness.calls.created[0].body.includes(comment));
+});
+
+test('incomplete heredocs never make unverified suffix input inert', () => {
+  const marker = ':;#no' + 'lint';
+  for (const opener of ["cat <<'END'", "cat <<''"]) {
+    const source = `${opener}\n${marker}\n`;
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), [2]);
   }
 });
 
