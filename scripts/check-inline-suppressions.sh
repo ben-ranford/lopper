@@ -494,7 +494,7 @@ while IFS= read -r -d '' bundle_file; do
 	fi
 done < <(awk '/^\+\+\+ b\// { f = substr($0, 7); sub(/\t$/, "", f); printf "%s%c", f, 0 }' "$tmp_diff")
 
-node "$ROOT_DIR/scripts/inline_suppression_tracker.js" --scan-local-diff "$tmp_bundle" "$tmp_diff" >"$tmp_matches"
+node "$ROOT_DIR/scripts/inline_suppression_tracker.js" --scan-local-diff <"$tmp_bundle" 3<"$tmp_diff" >"$tmp_matches"
 
 if [[ -s "$tmp_matches" ]]; then
 	echo "Inline suppression markers require tracking metadata in $diff_scope." >&2
