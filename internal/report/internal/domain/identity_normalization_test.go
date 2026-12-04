@@ -160,7 +160,7 @@ func TestVersionlessCanonicalPURLRemovesVersionsButKeepsQualifiers(t *testing.T)
 	}
 }
 
-func TestInvalidPURLInputsRemainUnchangedAndDistinct(t *testing.T) {
+func TestInvalidPURLInputsRemainUnchanged(t *testing.T) {
 	cases := []struct {
 		name, input, wantCanonical, wantVersionless, wantVersion string
 	}{
@@ -260,17 +260,19 @@ func TestInvalidPURLInputsRemainUnchangedAndDistinct(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := CanonicalPURL(tc.input); got != tc.wantCanonical {
-				t.Errorf("CanonicalPURL(%q) = %q, want %q", tc.input, got, tc.wantCanonical)
+				t.Errorf("canonical PURL for %q = %q, want %q", tc.input, got, tc.wantCanonical)
 			}
 			if got := VersionlessCanonicalPURL(tc.input); got != tc.wantVersionless {
-				t.Errorf("VersionlessCanonicalPURL(%q) = %q, want %q", tc.input, got, tc.wantVersionless)
+				t.Errorf("versionless canonical PURL for %q = %q, want %q", tc.input, got, tc.wantVersionless)
 			}
 			if got := PURLVersion(tc.input); got != tc.wantVersion {
-				t.Errorf("PURLVersion(%q) = %q, want %q", tc.input, got, tc.wantVersion)
+				t.Errorf("version in PURL %q = %q, want %q", tc.input, got, tc.wantVersion)
 			}
 		})
 	}
+}
 
+func TestInvalidPURLInputsRemainDistinct(t *testing.T) {
 	for _, pair := range []struct {
 		name  string
 		left  string
