@@ -139,6 +139,9 @@ func parseCompilerGraph(data []byte) (map[string]compilerPackage, error) {
 		if _, exists := result[pkg.ImportPath]; exists || pkg.ImportPath == "" {
 			return nil, fmt.Errorf("empty or duplicate compiler graph package %q", pkg.ImportPath)
 		}
+		if compilerPath(pkg.ImportPath) == "C" {
+			return nil, fmt.Errorf("unexpected compiler package for cgo pseudo-import C")
+		}
 		result[pkg.ImportPath] = pkg
 	}
 }
@@ -184,12 +187,18 @@ func (cs *compilerSide) bindPackage(entry packageRecord) error {
 	}
 	if !ok || pkg.Incomplete || pkg.Error != nil || entry.CompilerPath != compilerPath(entry.Variant) ||
 		pkg.Name != entry.Name || pkg.ForTest != entry.ForTest || moduleGoVersion != entry.ModuleGoVersion ||
-		!sameSet(uniqueGraphImports(pkg.Imports), entry.Imports) ||
 		!maps.Equal(pkg.ImportMap, entry.ImportMap) {
 		return fmt.Errorf("compiler graph and inventory disagree about %q", entry.Variant)
 	}
+	imports, err := cs.linkedCompilerImports(pkg, entry.Inputs)
+	if err != nil {
+		return fmt.Errorf("compiler graph package %q: %w", entry.Variant, err)
+	}
+	if !sameSet(imports, entry.Imports) {
+		return fmt.Errorf("compiler graph and inventory disagree about %q", entry.Variant)
+	}
 	for source, variant := range entry.ImportMap {
-		if source == "" || source == variant || !slices.Contains(entry.Imports, variant) {
+		if source == "" || source == variant || source == "C" || !slices.Contains(entry.Imports, variant) {
 			return fmt.Errorf("invalid source import mapping for %q in %s", source, entry.Variant)
 		}
 	}

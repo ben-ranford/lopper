@@ -16,6 +16,29 @@ type nativeInputAudit struct {
 	Assembly             map[string]map[string]string
 }
 
+// go list includes the cgo pseudo-import in its source imports but emits no
+// package for it. Bind the selected native inputs before projecting Go edges.
+func (cs *compilerSide) linkedCompilerImports(pkg compilerPackage, inputs []inputRecord) ([]string, error) {
+	imports := uniqueGraphImports(pkg.Imports)
+	if !slices.Contains(imports, "C") {
+		return imports, nil
+	}
+	if cs.inventory.Environment["CGO_ENABLED"] != "1" || !pkg.Standard || pkg.Module != nil || len(pkg.CgoFiles) == 0 {
+		return nil, fmt.Errorf("unverified cgo pseudo-import C")
+	}
+	if err := verifyToolchainNativeDirectory(cs.inventory.Environment["GOTOOLDIR"], pkg); err != nil {
+		return nil, err
+	}
+	records, err := nativeRecords(pkg, inputs)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyNativeBytes(pkg.Dir, records); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(imports, func(path string) bool { return path == "C" }), nil
+}
+
 // Opaque native code can use symbols without a Go import. The callback proof
 // admits only toolchain sources and exact assembly audited by the base plan.
 func (cs *compilerSide) verifyNativeInputs(audits map[string]nativeInputAudit) error {

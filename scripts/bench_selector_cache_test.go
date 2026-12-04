@@ -24,17 +24,7 @@ func TestBenchSelectorBuildCacheAcrossTemporaryRoots(t *testing.T) {
 		t.Fatalf("resolve Go executable: %v", err)
 	}
 	script := readConfig(t, "scripts/bench-gate.sh")
-	const sourceStart = `cat > "$benchmark_harness_selector_src" <<'GOEOF';` + "\n"
-	start := strings.Index(script, sourceStart)
-	if start < 0 {
-		t.Fatal("bench-gate selector source heredoc is missing")
-	}
-	start += len(sourceStart)
-	end := strings.Index(script[start:], "\nGOEOF")
-	if end < 0 {
-		t.Fatal("bench-gate selector source heredoc is unterminated")
-	}
-	selectorSource := script[start : start+end]
+	selectorSource := benchmarkSelectorSource(t, script)
 	if !strings.Contains(script, `build -trimpath -o "$benchmark_harness_selector_bin" "$benchmark_harness_selector_src"`) {
 		t.Fatal("bench-gate selector build must use -trimpath")
 	}
@@ -85,4 +75,19 @@ func TestBenchSelectorBuildCacheAcrossTemporaryRoots(t *testing.T) {
 	if !hasGoCompilerInvocation(changedOutput) {
 		t.Fatalf("changed selector source reused stale compiled output; -x output:\n%s", changedOutput)
 	}
+}
+
+func benchmarkSelectorSource(t *testing.T, script string) string {
+	t.Helper()
+	const sourceStart = `cat > "$benchmark_harness_selector_src" <<'GOEOF';` + "\n"
+	start := strings.Index(script, sourceStart)
+	if start < 0 {
+		t.Fatal("bench-gate selector source heredoc is missing")
+	}
+	start += len(sourceStart)
+	end := strings.Index(script[start:], "\nGOEOF")
+	if end < 0 {
+		t.Fatal("bench-gate selector source heredoc is unterminated")
+	}
+	return script[start : start+end]
 }

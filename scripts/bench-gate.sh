@@ -661,7 +661,7 @@ func runInitializationInventory(args []string, graph io.Reader, output io.Writer
 	if err != nil {
 		return err
 	}
-	order, reachable, err := initPackageSchedule(packages, inventory.Package+".test")
+	order, reachable, err := initPackageSchedule(packages, inventory.Package+".test", inventory.Environment)
 	if err != nil {
 		return err
 	}
@@ -716,11 +716,14 @@ func readInitGraph(input io.Reader) (map[string]*initGraphPackage, error) {
 		if pkg.ImportPath == "" || packages[pkg.ImportPath] != nil {
 			return nil, fmt.Errorf("missing or duplicate Go test package variant %q", pkg.ImportPath)
 		}
+		if initCompilerPath(pkg.ImportPath) == "C" {
+			return nil, fmt.Errorf("unexpected compiler package for cgo pseudo-import C")
+		}
 		packages[pkg.ImportPath] = &pkg
 	}
 }
 
-func initPackageSchedule(packages map[string]*initGraphPackage, testMain string) ([]*initGraphPackage, map[string]*initGraphPackage, error) {
+func initPackageSchedule(packages map[string]*initGraphPackage, testMain string, environment initEnvironment) ([]*initGraphPackage, map[string]*initGraphPackage, error) {
 	main := packages[testMain]
 	if main == nil || main.Name != "main" || main.ForTest != "" {
 		return nil, nil, fmt.Errorf("generated test main %q missing", testMain)
@@ -742,6 +745,9 @@ func initPackageSchedule(packages map[string]*initGraphPackage, testMain string)
 			return nil, nil, fmt.Errorf("ambiguous linked variants of %q", path)
 		}
 		if err := validateInitImportMap(pkg); err != nil {
+			return nil, nil, err
+		}
+		if err := normalizeInitCgoImports(pkg, environment); err != nil {
 			return nil, nil, err
 		}
 		reachable[path] = pkg
@@ -777,11 +783,40 @@ func initPackageSchedule(packages map[string]*initGraphPackage, testMain string)
 
 func validateInitImportMap(pkg *initGraphPackage) error {
 	for source, variant := range pkg.ImportMap {
-		if source == "" || source == variant || !slices.Contains(pkg.Imports, variant) {
+		if source == "" || source == variant || source == "C" || variant == "C" || !slices.Contains(pkg.Imports, variant) {
 			return fmt.Errorf("invalid source import mapping for %q in %s", source, pkg.ImportPath)
 		}
 	}
 	return nil
+}
+
+func normalizeInitCgoImports(pkg *initGraphPackage, environment initEnvironment) error {
+	if !slices.Contains(pkg.Imports, "C") {
+		return nil
+	}
+	if environment.CGO_ENABLED != "1" || !pkg.Standard || pkg.Module != nil || len(pkg.CgoFiles) == 0 ||
+		!initToolchainPackageDirectory(environment.GOTOOLDIR, pkg) {
+		return fmt.Errorf("unverified cgo pseudo-import C in %s", pkg.ImportPath)
+	}
+	// The compiler reports C as a source import, but it has no package or
+	// initializer. The raw compiler graph and the native inputs stay in evidence.
+	pkg.Imports = slices.DeleteFunc(pkg.Imports, func(path string) bool { return path == "C" })
+	return nil
+}
+
+func initToolchainPackageDirectory(toolDir string, pkg *initGraphPackage) bool {
+	if !fs.ValidPath(pkg.ImportPath) || pkg.ImportPath == "." || !filepath.IsAbs(pkg.Dir) {
+		return false
+	}
+	source, err := filepath.EvalSymlinks(filepath.Join(toolDir, "..", "..", "..", "src"))
+	if err != nil {
+		return false
+	}
+	expected, expectedErr := filepath.EvalSymlinks(filepath.Join(source, filepath.FromSlash(pkg.ImportPath)))
+	actual, actualErr := filepath.EvalSymlinks(pkg.Dir)
+	rel, relErr := filepath.Rel(source, expected)
+	return expectedErr == nil && actualErr == nil && relErr == nil &&
+		filepath.IsLocal(rel) && rel != "." && expected == actual
 }
 
 func initDependenciesReady(pkg *initGraphPackage, initialized map[string]bool) bool {
