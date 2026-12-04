@@ -454,6 +454,15 @@ test('function case comments in expanding heredocs retain the physical queue row
   assert.deepEqual(scan('fixture.sh', source).map(({ line }) => line), [5]);
 });
 
+test('the queue holds unsupported keyword functions in expanding heredocs', () => {
+  const marker = '# shellcheck disable=SC2016';
+  const body = '$(\nfunction render { case b in\na) :;;\nb) printf ready; ' + marker + '\n;;\nesac; }; render\n)\n';
+  assert.throws(() => scan('fixture.sh', 'cat <<END\n' + body + 'END\n'), /unsupported heredoc/);
+  assert.deepEqual(scan('fixture.sh', "cat <<'END'\n" + body + 'END\n'), []);
+  const inlineClose = "cat <<END\n$(printf '%s' function)\nliteral; " + marker + "\nEND\n";
+  assert.deepEqual(scan('fixture.sh', inlineClose), []);
+});
+
 test('a legacy arithmetic shift does not consume a following source row', () => {
   const marker = '# shellcheck disable=SC2016';
   const prior = ': $[3 << true ]\nprintf ready; ' + marker + '\ntrue\n';

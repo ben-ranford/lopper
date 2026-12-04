@@ -288,17 +288,19 @@ function endShellCase(frame) {
   frame.enclosingCase = frame.enclosingCase?.parent;
 }
 
-function unsupportedTimedHereCase(content, index, frame, state) {
-  return frame.word === 'time' && frame.commandStart && frame.wordEligible &&
-    frame.caseMode !== 'word' && !shellInCasePattern(frame) && content !== undefined &&
-    /^[ \t]+(?:-p[ \t]+)?case(?:[ \t]|$)/.test(content.slice(index)) &&
-    inExpandingHereDocument(state);
+function unsupportedHereCommand(content, index, frame, state) {
+  if (frame.word !== 'function' && frame.word !== 'time') return false;
+  if (!frame.commandStart || !frame.wordEligible || frame.caseMode === 'word' ||
+      shellInCasePattern(frame) || !inExpandingHereDocument(state)) return false;
+  if (frame.word === 'function') return true;
+  return content !== undefined &&
+    /^[ \t]+(?:-p[ \t]+)?case(?:[ \t]|$)/.test(content.slice(index));
 }
 
 function finishShellWord(state, content, index) {
   const frame = shellCurrentCommandFrame(state);
   if (!frame || (!frame.word && frame.wordEligible)) return;
-  if (unsupportedTimedHereCase(content, index, frame, state)) state.unresolvedHereDocument = true;
+  if (unsupportedHereCommand(content, index, frame, state)) state.unresolvedHereDocument = true;
   if (frame.word === 'case' && frame.commandStart && frame.wordEligible && !shellInCasePattern(frame)) startShellCase(frame);
   else if (frame.word === 'in' && frame.caseMode === 'word') frame.caseMode = 'pattern';
   else if (shellWordClosesCase(frame)) endShellCase(frame);

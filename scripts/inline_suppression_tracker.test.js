@@ -746,6 +746,25 @@ test('here-document classification follows ordinary Bash data and command substi
   }
 });
 
+test('keyword function heredocs keep evidence and ordinary data controls', () => {
+  const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
+    input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+  });
+  const marker = '#no' + 'lint';
+  const render = '$(\nfunction render { case b in\na) :;;\nb) printf ready; # ordinary comment\n;;\nesac; }; render\n)\n';
+  const literal = 'function render { :; } # ordinary comment\n';
+  for (const [source, stdout, rows] of [
+    ['cat <<END\n' + render + 'END\n', 'ready\n', [5]],
+    ["cat <<'END'\n" + render + 'END\n', render, []],
+    ['cat <<END\n' + literal + 'END\n', literal, []],
+    ["cat <<END\n$(printf '%s' function)\n" + literal + 'END\n', 'function\n' + literal, []],
+    ['cat <<END\n' + render.replace('function render', 'render()') + 'END\n', 'ready\n', [5]],
+  ]) {
+    assert.equal(run(source), stdout);
+    assert.deepEqual(testables.scanFullFileMarkers(source.replace('# ordinary comment', marker), 'build.sh'), rows);
+  }
+});
+
 test('legacy Bash shifts keep comments and allow real following heredocs', () => {
   const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
     input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
