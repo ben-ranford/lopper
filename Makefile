@@ -1,4 +1,4 @@
-.PHONY: format fmt format-check gostyle lint reuse-check actionlint shellcheck mod-check feature-flag feature-flag-graduate feature-flag-check dup-check suppression-check safeio-read-check github-actions-pinning github-actions-runners automation-examples release-automation-check managed-output-check automation-integrity security vuln-check test test-lockfiledrift-head vscode-release-notes-check cyclonedx-schema-check test-leaks test-leaks-lockfiledrift-head test-race test-race-lockfiledrift-head stave-ui-check bench-mem bench-delta bench-gate cov cov-produce cov-check cov-lockfiledrift-head benchdelta-cov build manpage ci ci-tests ci-checks smoke demos demos-check mem-profiles release clean toolchain-check toolchain-install toolchain-install-macos toolchain-install-linux print-gosec-version tools-install setup hooks-install hooks-uninstall sync-version vscode-extension-install vscode-extension-compile vscode-extension-test vscode-extension-package
+.PHONY: format fmt format-check gostyle lint reuse-check actionlint shellcheck mod-check feature-flag feature-flag-graduate feature-flag-check dup-check suppression-check safeio-read-check github-actions-pinning github-actions-runners automation-examples release-automation-check managed-output-check automation-integrity security vuln-check test test-lockfiledrift-head vscode-release-notes-check cyclonedx-schema-check test-leaks test-leaks-lockfiledrift-head test-race test-race-lockfiledrift-head stave-ui-check bench-mem bench-delta bench-gate cov cov-produce cov-check cov-lockfiledrift-head benchdelta-cov build manpage ci ci-tests ci-checks smoke demos demos-check mem-profiles release clean toolchain-check toolchain-install toolchain-install-macos toolchain-install-linux print-gosec-version tools-install setup hooks-install hooks-repair hooks-uninstall sync-version vscode-extension-install vscode-extension-compile vscode-extension-test vscode-extension-package
 
 BINARY_NAME ?= lopper
 CMD_PATH ?= ./cmd/lopper
@@ -496,6 +496,7 @@ hooks-install:
 			[ -x "$$managed_hook" ] || { echo "Managed pre-commit hook is not executable: $$managed_hook" >&2; exit 1; }; \
 			install_started=0; refresh_hook; exit 0; \
 		else \
+			read_preflight_git git hash-object --no-filters -- "$$source_hook"; reviewed_digest="$$preflight_git_output"; \
 			staging_dir="$$(preflight_mktemp -d "$$managed_dir/pre-commit.XXXXXX")"; tmp_hook="$$staging_dir/pre-commit"; \
 			cp "$$source_hook" "$$tmp_hook"; chmod 755 "$$tmp_hook"; \
 			if ! ln "$$tmp_hook" "$$managed_dir" 2>/dev/null; then mv -n "$$tmp_hook" "$$managed_dir"; [ ! -e "$$tmp_hook" ] || { echo "Concurrent managed hook publication; leaving existing hook untouched" >&2; exit 1; }; fi; \
@@ -505,7 +506,13 @@ hooks-install:
 		if [ "$$value" != "$$managed_dir" ]; then \
 			echo "Unable to activate managed core.hooksPath" >&2; exit 1; \
 		fi; \
+		read_preflight_git git hash-object --no-filters -- "$$managed_hook"; \
+		[ "$$preflight_git_output" = "$$reviewed_digest" ] || { echo "Installed hook differs from the reviewed source" >&2; exit 1; }; \
+		run_preflight_git git config --local --replace-all lopper.managedHookLocation "$$reviewed_digest:$$managed_dir"; \
 		install_completed=1; echo "Installed full-CI pre-commit hook at $$managed_hook"
+
+hooks-repair:
+	@python3 -I scripts/repair-hook-location.py
 
 hooks-uninstall:
 	@set -eu; \
@@ -533,6 +540,7 @@ hooks-uninstall:
 			managed_pattern="$$(printf '%s\n' "$$managed_dir" | LC_ALL=C sed 's/[][\\.^$$*+?(){}|]/\\&/g')"; \
 			run_preflight_git git config --local --unset-all core.hooksPath "^($$managed_pattern|\.githooks)$$" || { status=$$?; [ "$$status" -eq 5 ] || exit "$$status"; }; \
 			;; esac; \
+		run_preflight_git git config --local --unset-all lopper.managedHookLocation || { status=$$?; [ "$$status" -eq 5 ] || exit "$$status"; }; \
 		echo "Removed managed core.hooksPath hook configuration"; \
 		sh scripts/cleanup-hook-snapshot.sh --managed-dir "$$managed_dir" --common-dir "$$common_dir" --git-dir "$$git_dir"
 

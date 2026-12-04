@@ -14,6 +14,7 @@ import tempfile
 
 
 KEY = "core.hooksPath"
+LOCATION = "lopper.managedHookLocation"
 CHECKOUT_HOOKS = ".githooks"
 GENERATION = re.compile(r"snapshot-[a-z0-9_]{8}")
 CANCELLED = 0
@@ -33,11 +34,12 @@ def verify_active():
         raise RefreshError(f"refresh interrupted by signal {CANCELLED}")
 
 
-def git(*args, missing_ok=False):
+def git(*args, missing_ok=False, input_data=None):
     env = dict(os.environ)
     for key in ("GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
         env.pop(key, None)
-    completed = subprocess.run(["git", *map(str, args)], env=env, stdin=subprocess.DEVNULL,
+    stdin = subprocess.DEVNULL if input_data is None else None
+    completed = subprocess.run(["git", *map(str, args)], env=env, stdin=stdin, input=input_data,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
     if completed.returncode == 0:
         return completed.stdout
@@ -172,6 +174,43 @@ def stage_activation(candidate, selected):
         raise RefreshError("candidate config does not select the new hook")
 
 
+def location_receipt(contents, directory):
+    # Hash the same immutable bytes sent to the new executable. Git chooses
+    # the repository's object format.
+    digest = git("hash-object", "--stdin", input_data=contents).decode("ascii").strip()
+    return f"{digest}:{directory}"
+
+
+def set_location(config, receipt):
+    git("config", "--file", config, "--no-includes", "--replace-all", LOCATION, receipt)
+
+
+def refresh_location_receipt(config, selected, contents, check):
+    receipt = location_receipt(contents, selected)
+    recorded = git("config", "--file", config, "--no-includes", "--null", "--get-all",
+                   LOCATION, missing_ok=True)
+    if recorded != os.fsencode(receipt) + b"\0":
+        edit_selected(config, selected, selected, lambda candidate: set_location(candidate, receipt), check)
+
+
+def retire_owned_selection(candidate, config, selected, contents):
+    record = git("config", "--file", candidate, "--no-includes", "--null", "--get-all",
+                 LOCATION, missing_ok=True)
+    if record != os.fsencode(location_receipt(contents, selected)) + b"\0":
+        return
+    direct = git("config", "--file", candidate, "--no-includes", "--null", "--get-all",
+                 KEY, missing_ok=True)
+    encoded = os.fsencode(selected)
+    if direct is None or direct.split(b"\0")[:-1].count(encoded) != 1:
+        return
+    # An include can select the same string without proving the direct entry owns the selection.
+    active = git("config", "--null", "--show-origin", "--get", KEY)
+    origin, _, effective = active.partition(b"\0")
+    if (effective == encoded + b"\0" and origin.startswith(b"file:") and
+            os.path.samefile(os.fsdecode(origin[5:]), config)):
+        git("config", "--file", candidate, "--no-includes", "--fixed-value", "--unset", KEY, selected)
+
+
 def new_generation(managed):
     while True:
         directory = managed / ("snapshot-" + secrets.token_hex(4))
@@ -194,14 +233,20 @@ def refresh(local, effective):
     if os.name != "nt" and not prior_record[0].st_mode & 0o111:
         raise RefreshError(f"installed hook is not executable: {prior}")
     _, source_contents = regular_contents(Path(CHECKOUT_HOOKS) / "pre-commit")
-    if local == effective == old_dir.as_posix() and prior_record[1] == source_contents:
-        return old_dir.as_posix()
 
     def check():
         verify_file(prior, prior_record, "installed hook")
 
+    config = common / "config"
+    if local == effective == old_dir.as_posix() and prior_record[1] == source_contents:
+        refresh_location_receipt(config, local, source_contents, check)
+        return local
+
     def edit(candidate):
+        if local == effective == old_dir.as_posix():
+            retire_owned_selection(candidate, config, local, prior_record[1])
         stage_activation(candidate, selected)
+        set_location(candidate, receipt)
 
     verify_active()
     directory = new_generation(managed)
@@ -210,6 +255,7 @@ def refresh(local, effective):
     committed = False
     identity = None
     try:
+        receipt = location_receipt(source_contents, selected)
         with hook.open("xb") as output:
             identity = os.fstat(output.fileno())
             output.write(source_contents)
@@ -219,7 +265,15 @@ def refresh(local, effective):
             os.fsync(output.fileno())
         if os.name != "nt":
             allow_generation_traversal(directory, managed)
-        edit_selected(common / "config", local, effective, edit, check)
+        published = regular_contents(hook)
+        if published[1] != source_contents:
+            raise RefreshError("published hook differs from the reviewed source")
+
+        def check_generation():
+            check()
+            verify_file(hook, published, "published hook")
+
+        edit_selected(config, local, effective, edit, check_generation)
         committed = True
         check()
         verify_active()
@@ -260,6 +314,8 @@ def uninstall(local):
             path = os.fsdecode(encoded)
             if path == CHECKOUT_HOOKS or managed_path(Path(path), managed):
                 git("config", "--file", candidate, "--fixed-value", "--unset-all", KEY, path)
+        if git("config", "--file", candidate, "--no-includes", "--get", LOCATION, missing_ok=True) is not None:
+            git("config", "--file", candidate, "--no-includes", "--unset-all", LOCATION)
 
     edit_selected(common / "config", local, effective, edit, verify_active)
     verify_active()
