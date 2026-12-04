@@ -106,7 +106,7 @@ def checked_inputs(checkout, revision):
 def probe_sources(moved):
     imports = []
     for name, (directory, package, function) in OWNERS.items():
-        source = (PROBES / name).read_text(encoding="utf-8")
+        source = (PROBES / f"{name}.txt").read_text(encoding="utf-8")
         if moved:
             imports.append(f'\n\t"{REPORT}/{directory}"')
             yield f"{REPORT_PATH}/{directory}/zz_lopper_qualification_{name}", source
@@ -117,7 +117,7 @@ def probe_sources(moved):
                                 lambda match: BASE_SYMBOLS[match.group()], source)
             yield f"{REPORT_PATH}/zz_lopper_qualification_{name}", source
 
-    test = (PROBES / "report_test.go").read_text(encoding="utf-8")
+    test = (PROBES / "report_test.go.txt").read_text(encoding="utf-8")
     if moved:
         test = test.replace("\nimport (", "\nimport (" + "".join(imports), 1)
         for _, package, function in OWNERS.values():
