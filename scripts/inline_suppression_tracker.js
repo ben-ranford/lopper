@@ -1265,7 +1265,8 @@ function rubyBindingSlashEnd(content, index, state) {
   return end;
 }
 
-function rubyUnboundedCommand(content, { index, startOfLine }, state) {
+function rubyUnboundedBindingLiteral(content, { index, startOfLine }, state) {
+  if (content[index] === '/' && rubyValueContext(content, index)) return true;
   if (content[index] === '/' && /\s/u.test(content[index + 1] ?? ' ')) return false;
   const start = Math.max(startOfLine, index - 128);
   const prefix = content.slice(start, index);
@@ -1287,9 +1288,8 @@ function rubyBindingCommandEnd(content, position, state) {
   const { index } = position;
   const end = content[index] === '/' ? rubyBindingSlashEnd(content, index, state)
     : escapedLiteralEnd(content, index, false, true);
-  if (end !== undefined || !rubyUnboundedCommand(content, position, state)) return end;
-  // Abandon optional binding evidence when the existing bounded scanner
-  // cannot distinguish the rest of a command from executable source.
+  if (end !== undefined || !rubyUnboundedBindingLiteral(content, position, state)) return end;
+  // The bounded scanner cannot establish the rest of the literal as data.
   stopRubyBindingEvidence(position, content.length);
   return content.length;
 }

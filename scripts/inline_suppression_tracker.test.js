@@ -1997,17 +1997,20 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
   assert.equal(observer.index, source.indexOf('%q;'));
   assert.deepEqual(data, [literal]);
 
-  const sameLine = [
-    '[4] in [bound]', 'q = 3', remainder, ';',
-    'amount = bound %q; text = %x(ordinary words); # NO' + 'SONAR', ';',
-  ].join('\n');
-  const stopped = { index: -1 };
-  const promoted = [];
-  testables.scanLexicalSourceComments(sameLine, 'fixture.rb', ({ line }) => {
-    if (stopped.operatorLine === line) promoted.push(line);
-  }, undefined, stopped);
-  assert.deepEqual(promoted, [3]);
-  assert.deepEqual(testables.scanFullFileMarkers(sameLine, 'fixture.rb'), [3, 5]);
+  const cutoffs = [
+    [['amount = bound %q; text = %x(ordinary words); # NO' + 'SONAR', ';'], 5],
+    [['value = /plain words', 'another row/', '[4] in [bound]', remainder, ';'], 8],
+  ];
+  for (const [suffix, laterComment] of cutoffs) {
+    const text = ['[4] in [bound]', 'q = 3', remainder, ';', ...suffix].join('\n');
+    const stopped = { index: -1 };
+    const promoted = [];
+    testables.scanLexicalSourceComments(text, 'fixture.rb', ({ line }) => {
+      if (stopped.operatorLine === line) promoted.push(line);
+    }, undefined, stopped);
+    assert.deepEqual(promoted, [3], suffix[0]);
+    assert.deepEqual(testables.scanFullFileMarkers(text, 'fixture.rb'), [3, laterComment]);
+  }
 });
 
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
