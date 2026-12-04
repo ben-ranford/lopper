@@ -176,7 +176,7 @@ class PolicyPathTests(unittest.TestCase):
                 self.assertTrue(policy.is_policy_path(path))
 
     def test_suppression_execution_and_producer_paths_require_review(self):
-        for path in ("scripts/reuse_suppression.js", "scripts/suppression_provenance.js",
+        for path in ("scripts/reuse_suppression.js", "scripts/reuse_suppression_locator.js", "scripts/suppression_provenance.js",
                      "scripts/inline_suppression_tracker.js", "scripts/check-inline-suppressions.sh"):
             with self.subTest(path=path):
                 self.assertTrue(policy.is_policy_path(path))

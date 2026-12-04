@@ -9,6 +9,7 @@ const WORKFLOW_PATH = '.github/workflows/ci.yml';
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 15000;
 const PAGE_SIZE = 100;
+const { JOB_NAME: stableLocator, artifactStepID } = require('./reuse_suppression_locator');
 const LOCATOR_PREFIX = 'suppression-artifact-';
 const PRODUCER_JOB = 'verify-checks';
 const ARTIFACT_WINDOW_FAILURE = 'Suppression provenance: artifact is outside the selected producer attempt';
@@ -203,9 +204,9 @@ async function latestProducer(github, repo, snapshot, previous) {
 
 function locatorID(job, run) {
   requireEvidence(typeof job.name === 'string', 'invalid job name');
-  if (!job.name.startsWith(LOCATOR_PREFIX)) return undefined;
+  if (job.name !== stableLocator && !job.name.startsWith(LOCATOR_PREFIX)) return undefined;
   const match = /^suppression-artifact-([1-9]\d*)$/.exec(job.name);
-  const id = match && Number(match[1]);
+  const id = job.name === stableLocator ? artifactStepID(job) : match && Number(match[1]);
   requireEvidence(positiveID(id), 'invalid artifact locator');
   requireEvidence(job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === run.head_sha, 'locator producer mismatch');
   requireEvidence(job.status === 'completed' && job.conclusion === 'success', 'artifact locator is not successful');
