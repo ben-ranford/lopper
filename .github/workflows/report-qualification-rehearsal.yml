@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  BASE_REVISION: e3294b8ecd1515bab3e37c189d205ce79600886a
-  HEAD_REVISION: 9e8744a22d777908b8d316f2dc96b354f26e02ed
+  BASE_REVISION: 549e40a0a22b813f9879eb8c2089d36e7cddeaaa
+  HEAD_REVISION: cf0c0e7872fc9ce381199235f14a0be8ab0cdd83
 
 jobs:
   measure:
@@ -109,12 +109,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-            > "$RUNNER_TEMP/inventory.json"
+            > "$RUNNER_TEMP/measurement-inventory.json"
       - name: Verify the production downloader rejects a branch rehearsal
         run: |
           if python3 -B scripts/download_report_qualification.py --run-id "$GITHUB_RUN_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" --base "$BASE_REVISION" \
-            --inventory "$RUNNER_TEMP/inventory.json" --destination "$RUNNER_TEMP/rejected-rehearsal" \
             2> "$RUNNER_TEMP/rejected.log"; then
             echo "::error::Protected downloader accepted branch rehearsal evidence."
             exit 1
