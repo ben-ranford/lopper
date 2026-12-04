@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  BASE_REVISION: b58697b0ca2d08d3960d9e69397c7f5f2029129d
-  HEAD_REVISION: e3c1c8a9734814aef40ac9aa414472b86f0daee7
+  BASE_REVISION: e3294b8ecd1515bab3e37c189d205ce79600886a
+  HEAD_REVISION: 9e8744a22d777908b8d316f2dc96b354f26e02ed
 
 jobs:
   measure:
@@ -104,13 +104,18 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Verify the production downloader rejects a branch rehearsal
+      - name: Read the current run's artifact inventory from GitHub
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            > "$RUNNER_TEMP/inventory.json"
+      - name: Verify the production downloader rejects a branch rehearsal
+        run: |
           if python3 -B scripts/download_report_qualification.py --run-id "$GITHUB_RUN_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" --base "$BASE_REVISION" \
-            --destination "$RUNNER_TEMP/rejected-rehearsal" 2> "$RUNNER_TEMP/rejected.log"; then
+            --inventory "$RUNNER_TEMP/inventory.json" --destination "$RUNNER_TEMP/rejected-rehearsal" \
+            2> "$RUNNER_TEMP/rejected.log"; then
             echo "::error::Protected downloader accepted branch rehearsal evidence."
             exit 1
           fi
