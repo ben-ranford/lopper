@@ -719,6 +719,17 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       'literal end`; end',
       hash,
     ], found: [2, 5, 10] },
+    { file: 'ruby-boolean-control-keeps-pattern-binding-local.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe; true && if true; end; [4] in [decoy]; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'def alternate; false || if true; end; [4] in [decoy]; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5, 9] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {

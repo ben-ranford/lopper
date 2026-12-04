@@ -1317,12 +1317,20 @@ function rubyPatternModulo(content, index, ruby) {
     rubyHasPatternLocal(ruby, operand.name);
 }
 
+function rubyFollowsBooleanOperator(content, index) {
+  let end = index;
+  while (/[ \t]/.test(content[end - 1] ?? '')) end -= 1;
+  const operator = content.slice(Math.max(0, end - 2), end);
+  return operator === '&&' || operator === '||';
+}
+
 function startsRubyControl(content, index, word, ruby) {
   if (word === 'begin' || word === 'case') return true;
   const branch = RUBY_CONTROL_BRANCHES.has(ruby.operand?.name) &&
     /^[ \t]*$/.test(content.slice(ruby.operand.end, index));
   return RUBY_CONTROL_WORDS.has(word) &&
-    (branch || rubyValueContext(content, index) || /^[ \t]*$/.test(content.slice(ruby.statementStart, index)));
+    (branch || rubyFollowsBooleanOperator(content, index) || rubyValueContext(content, index) ||
+      /^[ \t]*$/.test(content.slice(ruby.statementStart, index)));
 }
 
 function opensRubyDoScope(ruby) {

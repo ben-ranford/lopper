@@ -138,6 +138,16 @@ func TestInlineSuppressionCheckPreservesRubyBacktickTokens(t *testing.T) {
 	})
 }
 
+func TestInlineSuppressionCheckKeepsRubyBooleanBindingsLocal(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	source := "def decoy(text = nil); text; end\n" +
+		"def probe; true && if true; end; [4] in [decoy]; end\n" +
+		"text = decoy %q!'\n!;\n" + annotation + "\n"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"boolean.rb", source, []int{5}},
+	})
+}
+
 func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
 	t.Helper()
 	repo := newInlineSuppressionRepo(t)
