@@ -73,9 +73,12 @@ def stock_samples(raw):
         if line.startswith("pkg: "):
             package = line[5:]
         elif line.startswith("Benchmark"):
-            match = re.fullmatch(r"(Benchmark\w+)(?:-\d+)?\s+[1-9]\d*\s+.+\s+\d+ B/op\s+\d+ allocs/op\s*", line)
-            require(match is not None, "invalid stock benchmark row")
-            rows[package, match[1]] += 1
+            fields = line.split()
+            require(len(fields) == 8 and fields[3::2] == ["ns/op", "B/op", "allocs/op"], "invalid stock benchmark row")
+            require(fields[1].isascii() and fields[1].isdecimal() and int(fields[1]) > 0, "invalid iteration count")
+            name, _, cores = fields[0].partition("-")
+            require(not cores or cores.isdecimal(), "invalid benchmark processor count")
+            rows[package, name] += 1
     require(rows == EXPECTED_SAMPLES, "wrong package, benchmark or number of samples")
 
 
@@ -147,7 +150,7 @@ def verify_channel(args, channel, expected, inputs):
         "channel": channel, "buildChannel": CHANNELS[channel], "startupSHA256": hashlib.sha256(raw).hexdigest(),
         "toolchain": profile,
     })
-    require(isinstance(receipt["version"], str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", receipt["version"]),
+    require(isinstance(receipt["version"], str) and re.fullmatch(r"\d+(?:\.\d+)*", receipt["version"], re.ASCII),
             "invalid runner image version")
     results = verify_files(directory, receipt["resultsSHA256"])
     for side in ("base", "head"):

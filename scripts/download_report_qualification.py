@@ -5,13 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import subprocess
-import tempfile
 import zipfile
 
 from verify_report_qualification import CHANNELS, FILES, require
 
-REPOSITORY = "ben-ranford/lopper"
 MAX_BYTES = 16 * 1024 * 1024
 
 
@@ -29,30 +26,29 @@ def extract(archive, directory, expected):
                 output.write(data)
 
 
-def download(artifact, destination, files):
+def archive_identity(artifact):
     artifact_id = artifact["id"]
     digest = artifact["digest"]
     require(type(artifact_id) is int and artifact_id > 0, "invalid artifact ID")
     require(isinstance(digest, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", digest), "invalid artifact digest")
     require(0 < artifact["size_in_bytes"] <= MAX_BYTES, "archive exceeds size limit")
-    with tempfile.TemporaryFile() as archive:
-        subprocess.run(["gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip"],
-                       stdout=archive, check=True, timeout=120)
-        require(archive.tell() == artifact["size_in_bytes"], "archive download size differs")
-        archive.seek(0)
-        require("sha256:" + hashlib.file_digest(archive, "sha256").hexdigest() == digest, "archive digest differs")
-        archive.seek(0)
-        extract(archive, destination, files)
     return {"artifact_id": artifact_id, "sha256": digest.removeprefix("sha256:")}
+
+
+def verify_archive(path, directory, files, identity, size):
+    require(path.stat().st_size == size, "archive download size differs")
+    with path.open("rb") as archive:
+        require(hashlib.file_digest(archive, "sha256").hexdigest() == identity["sha256"], "archive digest differs")
+        archive.seek(0)
+        extract(archive, directory, files)
 
 
 def collect(args):
     require(args.run_id > 0 and args.attempt > 0, "invalid workflow run or attempt")
-    pages = json.loads(subprocess.check_output([
-        "gh", "api", "--paginate", "--slurp", f"repos/{REPOSITORY}/actions/runs/{args.run_id}/artifacts?per_page=100",
-    ], timeout=120))
+    pages = json.loads(args.inventory.read_bytes())
     inventory = [artifact for page in pages for artifact in page["artifacts"]]
-    args.destination.mkdir()
+    if args.archives is not None:
+        args.destination.mkdir()
     receipts = {}
     for channel in CHANNELS:
         for kind, files in (("startup", {"report-startup.json"}), ("allocations", FILES | {"runner.json"})):
@@ -64,7 +60,12 @@ def collect(args):
             run = artifact["workflow_run"]
             require(run["id"] == args.run_id and run["head_sha"] == args.base and run["head_branch"] == "main",
                     "unexpected source run for measurement artifact")
-            receipts[folder] = download(artifact, args.destination / folder, files)
+            identity = archive_identity(artifact)
+            receipts[folder] = identity
+            if args.archives is not None:
+                path = args.archives / f"{identity['artifact_id']}.zip"
+                verify_archive(path, args.destination / folder, files, identity, artifact["size_in_bytes"])
+    require(len({record["artifact_id"] for record in receipts.values()}) == len(receipts), "duplicate artifact ID")
     return receipts
 
 
@@ -73,5 +74,7 @@ if __name__ == "__main__":
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--attempt", type=int, required=True)
     parser.add_argument("--base", required=True)
+    parser.add_argument("--inventory", type=Path, required=True)
+    parser.add_argument("--archives", type=Path)
     parser.add_argument("--destination", type=Path, required=True)
     print(json.dumps(collect(parser.parse_args()), indent=2, sort_keys=True))

@@ -7,14 +7,7 @@ import re
 import stat
 import subprocess
 
-from report_qualification_sandbox import UNPRIVILEGED
-
-NATIVE_FILES = ("CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles", "FFiles",
-                "SFiles", "SwigFiles", "SwigCXXFiles", "SysoFiles")
-CGO_OPTIONS = ("CgoCFLAGS", "CgoCPPFLAGS", "CgoCXXFLAGS", "CgoFFLAGS", "CgoLDFLAGS", "CgoPkgConfig")
-LIST_FIELDS = ("ImportPath", "Imports", "ImportMap", "ForTest", "Dir", "Name", "Standard",
-               "Module", "Error", "Incomplete", "GoFiles", "EmbedFiles", "DefaultGODEBUG",
-               *NATIVE_FILES, *CGO_OPTIONS)
+from report_qualification_sandbox import CGO_OPTIONS, NATIVE_FILES, STARTUP_LIST, UNPRIVILEGED
 UNIX = "golang.org/x/sys/unix"
 UNIX_MODULE = "golang.org/x/sys"
 UNIX_VERSION = "v0.50.0"
@@ -149,7 +142,7 @@ def startup_inventory(command, go, checkout, environment, report, flags, overlay
     goroot = Path(command([go, "env", "GOROOT"], checkout, environment).strip()).resolve(strict=True)
     module_cache = Path(environment["GOMODCACHE"])
     test_main = report + ".test"
-    raw = command([go, "list", "-deps", "-test", "-json=" + ",".join(LIST_FIELDS), *flags, report],
+    raw = command([go, *STARTUP_LIST, *flags, report],
                   checkout, environment)
     rows = linked_rows(compiler_rows(raw), test_main)
     packages = {
@@ -187,9 +180,11 @@ def same_native_inputs(before, after):
     require(selected(before) == selected(after), "selected native inputs or compiler flags changed")
 
 
-def elf_loader(command, binary, directory, environment):
-    headers = command(["/usr/bin/readelf", "--wide", "--program-headers", "--dynamic", str(binary)],
-                      directory, environment)
+def elf_loader(binary, directory, environment):
+    headers = subprocess.run(
+        ["/usr/bin/readelf", "--wide", "--program-headers", "--dynamic", "--", str(binary)],
+        cwd=directory, env=environment, text=True, check=True, stdout=subprocess.PIPE, timeout=180,
+    ).stdout
     interpreter = re.search(r"Requesting program interpreter: ([^\]]+)", headers)
     entries = {}
     for tag in ("NEEDED", "RPATH", "RUNPATH"):
