@@ -47,6 +47,9 @@ func TestInlineSuppressionCheckPreservesRubyPatternRemainders(t *testing.T) {
 			"  text = %q{\n" + annotation + "\n  }\nend\nraise unless ratio == 1\n", []int{4}},
 		{"rightward.rb", "[4] => [n]\nq = 3\nratio = n %q; " + annotation + "\n" +
 			"text = %q{\n" + annotation + "\n}\nraise unless ratio == 1\n", []int{3}},
+		{"command.rb", "def text_of(value = nil); value; end\nq = 3\ncase [4]\nin [n]\n  ratio = n %q; " + annotation + "\n" +
+			"  text = text_of %q!ordinary opening words\n" + annotation + "\n  ordinary closing words\n  !; " + annotation + "\n" +
+			"end\nraise unless ratio == 1\n", []int{5, 9}},
 	})
 }
 
