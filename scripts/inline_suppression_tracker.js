@@ -1370,6 +1370,11 @@ function markRubyEndlessBody(content, index, ruby) {
   scope.endless = true;
 }
 
+function initialRubyLoopHeader(word) {
+  if (word === 'for') return 'in';
+  return RUBY_CONDITIONAL_LOOPS.has(word) ? 'do' : undefined;
+}
+
 function advanceRubyScopeWord(content, index, word, ruby) {
   const end = index + word.length;
   if ('.:@$'.includes(content[index - 1] ?? '\n') || ':!?'.includes(content[end] ?? '\n') ||
@@ -1394,7 +1399,7 @@ function advanceRubyScopeWord(content, index, word, ruby) {
     if (opensRubyDoScope(ruby)) ruby.scopes.push({ closes: 'end', locals: new Set() });
   } else if (startsRubyControl(content, index, word, ruby)) {
     ruby.scopes.push({ closes: 'end', control: word,
-      loopHeader: word === 'for' ? 'in' : RUBY_CONDITIONAL_LOOPS.has(word) ? 'do' : undefined, depth: ruby.delimiters.length });
+      loopHeader: initialRubyLoopHeader(word), depth: ruby.delimiters.length });
   }
 }
 
