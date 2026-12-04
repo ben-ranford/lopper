@@ -1256,12 +1256,9 @@ function observeRubyStatementBoundary(content, position, state) {
 }
 
 function rubyBindingSlashEnd(content, index, state) {
-  if (rubyValueContext(content, index)) return regexLiteralEnd(content, index);
-  if (!/[ \t]/u.test(content[index - 1] ?? '') || /\s/u.test(content[index + 1] ?? ' ')) return undefined;
   const end = regexLiteralEnd(content, index);
-  // An uncertain command regex can also be division on either side of a
-  // scope change. Bindings from before that span may no longer be in scope.
-  if (end !== undefined) state.locals.clear();
+  // A finite but ambiguous slash span can hide a scope boundary or pattern text.
+  if (end !== undefined && !rubyValueContext(content, index)) state.locals.clear();
   return end;
 }
 
@@ -1323,6 +1320,20 @@ function rubyBindingWordIsName(content, position, state, word) {
   return RUBY_BINDING_SCOPE_KEYWORD.test(word) && rubyBindingContinuedMethodName(content, position, state);
 }
 
+function observeRubyBindingHeader(content, position, state, word, before) {
+  const { index, startOfLine } = position;
+  if (word === 'for' && rubyForHeader(content, index, before, position)) {
+    state.forHeaderDepth = state.containers.length;
+  }
+  const assignment = content[index] === '=' && !/[=>~]/u.test(content[index + 1] ?? '');
+  if (!assignment || state.statement !== startOfLine) return;
+  // A continued endless scope starts at the name's assignment, after the def line.
+  const bareName = /^[ \t]*[\p{ID_Start}_]\p{ID_Continue}*[!?]?[ \t]+$/u.test(before);
+  if (bareName && rubyContinuedMethodDeclaration(content, startOfLine) === 'def') {
+    state.endlessDepth = state.containers.length;
+  }
+}
+
 function observeRubyBinding(content, position, state) {
   const { index } = position;
   const char = content[index];
@@ -1338,9 +1349,7 @@ function observeRubyBinding(content, position, state) {
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   if (word !== undefined && rubyBindingWordIsName(content, position, state, word)) return;
   const before = content.slice(Math.max(state.statement, index - 1024), index);
-  if (word === 'for' && rubyForHeader(content, index, before, position)) {
-    state.forHeaderDepth = state.containers.length;
-  }
+  observeRubyBindingHeader(content, position, state, word, before);
   observeRubyBindingBoundary(content, index, word, before, state);
   if (index - state.statement > 1024 || !rubyBindingStart(content, index, word, before, state)) return;
   const pattern = rubyPatternBindings(content, index + 2);

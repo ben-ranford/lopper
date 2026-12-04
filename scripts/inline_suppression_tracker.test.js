@@ -1935,12 +1935,25 @@ test('Ruby continued method operands do not change pattern binding scope', () =>
     assert.equal(outside.index, -1, body.join(' '));
     assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], body.join(' '));
   }
+  const endless = [
+    'def bound(text); text; end', 'def', '  measure = ([4] in [bound]; q = 3;',
+    arithmetic, '  ; amount)', 'text = bound %q;ordinary text;', '# ordinary file comment',
+  ].join('\n');
+  const observer = { index: -1 };
+  const methodComments = [];
+  testables.scanLexicalSourceComments(endless, 'fixture.rb', ({ line, column }) => {
+    methodComments.push({ line, column });
+  }, undefined, observer);
+  assert.equal(observer.index, endless.indexOf('%q;'));
+  assert.equal(observer.operatorLine, 4);
+  assert.deepEqual(methodComments, [{ line: 4, column: arithmetic.indexOf('#') }, { line: 7, column: 0 }]);
 });
 
 test('Ruby optional binding evidence stays separate from ordinary markers and literal data', () => {
   const remainder = 'amount = bound %q; # NO' + 'SONAR';
   const cases = [
     ['accept /ordinary words/', false],
+    ['true&&/ordinary words/', false],
     ['value = /ordinary words/', true],
     ['bound /2', true],
   ];
@@ -1953,6 +1966,14 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
     assert.equal(observer.index, knownBinding ? source.indexOf('%q;') : -1, expression);
     assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [5], expression);
   }
+
+  const regex = [
+    'def phantom(text); text; end', 'truth = true', 'truth&&/ [4] in [phantom] /',
+    'text = phantom %q;ordinary text;', '# ordinary file comment',
+  ].join('\n');
+  const afterRegex = { index: -1 };
+  testables.scanLexicalSourceComments(regex, 'fixture.rb', () => {}, undefined, afterRegex);
+  assert.equal(afterRegex.index, -1);
 
   const literal = ['%q!plain text', 'second row', '!'].join('\n');
   const source = [
