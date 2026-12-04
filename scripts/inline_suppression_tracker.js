@@ -905,6 +905,7 @@ const RUBY_PATTERN_END_WORDS = new Set(['and', 'else', 'elsif', 'end', 'if', 'in
 const RUBY_SCOPE_WORDS = new Set(['class', 'module']);
 const RUBY_CONTROL_WORDS = new Set(['for', 'if', 'unless', 'until', 'while']);
 const RUBY_CONDITIONAL_LOOPS = new Set(['until', 'while']);
+const RUBY_CONTROL_BRANCHES = new Set(['else', 'then']);
 const RUBY_NON_BINDINGS = new Set(['false', 'nil', 'self', 'true', '__ENCODING__', '__FILE__', '__LINE__']);
 const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]\p{ID_Continue}*$/u;
 const RUBY_CONTINUED_LINE = /\\\r?\n/y;
@@ -1317,8 +1318,10 @@ function rubyPatternModulo(content, index, ruby) {
 
 function startsRubyControl(content, index, word, ruby) {
   if (word === 'begin' || word === 'case') return true;
+  const branch = RUBY_CONTROL_BRANCHES.has(ruby.operand?.name) &&
+    /^[ \t]*$/.test(content.slice(ruby.operand.end, index));
   return RUBY_CONTROL_WORDS.has(word) &&
-    (rubyValueContext(content, index) || /^[ \t]*$/.test(content.slice(ruby.statementStart, index)));
+    (branch || rubyValueContext(content, index) || /^[ \t]*$/.test(content.slice(ruby.statementStart, index)));
 }
 
 function opensRubyDoScope(ruby) {
@@ -1382,6 +1385,7 @@ function advanceRubyScopeWord(content, index, word, ruby) {
     ruby.operand = undefined;
     return;
   }
+  const opensControl = startsRubyControl(content, index, word, ruby);
   ruby.operand = { name: word, end };
   if (word === 'alias' || word === 'undef') {
     ruby.methodNames = true;
@@ -1397,7 +1401,7 @@ function advanceRubyScopeWord(content, index, word, ruby) {
     ruby.scopes.push({ closes: 'end', isolated: true, locals: new Set() });
   } else if (word === 'do') {
     if (opensRubyDoScope(ruby)) ruby.scopes.push({ closes: 'end', locals: new Set() });
-  } else if (startsRubyControl(content, index, word, ruby)) {
+  } else if (opensControl) {
     ruby.scopes.push({ closes: 'end', control: word,
       loopHeader: initialRubyLoopHeader(word), depth: ruby.delimiters.length });
   }

@@ -696,6 +696,17 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       hash,
       'q = 3; ratio = n %q; ' + hash,
     ], found: [5, 6] },
+    { file: 'ruby-branch-control-keeps-pattern-binding-local.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe; if true then if true; end; end; [4] in [decoy]; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'def alternate; if false; else if true; end; end; [4] in [decoy]; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5, 9] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
