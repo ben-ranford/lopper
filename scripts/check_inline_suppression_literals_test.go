@@ -101,6 +101,16 @@ func TestInlineSuppressionCheckKeepsRubyLoopAndCommandContext(t *testing.T) {
 	})
 }
 
+func TestInlineSuppressionCheckPreservesRubyDivisionBoundary(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	source := "def decoy(text = nil); text; end\n" +
+		"def probe; [4] in [decoy]; value = 8 / 2; end; other = 4 / 2\n" +
+		"text = decoy %q!'\n!;\n" + annotation + "\n"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"division.rb", source, []int{5}},
+	})
+}
+
 func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
 	t.Helper()
 	repo := newInlineSuppressionRepo(t)

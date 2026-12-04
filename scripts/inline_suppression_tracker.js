@@ -1438,8 +1438,16 @@ function advanceRubyScopeDelimiter(content, index, ruby) {
   }
 }
 
+function rubySlashFollowsDecimal(content, index) {
+  let end = index;
+  while (/[ \t]/.test(content[end - 1] ?? '')) end -= 1;
+  let start = end;
+  while (/[0-9_.]/.test(content[start - 1] ?? '')) start -= 1;
+  return sourceTokenBoundary(content, start) && /^\d[\d_]*(?:\.\d[\d_]*)?$/.test(content.slice(start, end));
+}
+
 function rubyCodeRegexpEnd(content, index, ruby) {
-  if (ruby.pattern || content[index] !== '/') return undefined;
+  if (ruby.pattern || content[index] !== '/' || rubySlashFollowsDecimal(content, index)) return undefined;
   const value = rubyValueContext(content, index);
   const end = regexLiteralEnd(content, index, value);
   if (end === undefined) return undefined;

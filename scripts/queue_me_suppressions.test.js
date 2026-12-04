@@ -677,6 +677,17 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '!;',
       hash,
     ], found: [5] },
+    { file: 'ruby-division-preserves-method-boundary.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe; [4] in [decoy]; value = 8 / 2; end; other = 4 / 2',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'def compact; [4] in [decoy]; value = 8.5/2; end; other = 4.5/2',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5, 9] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
