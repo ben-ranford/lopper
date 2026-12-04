@@ -2049,10 +2049,12 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
 
 test('Ruby raw lexical ambiguity leaves real comments to ordinary scanning', async (t) => {
   const remainder = 'amount = bound %q; # NO' + 'SONAR';
-  for (const [name, expression] of [
+  for (const [name, expression, keepLater = false] of [
     ['multiline regex after an operator', ['value = true && /plain words', 'another row/']],
     ['character with an ordinary quote byte', ["quotes = [ ?', ?' ]"]],
     ['embedded Ruby documentation', ['=begin example', 'Documentation used for tests.', '=end']],
+    ['embedded alias declaration', ['payload = (alias reader', '  to_s)']],
+    ['alias used as a name', ['value = self.alias', 'def alias; 3; end', 'symbol = :alias', '@alias = 3'], true],
   ]) {
     await t.test(name, () => {
       const lines = ['q = 3', '[4] in [bound]', remainder, ';', ...expression, '[7] in [bound]', remainder, ';'];
@@ -2062,8 +2064,9 @@ test('Ruby raw lexical ambiguity leaves real comments to ordinary scanning', asy
       testables.scanLexicalSourceComments(source, 'fixture.rb', ({ line }) => {
         if (observer.operatorLine === line) promoted.push(line);
       }, undefined, observer);
-      assert.deepEqual(promoted, [3]);
-      assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [3, 6 + expression.length]);
+      const expectedRows = [3, 6 + expression.length];
+      assert.deepEqual(promoted, keepLater ? expectedRows : [3]);
+      assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), expectedRows);
     });
   }
 });

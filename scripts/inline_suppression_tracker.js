@@ -909,7 +909,7 @@ const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n
 const RUBY_CONTROL_CHARACTER = /\?(?:\\(?:[CM]-|c))+(?:\\[^\r\n]|[^\s\\])/iuy;
 const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
-const RUBY_BINDING_SCOPE_KEYWORD = /^(?:begin|case|class|def|do|end|for|if|in|module|unless|until|while)$/u;
+const RUBY_BINDING_SCOPE_KEYWORD = /^(?:alias|begin|case|class|def|do|end|for|if|in|module|unless|until|while)$/u;
 const RUBY_CONTINUED_METHOD = /(?:^|;)[ \t]*(alias|def|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/u;
 const RUBY_SIMPLE_METHOD = /^def[ \t]+(?:[\p{ID_Start}_]\p{ID_Continue}*\.)?(?:[\p{ID_Start}_]\p{ID_Continue}*[!?=]?|[+`])[ \t]*/u;
 const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
@@ -1238,11 +1238,14 @@ function rubyContinuationMarker(content, index, char) {
   return sourceTokenBoundary(content, index) && !rubyExplicitReceiver(content, rubyPreviousHorizontalIndex(content, index));
 }
 
-function rubyForHeader(content, index, before, position) {
-  const suffix = content[index + 'for'.length] ?? ' ';
+function rubyUnqualifiedKeyword(content, index, word, position) {
+  const suffix = content[index + word.length] ?? ' ';
   return !':!?='.includes(suffix) && !':@$'.includes(content[index - 1] ?? ' ') &&
-    !/^[ \t]*(?:alias|def|undef)\b/u.test(before) &&
     rubyPreviousCodeIndex(content, index, position) !== position.rubyReceiver;
+}
+
+function rubyForHeader(content, index, before, position) {
+  return !/^[ \t]*(?:alias|def|undef)\b/u.test(before) && rubyUnqualifiedKeyword(content, index, 'for', position);
 }
 
 function rubyEndlessReceiverContinuation(content, index) {
@@ -1317,8 +1320,10 @@ function observeRubyBinding(content, position, state) {
   const word = matchAt(RUBY_BINDING_WORD, content, index)?.[0];
   if (word !== undefined && rubyBindingWordIsName(content, position, state, word)) return;
   const before = content.slice(Math.max(state.statement, index - 1024), index);
-  if (word === 'alias' && before.trim() === '') {
-    observeRubyAliasBoundary(content, position, state);
+  if (word === 'alias') {
+    if (rubyUnqualifiedKeyword(content, index, word, position) && !RUBY_CONTINUED_METHOD.test(before)) {
+      observeRubyAliasBoundary(content, position, state);
+    }
     return;
   }
   if (word === 'for' && rubyForHeader(content, index, before, position)) {
