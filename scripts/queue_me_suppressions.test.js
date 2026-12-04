@@ -324,6 +324,13 @@ test('Ruby pattern remainder and literal suppression markers retain their native
     ['real-pattern-between-backtick-alias-operands', [
       'q = 3', 'alias foo `; [4] in [n]; alias bar `', 'ratio = n %q; ' + marker, ';',
     ], [3]],
+    ['continued-endless-definition', [
+      method, 'def', '  probe = ([4] in [decoy])', 'text = decoy %q!"!', marker,
+    ], [5]],
+    ['remainder-inside-continued-endless-definition', [
+      method, 'def', '  probe = ([4] in [decoy]; q = 3;',
+      '    ratio = decoy %q; ' + marker, '    ; ratio)', 'text = decoy %q!"!', marker,
+    ], [4, 7]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,

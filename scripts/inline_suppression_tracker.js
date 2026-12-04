@@ -1591,9 +1591,12 @@ function advanceRubyCode(content, position, frame, frames) {
     rememberRubyReceiver(content, index, position);
     observeRubyBinding(content, position, rubyBindings);
   }
-  const percent = content[index] === '%' && !(frame === undefined && rubyPatternRemainder(content, index, position))
-    ? rubyPercentFrame(content, index) : undefined;
-  if (percent !== undefined) {
+  const percent = rubyPercentFrame(content, index);
+  // A semicolon can end a remainder statement or open a typed percent literal.
+  // Use optional binding evidence only for this ambiguous frame.
+  const patternRemainder = frame === undefined && percent?.width === 3 && !percent.confirmed &&
+    percent.delimiter === ';' && rubyPatternRemainder(content, index, position);
+  if (percent !== undefined && !patternRemainder) {
     frames.push({ ...percent, start: index, data: [] });
     return index + percent.width;
   }
