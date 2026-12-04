@@ -24,6 +24,7 @@ class QueueReuseTests(unittest.TestCase):
         self.reviews = patch.object(bridge.shared, "review_evidence", return_value=[]).start()
         self.producer = patch.object(bridge.shared, "suppression_evidence", return_value={"id": 6}).start()
         self.publish = patch.object(bridge.shared, "publish", side_effect=AssertionError("must never publish")).start()
+        self.custody = patch("reuse_status_drain.require_head_custody").start()
         self.addCleanup(patch.stopall)
 
     def execute(self, command="validate", value=None):
@@ -34,6 +35,7 @@ class QueueReuseTests(unittest.TestCase):
         self.assertEqual(self.reviews.call_count, 2)
         self.assertEqual(self.producer.call_count, 2)
         self.assertEqual(self.pair.call_count, 2)
+        self.custody.assert_called_once()
         self.publish.assert_not_called()
 
     def test_nonzero_and_malformed_analysis_hold(self):
@@ -72,6 +74,11 @@ class QueueReuseTests(unittest.TestCase):
         self.producer.side_effect = ValueError("newer failed producer")
         with self.assertRaisesRegex(ValueError, "newer failed"):
             self.execute()
+
+    def test_unavailable_journal_returns_no_success_or_deferral(self):
+        self.custody.side_effect = bridge.shared.EventError("journal unavailable")
+        self.assertEqual(self.invoke_main(), (1, ""))
+        self.publish.assert_not_called()
 
     def test_analysis_uses_shared_detector_and_requires_zero(self):
         with patch.object(bridge.shared, "analyze", return_value=self.analysis) as analyze:

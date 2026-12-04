@@ -277,11 +277,14 @@ missing artifact alone cannot prove that no request was sent.
 Review admission separately before granting the job write permission. The
 `queue-me` controller checks the live pair, review and suppression evidence
 through `scripts/queue_me_reuse.py` in its normal audit and again before the
-guarded merge. The current bridge does not read the scheduled status journal.
-It needs a read-only journal check for the exact head at both boundaries.
-Verify that unresolved writes and unavailable custody hold admission, and that
-unrelated heads can advance. Keep the required status context in force. The
-native status API has no conditional write using the previous status ID. Branch
+guarded merge.
+The bridge reads activation from the exact protected workflow. A blank
+activation leaves legacy admission in force. After activation, both checks
+read the retained journal, including the latest scheduled attempt. Unresolved
+writes hold the exact head. Other heads can advance while authenticated custody
+is available. Unavailable custody holds admission for every head. Keep the
+required status context in force. The native status API has no conditional
+write using the previous status ID. Branch
 protection sees the latest commit status. Review any other allowed route to
 merge to ensure it also checks custody in the activated configuration.
 

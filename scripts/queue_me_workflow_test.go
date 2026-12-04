@@ -281,6 +281,102 @@ func TestQueueMeSharedBridgePythonSuite(t *testing.T) {
 	}
 }
 
+func TestQueueMeJournalAdmission(t *testing.T) {
+	const proof = `
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import queue_me_reuse as bridge
+from reuse_status_custody_test import (ACTIVATION, END, FIRST, FIRST_ACTIVE, REPO, REPO_ID,
+                                       SECOND, SOURCE, RetainedWriterTest, drain, eligible_source)
+from reuse_status_inventory_test import ROOT, stamp
+
+def evidence(base, head):
+    snapshot = dict(version=2, repository=REPO, repository_id=REPO_ID, head_repository_id=REPO_ID,
+                    pull_number=12, head=head, base=base, base_ref="main", policy_source=base)
+    analysis = dict(version=2, snapshot=snapshot, candidate="d" * 40, detector_exit=0, policy_paths=[])
+    suppression = dict(version=2, policySHA=base, headSHA=head, baseSHA=base, runId=5,
+                       runAttempt=1, artifactId=6, suppressionCount=0)
+    return dict(snapshot=snapshot, analysis=analysis, suppression=suppression)
+
+def check(base, head, api, root, hold=None):
+    try:
+        actual = bridge.execute("validate", evidence(base, head), api, root)
+    except bridge.shared.EventError as error:
+        assert hold and hold in str(error), (hold, str(error))
+    else:
+        assert hold is None, "queue admitted a head without journal custody: " + hold
+        assert actual == {"reviews": [], "producer": {"id": 6}}, actual
+
+fixture = RetainedWriterTest()
+fixture.setUp()
+with TemporaryDirectory() as directory:
+    fixture.prepare(Path(directory), FIRST_ACTIVE, 800)
+fixture.api.scheduler(FIRST_ACTIVE, 3, status="completed", conclusion="failure")
+activated = deepcopy(fixture.seed_workflow)
+activated["env"][drain.ownership.ACTIVATION_ENV] = str(ACTIVATION)
+for job in activated["jobs"].values():
+    permissions = job.get("permissions", {})
+    if permissions.get("statuses") == "write":
+        permissions["statuses"] = "read"
+writer, _ = drain.ownership.scheduled_job(activated)
+writer["permissions"]["statuses"] = "write"
+
+class ReadOnlyFixture(bridge.ReadOnlyGitHub):
+    def send(self, url, data):
+        assert data is None, "journal validation attempted a mutation"
+        route = url.removeprefix("https://api.github.com")
+        if route == ROOT + "/actions/workflows/reuse-check.yml/runs?event=schedule&per_page=1&page=1":
+            rows = sorted(fixture.api.rows, key=lambda row: row["run_number"], reverse=True)
+            return {"total_count": len(rows), "workflow_runs": deepcopy(rows[:1])}
+        return fixture.api.request(route)
+
+    def artifact_archive(self, repository, artifact_id, **kwargs):
+        return fixture.api.artifact_archive(repository, artifact_id, **kwargs)
+
+root = Path.cwd().parent
+base = bridge.shared.git(root, "rev-parse", "HEAD")
+api = ReadOnlyFixture("fixture")
+retained = drain.custody.retained
+protected_workflow = drain.ownership.protected_workflow
+active_source = "e" * 40
+
+def policy(source, checkout):
+    if source == active_source:
+        return activated
+    if source == SOURCE:
+        return fixture.seed_workflow
+    return protected_workflow(source, checkout)
+
+with (patch.object(bridge.shared, "same_live_pair"),
+      patch.object(bridge.shared, "review_evidence", return_value=[]),
+      patch.object(bridge.shared, "suppression_evidence", return_value={"id": 6}),
+      patch.object(bridge.shared, "publish", side_effect=AssertionError("must never publish"))):
+    with patch.dict("os.environ", {drain.ownership.ACTIVATION_ENV: "999"}):
+        # A real git checkout and immutable blank workflow ignore environment activation.
+        check(base, FIRST, object(), root)
+    with (patch.object(drain.artifacts, "source_checker", return_value=eligible_source),
+          patch.object(drain.ownership, "protected_workflow", side_effect=policy),
+          patch.object(drain.custody, "retained", side_effect=lambda *args: retained(*args, through=END))):
+        check(active_source, FIRST, api, root, "holds this commit")
+        check(active_source, SECOND, api, root)
+        fixture.api.scheduler(30, 18)
+        check(active_source, SECOND, api, root, "lacks a terminal writer outcome")
+        fixture.api.scheduler(30, 20)
+        check(active_source, SECOND, api, root, "outside the selected window")
+    check(active_source, FIRST, object(), root, "current protected source")
+    assert fixture.api.appended == []
+`
+	command := exec.Command("python3", "-E", "-S", "-B", "-c", proof)
+	command.Dir = repoPath(t, "scripts")
+	command.Env = []string{"PATH=/usr/bin:/bin"}
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("queue journal admission: %v\n%s", err, output)
+	}
+}
+
 func TestQueueMeControllerRenovateIdentityRegression(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

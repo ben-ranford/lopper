@@ -142,6 +142,9 @@ def api_query(raw, endpoint):
             raise EventError("Immutable ref requires a fixed CI workflow contents endpoint")
         policy.immutable_sha(query["ref"][0])
         return urllib.parse.urlencode(query, doseq=True)
+    if (tuple(endpoint) == REUSE_RUNS_ENDPOINT
+            and query == {"event": ["schedule"], "per_page": ["1"], "page": ["1"]}):
+        return urllib.parse.urlencode(query, doseq=True)
     if (set(query) not in ({"per_page", "page"}, {"per_page", "page", "head_sha", "event"},
                            {"per_page", "page", "created"}, {"per_page", "page", "created", "event"})
             or query["per_page"] != ["100"]

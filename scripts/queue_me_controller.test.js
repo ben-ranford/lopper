@@ -1841,6 +1841,9 @@ function productionEvidenceHarness(t, options = {}) {
     assert.deepEqual(h.calls.merged, []);
     if (options.sharedFailure === sharedReads) throw new Error('shared reuse proof failed');
     if (options.sharedWaitingAt === sharedReads) throw options.waitingError;
+    if (options.journalFailureAt === sharedReads) {
+      return require('./queue_me_reuse').testables.validatorResult({ status: 1, stdout: '' }, {});
+    }
     return { reviews: [], producer: { id: options.sharedDrift === sharedReads ? 2 : 1 } };
   });
   t.mock.method(require('./queue_me_ci_intent'), 'collectCIIntent', async () => {
@@ -1909,6 +1912,18 @@ test('production defaults reject changes during the final evidence audit', async
       assert.deepEqual(h.calls.disabled, [1777]);
     });
   }
+});
+
+test('protected bridge journal rejection holds the initial audit and both pre-merge checks', async t => {
+  for (const journalFailureAt of [1, 2, 3]) await t.test(`custody check ${journalFailureAt}`, async child => {
+    const h = productionEvidenceHarness(child, { journalFailureAt });
+    if (journalFailureAt === 1) await runController(h.args);
+    else await assert.rejects(runController(h.args), /shared protected validation failed/);
+    assert.deepEqual(h.calls.merged, []);
+    assert.deepEqual(h.calls.disabled, [1777]);
+    assert.equal(h.order.filter(stage => stage === 'shared').length, journalFailureAt);
+    assert.match(commentsFor(h, 1777), /shared protected validation failed/);
+  });
 });
 
 test('a later nonzero or replaced Sonar inventory cannot inherit initial approval', async (t) => {

@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 import reuse_event as shared
@@ -59,6 +60,9 @@ def execute(command, value, api, root):
         raise shared.EventError("Live reuse review evidence changed")
     if shared.suppression_evidence(api, snapshot, receipt) != producer:
         raise shared.EventError("Live suppression producer evidence changed")
+    from reuse_status_drain import require_head_custody
+
+    require_head_custody(api, snapshot, root)
     shared.same_live_pair(api, snapshot)
     return {"reviews": reviews, "producer": producer}
 
@@ -85,7 +89,7 @@ def main(argv=None):
             raise shared.EventError("Queue reuse evidence exceeds its bound")
         print(encoded)
         return 0
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         # Do not echo candidate-controlled text or credentials as commands.
         print("Queue reuse verification failed: " + type(error).__name__, file=sys.stderr)
         return 1
