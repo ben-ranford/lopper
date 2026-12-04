@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -24,6 +25,9 @@ CGROUP_CPU_FILES = {"cpu.max", "cpu.cfs_quota_us", "cpu.cfs_period_us"}
 PROC_RUNTIME_FILES = {
     "auxv": "auxiliary-vector", "cgroup": "control-group", "maps": "memory-map", "mountinfo": "mount-table",
 }
+RUNTIME_SYSTEM_ROOT = Path("/usr")
+RUNTIME_LOADER_CACHE = Path("/etc/ld.so.cache")
+RUNTIME_DEVICES = {Path("/dev/null"): "null-device", Path("/dev/urandom"): "random-device"}
 
 
 def require(condition, message):
@@ -218,8 +222,12 @@ def opened_files(raw, binary):
     return paths, int(process_id)
 
 
+def system_runtime_path(path):
+    return path.is_relative_to(RUNTIME_SYSTEM_ROOT) or path == RUNTIME_LOADER_CACHE
+
+
 def runtime_input(opened, process_id):
-    require(opened.is_absolute(), "unexpected non-file descriptor in file trace")
+    require(opened.is_absolute() and ".." not in opened.parts, "unexpected non-file descriptor in file trace")
     if opened.is_relative_to("/proc"):
         require(opened.parent == Path("/proc") / process_id and opened.name in PROC_RUNTIME_FILES,
                 f"unexpected process input {opened}")
@@ -232,15 +240,21 @@ def runtime_input(opened, process_id):
                 or (opened.is_relative_to("/sys/fs/cgroup") and opened.name in CGROUP_CPU_FILES),
                 f"unexpected kernel input {opened}")
         return str(opened), {"kind": "sysfs", "sha256": sha256(opened)}
+    if device := RUNTIME_DEVICES.get(opened):
+        require(stat.S_ISCHR(opened.stat().st_mode), f"unexpected runtime device type: {opened}")
+        return str(opened), {"kind": device}
+    # The launcher mounts system files read-only. The reviewed report only
+    # reads ordinary files from system userspace and the loader cache.
+    require(system_runtime_path(opened), f"unexpected runtime input path: {opened}")
     path = opened.resolve(strict=True)
+    require(system_runtime_path(path), f"runtime input resolves outside system mounts: {path}")
+    require(os.statvfs(path).f_flag & os.ST_RDONLY, f"runtime input is on a writable mount: {path}")
     mode = path.stat().st_mode
     if stat.S_ISREG(mode):
         return str(path), {"kind": "regular", "sha256": sha256(path)}
     if stat.S_ISDIR(mode):
         return str(path), {"kind": "directory"}
-    device = {"/dev/null": "null-device", "/dev/urandom": "random-device"}.get(str(path))
-    require(device, f"unexpected device opened by qualification executable: {path}")
-    return str(path), {"kind": device}
+    raise ValueError(f"unexpected runtime input type: {path}")
 
 
 def run_with_startup_trace(binary, directory, environment, test_args, *, file_trace=None):

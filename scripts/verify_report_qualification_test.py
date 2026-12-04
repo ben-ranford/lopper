@@ -1,5 +1,6 @@
 """Exercise receipt verification with stock benchmark rows and real Git history."""
 
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -9,11 +10,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts import benchmark_transition
 
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+from report_startup_inputs import UNIX, UNIX_ASSEMBLY, runtime_input
+from report_startup_qualification import probe_sources
 SCRIPT = REPO / "scripts" / "verify_report_qualification.py"
 CERTIFICATE = ".github/benchmark-transition.json"
 GATE = "scripts/bench-gate.sh"
@@ -64,6 +69,49 @@ def benchmark_output(*, byte_offset=0):
 
 def write_json(path, document):
     path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+
+
+def compiler_evidence(moved):
+    test_main = REPORT + ".test"
+    report_variant = f"{REPORT} [{test_main}]"
+    fingerprints = {}
+    packages = {
+        UNIX: {"imports": [], "native": {"SFiles": UNIX_ASSEMBLY}, "cgoOptions": {}, "module": {}},
+        report_variant: {"imports": [], "forTest": REPORT},
+        test_main: {"imports": [report_variant], "generated": True, "defaultGODEBUG": ""},
+    }
+    additions = {}
+    for name, source in probe_sources(moved):
+        path = Path(name)
+        suffix = path.parent.relative_to("internal/report")
+        owner = report_variant if suffix == Path(".") else f"{REPORT}/{suffix}"
+        packages.setdefault(owner, {"imports": [], "forTest": ""})
+        digest = sha256(source.encode("utf-8"))
+        fingerprints[name] = digest
+        additions.setdefault(owner, {})[path.name] = digest
+    overlay = deepcopy(packages)
+    for owner, files in additions.items():
+        overlay[owner]["go"] = files
+    order = [key for key in packages if key != test_main] + [test_main]
+    return {
+        "instrumentation": fingerprints, "plainStartup": {"packages": packages, "goListOrder": order},
+        "overlayStartup": {"packages": overlay, "goListOrder": order},
+    }
+
+
+class RuntimeInputTest(unittest.TestCase):
+    def test_rejects_scratch_before_reading_it(self):
+        with self.assertRaisesRegex(ValueError, "unexpected runtime input path"):
+            runtime_input(Path("/tmp/unrelated"), "1")
+
+    def test_system_directory_requires_a_read_only_mount(self):
+        system_bin = Path("/usr/bin")
+        with patch("report_startup_inputs.os.statvfs") as mount:
+            mount.return_value.f_flag = 0
+            with self.assertRaisesRegex(ValueError, "writable mount"):
+                runtime_input(system_bin, "1")
+            mount.return_value.f_flag = os.ST_RDONLY
+            self.assertEqual(runtime_input(system_bin, "1"), (str(system_bin), {"kind": "directory"}))
 
 
 class VerifyReportQualificationTest(unittest.TestCase):
@@ -150,7 +198,7 @@ class VerifyReportQualificationTest(unittest.TestCase):
             "runtimeOpenedFiles": {"/etc/ld.so.cache": {"kind": "regular", "sha256": sha256(b"loader")}},
         }
         shared_order = ["internal/bytealg", "runtime", "testing"]
-        base = endpoint | {
+        base = endpoint | compiler_evidence(False) | {
             "runtimeInitializationOrder": [*shared_order, REPORT],
             "observations": observations | {
                 "callbacks": {
@@ -161,7 +209,7 @@ class VerifyReportQualificationTest(unittest.TestCase):
                 },
             },
         }
-        head = endpoint | {
+        head = endpoint | compiler_evidence(True) | {
             "runtimeInitializationOrder": [*shared_order, f"{REPORT}/internal/domain", f"{REPORT}/baseline",
                                            f"{REPORT}/render", REPORT],
             "observations": observations | {
@@ -221,7 +269,9 @@ class VerifyReportQualificationTest(unittest.TestCase):
                 )
                 (allocation / f"{side}-stock-summary.md").write_text("Fixture self-comparison passed\n", encoding="utf-8")
             (allocation / "uncertified-stock.log").write_text(
-                "Report does not match the resolved head harness fingerprint\n", encoding="utf-8",
+                (allocation / "head-stock.log").read_text(encoding="utf-8")
+                + f"Memory benchmark gate invalid: base benchmark definition for package '{REPORT}' "
+                "does not match the resolved head harness fingerprint.\n", encoding="utf-8",
             )
             (allocation / "uncertified-stock-summary.md").write_text("Comparison status: invalid\n", encoding="utf-8")
             (allocation / "status.txt").write_bytes(b"0\n")
@@ -301,16 +351,38 @@ class VerifyReportQualificationTest(unittest.TestCase):
         self.assert_rejected(self.verify(head=self.different_head), "candidate snapshot differs")
 
     def test_rejects_reordered_external_initializers_with_matching_digests(self):
+        def reorder(observation):
+            order = observation["head"]["runtimeInitializationOrder"]
+            order[0], order[1] = order[1], order[0]
+
+        self.change_startup(reorder)
+        self.assert_rejected(self.verify(), "external initialization order changed")
+
+    def change_startup(self, change):
         startup = self.evidence / "report-startup-stable" / "report-startup.json"
         observation = json.loads(startup.read_bytes())
-        order = observation["head"]["runtimeInitializationOrder"]
-        order[0], order[1] = order[1], order[0]
+        change(observation)
         write_json(startup, observation)
         receipt = self.stable / "runner.json"
         allocation = json.loads(receipt.read_bytes())
         allocation["startupSHA256"] = sha256(startup.read_bytes())
         write_json(receipt, allocation)
-        self.assert_rejected(self.verify(), "external initialization order changed")
+
+    def test_rejects_missing_compiler_inventory_with_matching_digests(self):
+        self.change_startup(lambda evidence: evidence["base"].pop("plainStartup"))
+        self.assert_rejected(self.verify(), "plainStartup")
+
+    def test_rejects_wrong_probe_fingerprints_with_matching_digests(self):
+        self.change_startup(lambda evidence: evidence["head"]["instrumentation"].clear())
+        self.assert_rejected(self.verify(), "startup probe fingerprints differ")
+
+    def test_checks_the_uncertified_harness_and_failure_reason(self):
+        original = (self.stable / "uncertified-stock.log").read_bytes()
+        wrong = original.replace(HARNESS_HEAD.encode(), HARNESS_BASE.encode())
+        self.replace_result("uncertified-stock.log", wrong)
+        self.assert_rejected(self.verify(), "wrong stock uncertified harness")
+        self.replace_result("uncertified-stock.log", original.splitlines(keepends=True)[0])
+        self.assert_rejected(self.verify(), "unexpected stock gate rejection")
 
     def test_recomputes_summary_even_when_changed_summary_digest_matches(self):
         self.replace_result("summary.md", b"Unverified benchmark summary\n")
