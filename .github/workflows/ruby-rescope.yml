@@ -1,0 +1,140 @@
+name: Ruby pattern scope rescope
+
+on:
+  push:
+    branches:
+      - bug/2088-qualify-bounded-final
+
+permissions: {}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      FIXTURES: cb50320e6869c4ac6290b39569580a691655ac98
+      PARENT: 0a015df4862a18ce15201ed147bfaca049e30cc7
+      PROTECTED: eea41e66eabd413bd1280fa95a560cc625a314f6
+    steps:
+      - name: Check out the qualification branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the repository Node version
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Set up the Ruby version from the bug report
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38
+        with:
+          ruby-version: 4.0.10
+      - name: Compare comment recognition against Ruby on all four revisions
+        shell: bash
+        run: |
+          proof="$RUNNER_TEMP/ruby-comparison"
+          mkdir "$proof"
+          test "$(ruby -e 'print RUBY_VERSION')" = 4.0.10
+          candidate="$(git rev-parse HEAD^)"
+          git merge-base --is-ancestor "$PARENT" "$candidate"
+          for revision in "$PROTECTED" "$PARENT" "$FIXTURES" b77d384bf3717ba9d5242cfdcb9eabae4dff44cb 67ec76a15c00ce3561d510bbd33b8e92c13d40f5 "$candidate"; do
+            sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-proof.XXXXXX")"
+            mkdir "$sandbox/scripts"
+            for file in queue_me_suppressions.js check-inline-suppressions.sh inline_suppression_tracker_cli.mjs inline_suppression_tracker.js; do
+              if test "$revision" = "$PROTECTED" && test "$file" = inline_suppression_tracker_cli.mjs; then
+                if ! git cat-file -e "$revision:scripts/$file" 2>/dev/null; then continue; fi
+              fi
+              git show "$revision:scripts/$file" > "$sandbox/scripts/$file"
+              test "$(git hash-object "$sandbox/scripts/$file")" = "$(git rev-parse "$revision:scripts/$file")"
+            done
+            git show "$FIXTURES:scripts/queue_me_suppressions.test.js" > "$sandbox/scripts/queue_me_suppressions.test.js"
+            for corpus in rescope rescope_boundaries; do
+              fixture_sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-fixtures.XXXXXX")"
+              cp -R "$sandbox/scripts" "$fixture_sandbox/"
+              output="$proof/$revision-$corpus.json"
+              env -i PATH="$PATH" LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+                node "scripts/qualify_ruby_$corpus.cjs" "$fixture_sandbox" "$revision" "$output" > /dev/null || test "$?" -eq 1
+              jq -e --arg revision "$revision" --arg corpus "$corpus" '
+                .candidate == $revision and
+                (.fixtures | length == (if $corpus == "rescope" then 43 else 4 end)) and
+                all(.fixtures[]; .native.ripper.suppressions == .expected and .native.prism.suppressions == .expected)
+              ' "$output"
+              jq -r '"\(.candidate) \(.passed)/\(.fixtures|length) " + ([.fixtures[] | select(.pass==false) | .file] | join(", "))' "$output"
+            done
+          done
+          jq -e '(.passed == 42) and
+            ([.fixtures[] | select(.pass == false) | .file] == ["ruby-command-quoted-percent-no-pattern.rb"])' \
+            "$proof/$candidate-rescope.json"
+          jq -e '.passed == 4' "$proof/$candidate-rescope_boundaries.json"
+      - name: Upload the Ruby results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ruby-rescope-matrix
+          path: ${{ runner.temp }}/ruby-comparison
+          if-no-files-found: error
+  guardrails:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    env:
+      GOENV: "off"
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+      GOAUTH: "off"
+      EXERCISED: 050ccc8af769116fb5f07e8086140a92ab8cf3a2
+      BASE: 0a015df4862a18ce15201ed147bfaca049e30cc7
+    steps:
+      - name: Check out the proof
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Run scanner suites and stock staged regression red and green
+        shell: bash
+        run: |
+          set -o pipefail
+          candidate="$(git rev-parse HEAD^)"
+          test "$(git rev-parse "$EXERCISED")" = "$candidate"
+          git merge-base --is-ancestor "$BASE" "$candidate"
+          proof="$(mktemp -d "$RUNNER_TEMP/ruby-guardrails.XXXXXX")"
+          cp -a "$(go env GOROOT)" "$proof/go"
+          install -m 0755 "$(command -v node)" "$proof/go/bin/node"
+          export GOROOT="$proof/go"
+          export PATH="$GOROOT/bin:$PATH"
+          git worktree add --detach "$proof/candidate" "$candidate"
+          cd "$proof/candidate"
+          test "$(git hash-object scripts/inline_suppression_tracker.js)" = 0f5c3008c6bd1c8db023c3c038212cccec44a032
+          printf '%s\n' 'Regression-Test: ./scripts::TestInlineSuppressionCheckPreservesRubyPatternRemainders' > "$proof/body.txt"
+          {
+            printf 'Base %s\nHead %s\n' "$BASE" "$candidate"
+            node --version
+            go version
+            node --test scripts/*.test.js
+            go run -buildvcs=false ./tools/regressionproof --repo . \
+              --body-file "$proof/body.txt" --title 'fix(ci): preserve Ruby pattern-bound remainder comments' \
+              --base-sha "$BASE" --regression-exempt-label false --target-os linux
+            go test -race ./scripts/...
+            go build -o "$proof/lopper" ./cmd/lopper
+          } 2>&1 | tee "$RUNNER_TEMP/ruby-guardrails.log"
+          grep -F 'command.rb annotation lines = [5 7 9], want [5 9]' "$RUNNER_TEMP/ruby-guardrails.log"
+          grep -F 'Regression proof verified:' "$RUNNER_TEMP/ruby-guardrails.log"
+      - name: Upload guardrail evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ruby-guardrails
+          path: ${{ runner.temp }}/ruby-guardrails.log
+          if-no-files-found: error
