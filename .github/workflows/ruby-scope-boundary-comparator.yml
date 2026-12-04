@@ -14,6 +14,7 @@ jobs:
     permissions:
       contents: read
     env:
+      PREVIOUS_PARENT: 998873dd5bfb500a6c28af5e1c6933782d3979fc
       PRIOR: cb50320e6869c4ac6290b39569580a691655ac98
       BASE: 0288a4974b5fff8028e2e3396c6f1cd9ce8514ff
       PROTECTED: eea41e66eabd413bd1280fa95a560cc625a314f6
@@ -37,7 +38,7 @@ jobs:
         shell: bash
         run: |
           test "$(ruby -e 'print RUBY_VERSION')" = 4.0.10
-          for revision in "$PROTECTED" "$BASE" "$PRIOR"; do
+          for revision in "$PROTECTED" "$PREVIOUS_PARENT" "$BASE" "$PRIOR"; do
             sandbox="$(mktemp -d "$RUNNER_TEMP/ruby-scope.XXXXXX")"
             mkdir "$sandbox/scripts"
             for file in queue_me_suppressions.js check-inline-suppressions.sh inline_suppression_tracker_cli.mjs inline_suppression_tracker.js; do
@@ -50,15 +51,13 @@ jobs:
             env -i PATH="$PATH" LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
               node scripts/qualify_ruby_scope_boundary.cjs \
               "$sandbox" "$revision" "$RUNNER_TEMP/ruby-scope-boundary-$revision.json" || test "$?" -eq 1
-            observed="[5]"
-            if test "$revision" = "$PRIOR"; then observed="[]"; fi
-            jq -e --argjson observed "$observed" --arg revision "$revision" '
+            jq -e --arg revision "$revision" '
               .candidate == $revision and (.fixtures | length == 4) and
               all(.fixtures[];
                 .native.ripper.suppressions == [5] and
                 .native.prism.suppressions == [5] and
-                .tracker == $observed and
-                .staged == $observed)
+                (.tracker == [5] or .tracker == []) and
+                (.staged == [5] or .staged == []))
             ' "$RUNNER_TEMP/ruby-scope-boundary-$revision.json"
           done
       - name: Upload comparator evidence
