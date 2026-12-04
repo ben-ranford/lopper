@@ -212,7 +212,7 @@ def opened_files(raw, binary):
         if not OPEN_SUCCESS.search(line):
             continue
         match = OPEN_RESULT.search(line)
-        require(match, "successful file open did not report its resolved file descriptor")
+        require(match, f"successful file open lacks a resolved descriptor: {line[:320]}")
         path, receipt = runtime_input(Path(match[1]), process_id)
         paths[path] = receipt
     return paths, int(process_id)

@@ -23,6 +23,8 @@ trap cleanup EXIT
 export GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 export GOMODCACHE="$scratch/modules"
 mkdir -p "$output" "$GOMODCACHE" "$scratch/helpers"
+mkdir -p "$scratch/helpers/config/go/telemetry"
+printf 'off\n' > "$scratch/helpers/config/go/telemetry/mode"
 go mod download
 go mod verify
 go build -o "$scratch/helpers/benchdelta" ./tools/benchdelta
@@ -46,7 +48,7 @@ ln -s usr/lib "$layout/lib"
 ln -s usr/lib64 "$layout/lib64"
 tar --numeric-owner --owner=0 --group=0 -C "$layout" -cf - . | docker import - "$image" >/dev/null
 sandbox=(--rm --read-only --network none --user 0:0 --cap-drop ALL
-  --cap-add SETUID --cap-add SETGID --cap-add SETPCAP --cap-add SYS_PTRACE --cap-add CHOWN
+  --cap-add SETUID --cap-add SETGID --cap-add SETPCAP --cap-add SYS_PTRACE --cap-add DAC_READ_SEARCH --cap-add CHOWN
   --security-opt no-new-privileges --tmpfs "/tmp:rw,exec,nosuid,nodev,mode=1777"
   -v /usr:/usr:ro -v /etc/ld.so.cache:/etc/ld.so.cache:ro
   -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro

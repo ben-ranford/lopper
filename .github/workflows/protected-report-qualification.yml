@@ -92,13 +92,12 @@ jobs:
           archives="$RUNNER_TEMP/measurement-archives"
           mkdir "$archives"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" > "$inventory"
-          args=(--run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --base "$BASE"
-                --inventory "$inventory" --destination "$RUNNER_TEMP/receipts")
+          args=(--run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --base "$BASE")
           python3 -B scripts/download_report_qualification.py "${args[@]}" > "$RUNNER_TEMP/archive-identities.json"
           while IFS= read -r id; do
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$archives/$id.zip"
           done < <(jq -r '.[].artifact_id' "$RUNNER_TEMP/archive-identities.json")
-          python3 -B scripts/download_report_qualification.py "${args[@]}" --archives "$archives"
+          python3 -B scripts/download_report_qualification.py "${args[@]}" --extract
       - name: Recompute allocation results on the protected checkout
         run: |
           python3 -B scripts/verify_report_qualification.py --repo . --base "$BASE" --head "$REPORT_HEAD" \
