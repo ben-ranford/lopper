@@ -1898,26 +1898,23 @@ test('Ruby continued method operands do not change pattern binding scope', async
   const comment = '# ordinary remainder comment';
   const arithmetic = '  amount = bound %q; ' + comment;
   const measured = ['def measure', '  q = 3', '  [4] in [bound]'];
-  const bindingBodies = [
-    [...measured, '  undef', '    end'],
-    ['def measure', '  q = 3', '  undef', '    `; [4] in [bound]; alias writer `'],
-  ];
-  for (const body of bindingBodies) {
-    const inScope = ['def original; 3; end', ...body, arithmetic, '  ;', 'end'].join('\n');
-    const inside = { index: -1 };
-    const comments = [];
-    testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
-      comments.push({ column, text: inScope.slice(index, end) });
-    }, undefined, inside);
-    assert.equal(inside.index, inScope.indexOf('%q;'));
-    assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
-  }
+  const inScope = [
+    'def original; 3; end', ...measured, '  undef', '    end', arithmetic, '  ;', 'end',
+  ].join('\n');
+  const inside = { index: -1 };
+  const comments = [];
+  testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
+    comments.push({ column, text: inScope.slice(index, end) });
+  }, undefined, inside);
+  assert.equal(inside.index, inScope.indexOf('%q;'));
+  assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
 
   const tracked = '# NO' + 'SONAR rationale=verify evidence; owner=@fixture; remove-when=fixture ends';
   const marked = arithmetic.replace(comment, tracked);
   const declinedBodies = [
     [...measured, '  alias', '    end original'],
     [...measured.slice(0, -1), '  alias', '    reader `; [4] in [bound]; alias writer `'],
+    [...measured.slice(0, -1), '  undef', '    `; [4] in [bound]; alias writer `'],
     ['def', '  begin; q = 3; [4] in [bound]'],
   ];
   for (const body of declinedBodies) {
@@ -1979,8 +1976,9 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
     ['accept /ordinary words/', false],
     ['true&&/ordinary words/', false],
     ['text = %x(ordinary words)\n[4] in [bound]', false],
-    ['value = /ordinary words/', true],
-    ['bound /2', true],
+    ['value = /ordinary words/', false],
+    ['bound /2', false],
+    ['value = ?\\u{64}', true],
     ['alias reader to_s', true],
   ];
   for (const [expression, knownBinding] of cases) {
@@ -2042,6 +2040,26 @@ test('Ruby optional binding evidence stays separate from ordinary markers and li
   }, undefined, stopped);
   assert.deepEqual(promoted, [3]);
   assert.deepEqual(testables.scanFullFileMarkers(continuedMethod, 'fixture.rb'), [3, 9, 12]);
+});
+
+test('Ruby raw lexical ambiguity leaves real comments to ordinary scanning', async (t) => {
+  const remainder = 'amount = bound %q; # NO' + 'SONAR';
+  for (const [name, expression] of [
+    ['multiline regex after an operator', ['value = true && /plain words', 'another row/']],
+    ['character with an ordinary quote byte', ["quotes = [ ?', ?' ]"]],
+  ]) {
+    await t.test(name, () => {
+      const lines = ['q = 3', '[4] in [bound]', remainder, ';', ...expression, '[7] in [bound]', remainder, ';'];
+      const source = lines.join('\n');
+      const observer = { index: -1 };
+      const promoted = [];
+      testables.scanLexicalSourceComments(source, 'fixture.rb', ({ line }) => {
+        if (observer.operatorLine === line) promoted.push(line);
+      }, undefined, observer);
+      assert.deepEqual(promoted, [3]);
+      assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [3, 6 + expression.length]);
+    });
+  }
 });
 
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
