@@ -63,8 +63,13 @@ func TestRepairRelocatedRefreshedHook(t *testing.T) {
 	repo, previous, selected := moveRefreshedHookFixture(t)
 	runCommand(t, repo, "make", "hooks-repair")
 	relocated := filepath.Join(repo, ".git", "lopper-hooks", filepath.Base(selected))
-	if got := hookConfig(t, repo, "core.hooksPath"); got != filepath.ToSlash(relocated) {
+	if got := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath"); got != filepath.ToSlash(relocated) {
 		t.Fatalf("repair selected %q, want relocated generation %q", got, relocated)
+	}
+	hook := filepath.Join(relocated, "pre-commit")
+	digest := testutil.GitOutput(t, repo, "hash-object", "--no-filters", "--", hook)
+	if got, want := testutil.GitOutput(t, repo, "config", "--get", "lopper.managedHookLocation"), digest+":"+filepath.ToSlash(relocated); got != want {
+		t.Fatalf("repair recorded %q, want %q", got, want)
 	}
 	runCommand(t, repo, "make", "hooks-repair")
 	retained, err := os.ReadFile(filepath.Join(repo, ".git", "lopper-hooks", "pre-commit"))
@@ -109,7 +114,7 @@ func moveRefreshedHookFixture(t *testing.T) (string, []byte, string) {
 	source := filepath.Join(original, ".githooks", "pre-commit")
 	writeFile(t, source, "#!/bin/sh\nprintf '%s\\n' 'relocated refreshed hook ran'\n")
 	runCommand(t, original, "make", "hooks-install")
-	selected := hookConfig(t, original, "core.hooksPath")
+	selected := testutil.GitOutput(t, original, "config", "--get", "core.hooksPath")
 	if filepath.Clean(filepath.Dir(selected)) != managed || !strings.HasPrefix(filepath.Base(selected), "snapshot-") {
 		t.Fatalf("refresh selected %q, want a generation below %q", selected, managed)
 	}
@@ -118,17 +123,6 @@ func moveRefreshedHookFixture(t *testing.T) (string, []byte, string) {
 		t.Fatal(err)
 	}
 	return repo, previous, selected
-}
-
-func hookConfig(t *testing.T, repo, key string) string {
-	t.Helper()
-	command := exec.Command("git", "config", "--get", key)
-	command.Dir = repo
-	output, err := command.Output()
-	if err != nil {
-		t.Fatalf("read hook config %s: %v", key, err)
-	}
-	return strings.TrimSpace(string(output))
 }
 
 func TestMovedRepositoryPreservesLinkedWorktreeOverride(t *testing.T) {

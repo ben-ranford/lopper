@@ -87,7 +87,7 @@ private directory and checks its identity. If the entry changed, cleanup
 restores a regular file when the destination is free. Otherwise, it reports
 the recovery path and retains the entry there.
 
-After moving a repository, repair any linked worktree registrations with `git worktree repair`, then run `make hooks-repair` from the moved repository. The command uses the shared installation record and the digest of the installed hook. It updates the recorded location and the matching shared hook setting together. A worktree with its own hook setting keeps that setting. The command stops if a custom path, changed snapshot, or Git config lock prevents a verified repair.
+After moving a repository, repair any linked worktree registrations with `git worktree repair`, then run `make hooks-repair` from the moved repository. The shared installation record contains the selected directory and the digest of its installed hook. Refresh records the new generation together with the shared selection. Repair verifies the selected generation in the moved Git common directory and updates the matching setting and record together. A worktree with its own hook setting keeps that setting. The command stops if a custom path, changed snapshot, or Git config lock prevents a verified repair.
 
 For installations that predate the location record, inspect `git config --show-origin --get-all core.hooksPath` and the installed `pre-commit` in the moved Git common directory. Once you verify that the old absolute setting belonged to this installation, remove that exact value with `git config --local --fixed-value --unset core.hooksPath "<verified old path>"`. Run `make hooks-install` from a reviewed checkout to record the new location.
 

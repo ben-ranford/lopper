@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -13,6 +14,7 @@ import time
 
 RECEIPT = 'lopper.managedHookLocation'
 HOOKS_PATH = 'core.hooksPath'
+GENERATION = re.compile(r'snapshot-[a-z0-9_]{8}')
 GIT_TIMEOUT = 30
 GIT_WAIT_SLICE = 0.1
 interrupted_by = None
@@ -73,26 +75,36 @@ def config_values(*args):
 
 
 def shared_location(config, managed):
-    hook = Path(managed) / 'pre-commit'
-    if (not stat.S_ISDIR(hook.parent.lstat().st_mode) or
-            not stat.S_ISREG(hook.lstat().st_mode) or not os.access(hook, os.X_OK)):
-        raise ValueError('expected a regular executable managed hook in the shared Git directory')
     records = config_values('--file', config, '--no-includes', '--get-all', RECEIPT)
     if len(records) != 1:
         raise ValueError('expected one location record from a reviewed hook installation')
     digest, separator, previous = records[0].partition(':')
+    old = Path(previous)
+    if not separator or not old.is_absolute():
+        raise ValueError('managed hook does not match its recorded installation')
+    if old.name == managed.name:
+        destination = managed
+    elif old.parent.name == managed.name and GENERATION.fullmatch(old.name):
+        destination = managed / old.name
+    else:
+        raise ValueError('recorded hook path is outside the managed generation layout')
+    selected = destination.as_posix()
+    hook = destination / 'pre-commit'
+    if (not stat.S_ISDIR(managed.lstat().st_mode) or not stat.S_ISDIR(destination.lstat().st_mode) or
+            not stat.S_ISREG(hook.lstat().st_mode) or not os.access(hook, os.X_OK)):
+        raise ValueError('expected a regular executable managed hook in the shared Git directory')
     observed = git('hash-object', '--no-filters', '--', hook).decode('ascii').strip()
-    if not separator or not os.path.isabs(previous) or digest != observed:
+    if digest != observed:
         raise ValueError('managed hook does not match its recorded installation')
     local = config_values('--file', config, '--no-includes', '--get-all', HOOKS_PATH)
-    if not local or local[-1] != previous or local.count(previous) != 1 or (previous != managed and managed in local):
+    if not local or local[-1] != previous or local.count(previous) != 1 or (previous != selected and selected in local):
         raise ValueError('shared hook setting does not match the recorded location')
     # Worktree-specific settings and includes keep their original precedence.
     active = config_values('--show-origin', '--get', HOOKS_PATH)
     if (len(active) != 2 or active[1] != previous or not active[0].startswith('file:') or
             not os.path.samefile(active[0][5:], config)):
         raise ValueError('the effective hook setting is outside the shared configuration')
-    return previous, digest
+    return previous, selected, digest
 
 
 def release_lock(lock, held):
@@ -109,9 +121,9 @@ def release_lock(lock, held):
 
 
 def repair():
-    common = os.fsdecode(git('rev-parse', '--path-format=absolute', '--git-common-dir').rstrip(b'\r\n'))
-    managed = common.rstrip('/') + '/lopper-hooks'
-    config = Path(common) / 'config'
+    common = Path(os.fsdecode(git('rev-parse', '--path-format=absolute', '--git-common-dir').rstrip(b'\r\n')))
+    managed = common / 'lopper-hooks'
+    config = common / 'config'
     lock = config.with_name('config.lock')
     # Cooperate with Git's own config writers throughout the read and replacement.
     check_interruption()
@@ -121,21 +133,21 @@ def repair():
             original = config.lstat()
             if not stat.S_ISREG(original.st_mode):
                 raise ValueError('shared Git configuration must be a regular file')
-            previous, digest = shared_location(config, managed)
-            if previous == managed:
+            previous, selected, digest = shared_location(config, managed)
+            if previous == selected:
                 return
             with tempfile.TemporaryDirectory(prefix='lopper-hook-repair-', dir=common) as work:
                 saved = Path(work) / 'original'
                 candidate = Path(work) / 'candidate'
                 shutil.copy2(config, saved)
                 shutil.copy2(saved, candidate)
-                for key, old, new in ((HOOKS_PATH, previous, managed),
-                                      (RECEIPT, digest + ':' + previous, digest + ':' + managed)):
+                for key, old, new in ((HOOKS_PATH, previous, selected),
+                                      (RECEIPT, digest + ':' + previous, digest + ':' + selected)):
                     git('config', '--file', candidate, '--no-includes', '--fixed-value',
                         '--replace-all', key, new, old)
                 if (not os.path.samestat(original, config.lstat()) or
                         saved.read_bytes() != config.read_bytes() or
-                        shared_location(config, managed) != (previous, digest) or
+                        shared_location(config, managed) != (previous, selected, digest) or
                         not os.path.samestat(os.fstat(held.fileno()), lock.lstat())):
                     raise ValueError('shared config or repair lock changed during repair')
                 os.chmod(candidate, stat.S_IMODE(original.st_mode))
