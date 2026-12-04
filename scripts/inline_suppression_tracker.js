@@ -1003,7 +1003,10 @@ function rubyPercentFrame(content, position) {
   if (!explicitForm && (!confirmed || !RUBY_PERCENT_PAIRS.has(form))) {
     // An unhandled percent opener can leave the ordinary Ruby path uncertain.
     const delimiter = content[index + (form === 'x' ? 2 : 1)];
-    if (rubyPercentDelimiter(delimiter)) position.rubyCommandPercentUncertain = true;
+    if (rubyPercentDelimiter(delimiter)) {
+      position.rubyCommandPercentUncertain = true;
+      stopRubyBindingEvidence(position, content.length);
+    }
     return undefined;
   }
   const delimiter = content[index + (explicitForm ? 2 : 1)];
@@ -1273,6 +1276,13 @@ function rubyUnboundedCommand(content, { index, startOfLine }, state) {
     (content[index] !== '/' || !state.locals.has(command[1]));
 }
 
+function stopRubyBindingEvidence({ rubyBindings, rubyBaseline }, end) {
+  if (!rubyBindings) return;
+  rubyBindings.locals.clear();
+  rubyBindings.ignoreThrough = end;
+  if (rubyBaseline) rubyBaseline.operatorLine = undefined;
+}
+
 function rubyBindingCommandEnd(content, position, state) {
   const { index } = position;
   const end = content[index] === '/' ? rubyBindingSlashEnd(content, index, state)
@@ -1280,7 +1290,7 @@ function rubyBindingCommandEnd(content, position, state) {
   if (end !== undefined || !rubyUnboundedCommand(content, position, state)) return end;
   // Abandon optional binding evidence when the existing bounded scanner
   // cannot distinguish the rest of a command from executable source.
-  state.locals.clear();
+  stopRubyBindingEvidence(position, content.length);
   return content.length;
 }
 
@@ -1326,11 +1336,12 @@ function observeRubyBindingHeader(content, position, state, word, before) {
     state.forHeaderDepth = state.containers.length;
   }
   const assignment = content[index] === '=' && !/[=>~]/u.test(content[index + 1] ?? '');
-  if (!assignment || state.statement !== startOfLine) return;
-  // A continued endless scope starts at the name's assignment, after the def line.
-  const bareName = /^[ \t]*[\p{ID_Start}_]\p{ID_Continue}*[!?]?[ \t]+$/u.test(before);
-  if (bareName && rubyContinuedMethodDeclaration(content, startOfLine) === 'def') {
+  if (!assignment || state.statement !== startOfLine || rubyContinuedMethodDeclaration(content, startOfLine) !== 'def') return;
+  // Only a proved bare-name header can establish a continued endless scope.
+  if (/^[ \t]*[\p{ID_Start}_]\p{ID_Continue}*[!?]?[ \t]+$/u.test(before)) {
     state.endlessDepth = state.containers.length;
+  } else {
+    stopRubyBindingEvidence(position, content.length);
   }
 }
 
