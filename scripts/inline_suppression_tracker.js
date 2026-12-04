@@ -907,12 +907,11 @@ const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
 const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
 const RUBY_BINDING_PUNCTUATION = /(?:=>|\*\*?|[:^,|()[\]{}])/uy;
-const RUBY_BINDING_NUMBER = /\d[\d_]*/y;
+const RUBY_BINDING_NUMBER = /\d[\d_]*(?![.\p{ID_Continue}])/uy;
 const RUBY_BINDING_END = /(?:[;)}\]]|(?:and|or|if|unless|then|rescue|end)\b)/y;
 const RUBY_BINDING_CONSTANT = /^(?:\p{Uppercase_Letter}|true$|false$|nil$|self$)/u;
 const RUBY_PERCENT_CLOSE = /[ \t]*[;)]/y;
 const RUBY_PERCENT_PLAIN_LINE = /^[ \t\p{L}\p{N}_]*$/u;
-const RUBY_COLLECTED_NAME_CONTEXT = /\b(?:alias|def|undef)\b/y;
 const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 
@@ -968,9 +967,14 @@ function rubyPercentFrame(content, index) {
   };
 }
 
-function rubyValueContext(content, index) {
+function rubyPreviousHorizontalIndex(content, index) {
   let prior = index - 1;
   while (content[prior] === ' ' || content[prior] === '\t') prior -= 1;
+  return prior;
+}
+
+function rubyValueContext(content, index) {
+  const prior = rubyPreviousHorizontalIndex(content, index);
   // A paired delimiter can also follow the modulo operator. Use this form
   // where the preceding token expects another value.
   return prior < 0 || '\n=([{:;,!'.includes(content[prior]);
@@ -1171,9 +1175,9 @@ function rubyPreviousCodeIndex(content, index, position) {
 }
 
 function rememberRubyCallComment(content, position, end) {
-  if (position.rubyReceiver === undefined && position.rubyNameEnd === undefined) return;
+  if (position.rubyReceiver === undefined) return;
   const prior = rubyPreviousCodeIndex(content, position.index, position);
-  if (prior === position.rubyReceiver || prior === position.rubyNameEnd) {
+  if (prior === position.rubyReceiver) {
     position.rubyCallTrivia = { start: prior + 1, end };
   }
 }
@@ -1393,25 +1397,23 @@ function advanceSourcePosition(content, position, end) {
   position.index = end;
 }
 
-function rememberRubyCallContext(content, index, position) {
+function rememberRubyReceiver(content, index, position) {
   const char = content[index];
   if ((char === '.' || char === ':') && rubyExplicitReceiver(content, index)) position.rubyReceiver = index;
-  if (!'adu'.includes(char) || !sourceTokenBoundary(content, index)) return;
-  const word = matchAt(RUBY_COLLECTED_NAME_CONTEXT, content, index);
-  if (word) position.rubyNameEnd = index + word[0].length - 1;
 }
 
-function rubyBacktickValue(content, index, position) {
-  if (!rubyValueContext(content, index) || ':$?'.includes(content[index - 1] ?? ' ')) return false;
-  const prior = rubyPreviousCodeIndex(content, index, position);
-  return prior !== position.rubyNameEnd && prior !== position.rubyReceiver;
+function rubyBacktickValue(content, index) {
+  // Restrict opaque backticks to a same-line assignment. In other positions
+  // Ruby can use a backtick as a method name.
+  const prior = rubyPreviousHorizontalIndex(content, index);
+  return content[prior] === '=' && !'!=<>~'.includes(content[prior - 1] ?? ' ');
 }
 
 function advanceRubyCode(content, position, frame, frames) {
   const { index, rubyBindings } = position;
-  rememberRubyCallContext(content, index, position);
+  rememberRubyReceiver(content, index, position);
   if (frame === undefined && rubyBindings) observeRubyBinding(content, position, rubyBindings);
-  const backtick = content[index] === '`' && rubyBacktickValue(content, index, position);
+  const backtick = content[index] === '`' && rubyBacktickValue(content, index);
   const percent = content[index] === '%' && !(frame === undefined && rubyPatternRemainder(content, index, position))
     ? rubyPercentFrame(content, index) : undefined;
   const literal = backtick

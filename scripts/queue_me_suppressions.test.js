@@ -124,6 +124,26 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       'class Example', '  def # method name follows', '    `(command)', '    command ' + marker, '  end',
       '  def # method name follows', '    `(command)', '    command ' + marker, '  end', 'end',
     ], [4, 8]],
+    ...[
+      ['hexadecimal', '0xdead', 'xdead'],
+      ['binary', '0b1010', 'b1010'],
+      ['exponent', '1e10', 'e10'],
+      ['rational', '2r', 'r'],
+      ['imaginary', '3i', 'i'],
+    ].map(([kind, number, name]) => [
+      `numeric-${kind}`, [
+        `def ${name}(text = nil); text; end`, `[4] in [${number}]`,
+        `text = ${name} %q!"!`, marker,
+      ], [4],
+    ]),
+    ['backtick-alias-operands', [
+      'class Example', '  alias foo', '    `', '  value = 1 ' + marker,
+      '  alias bar', '    `', '  value = 2 ' + marker, 'end',
+    ], [4, 7]],
+    ['backtick-undef-operands', [
+      'class First', '  undef to_s,', '    `', '  value = 1 ' + marker, 'end',
+      'class Second', '  undef to_s,', '    `', '  value = 2 ' + marker, 'end',
+    ], [4, 9]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
