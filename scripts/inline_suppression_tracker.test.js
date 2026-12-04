@@ -1937,6 +1937,24 @@ test('Ruby continued method operands do not change pattern binding scope', () =>
   }
 });
 
+test('Ruby ambiguous finite slash spans withdraw only optional binding evidence', () => {
+  const remainder = 'amount = bound %q; # NO' + 'SONAR';
+  const cases = [
+    ['accept /ordinary words/', false],
+    ['value = /ordinary words/', true],
+    ['bound /2', true],
+  ];
+  for (const [expression, knownBinding] of cases) {
+    const source = [
+      'def accept(value); value; end', 'q = 3', '[4] in [bound]', expression, remainder, ';',
+    ].join('\n');
+    const observer = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+    assert.equal(observer.index, knownBinding ? source.indexOf('%q;') : -1, expression);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [5], expression);
+  }
+});
+
 test('Ruby supplemental command percent proof requires classified lexical context', () => {
   const literal = ['%q!plain text', 'second row', '!'].join('\n');
   const command = `text = identity ${literal};`;
