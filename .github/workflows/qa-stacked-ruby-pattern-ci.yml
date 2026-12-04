@@ -1,0 +1,62 @@
+name: Check stacked Ruby pattern source in both CI channels
+on:
+  push:
+    branches: [bug/2088-hosted-stacked-ci]
+
+permissions:
+  contents: read
+
+env:
+  QA_BASE: 9a270cdb3ec78727c314eb2f91fafc91dd73a045
+  QA_HEAD: f1e3639f0bc00f70a92246ae243d37f1b101f58f
+  QA_DETECTOR: e0f922a21500c105e64300494f97c7af8edbd30a
+
+jobs:
+  repository:
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [dev, rolling]
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    env:
+      BUILD_CHANNEL: ${{ matrix.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Set up the tools for the candidate
+        run: |
+          git -c core.hooksPath=/dev/null checkout --detach "$QA_HEAD"
+          test "$(git rev-parse HEAD^)" = "$QA_BASE"
+          test "$(git rev-parse HEAD:scripts/inline_suppression_tracker.js)" = "$QA_DETECTOR"
+          test -z "$(git status --porcelain)"
+          git show -s --format='%H %T %P'
+          gosec_version="$(make -s print-gosec-version)"
+          make "GOSEC_VERSION=$gosec_version" tools-install
+      - name: Run the repository entry point
+        env:
+          DUPLICATION_BASE: ${{ env.QA_BASE }}
+          MEMORY_BENCH_BASE: ${{ env.QA_BASE }}
+          MEMORY_BENCH_ENFORCE: 0
+          SUPPRESSION_TRACKING_OUTPUT: .artifacts/inline-suppressions.json
+        run: make ci-checks BUILD_CHANNEL="$BUILD_CHANNEL"
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [dev, rolling]
+    uses: ./.github/workflows/ci-tests.yml
+    with:
+      source_sha: f1e3639f0bc00f70a92246ae243d37f1b101f58f
+      build_channel: ${{ matrix.channel }}
