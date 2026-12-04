@@ -1095,16 +1095,19 @@ function rubyPatternBindings(content, start) {
   return undefined;
 }
 
+function observeRubyMethodBoundary(content, index, word, before, state) {
+  if (!['class', 'def', 'module'].includes(word) || /(?:[.:][ \t]*)$/u.test(before)) return;
+  const newline = content.indexOf('\n', index);
+  state.locals.clear();
+  state.control = undefined;
+  const endless = word === 'def' &&
+    /\)[ \t]*=|^[ \t]*def[ \t]+\S+[ \t]*=/u.test(content.slice(index, newline < 0 ? content.length : newline));
+  state.endlessDepth = endless ? state.containers.length : undefined;
+}
+
 function observeRubyBindingBoundary(content, index, word, before, state) {
   const atStart = before.trim() === '';
-  if (['class', 'def', 'module'].includes(word) && !/(?:[.:][ \t]*)$/u.test(before)) {
-    const newline = content.indexOf('\n', index);
-    state.locals.clear();
-    state.control = undefined;
-    const endless = word === 'def' &&
-      /\)[ \t]*=|^[ \t]*def[ \t]+\S+[ \t]*=/u.test(content.slice(index, newline < 0 ? content.length : newline));
-    state.endlessDepth = endless ? state.containers.length : undefined;
-  }
+  observeRubyMethodBoundary(content, index, word, before, state);
   if ((atStart && (word === 'case' || word === 'begin')) ||
       (word === 'for' && (atStart || /=\s*$/u.test(before)))) {
     state.control = { word, statement: state.statement };
