@@ -688,6 +688,14 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '!;',
       hash,
     ], found: [5, 9] },
+    { file: 'ruby-rescue-modifier-ends-rightward-pattern.rb', lines: [
+      'def decoy(text = nil); text; end',
+      '4 => n rescue decoy',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'q = 3; ratio = n %q; ' + hash,
+    ], found: [5, 6] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
