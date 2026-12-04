@@ -24,16 +24,40 @@ COUNT = 3
 DURATION = "200ms"
 
 
-def stock_benchmarks(go, checkout, environment, channel, output):
-    flags = ["-ldflags", f"-X github.com/ben-ranford/lopper/internal/version.buildChannel={channel}"]
-    for package, workloads in WORKLOADS.items():
-        selection = "^(" + "|".join(workloads) + ")$"
-        result = command([go, "test", *flags, "-run", "^$", "-bench", selection, "-benchmem",
-                          f"-count={COUNT}", f"-benchtime={DURATION}", package], checkout, environment)
-        output.write(result)
-        rows = re.findall(r"^(Benchmark\w+)(?:-\d+)?\s+\d+\s+.* B/op\s+\d+ allocs/op\s*$",
-                          result, re.MULTILINE)
-        require(Counter(rows) == {name: COUNT for name in workloads}, f"incomplete benchmark samples for {package}")
+REPORT_PACKAGE = "github.com/ben-ranford/lopper/internal/report"
+REPORT_SELECTION = "^(BenchmarkFormatLargeTable)$"
+
+
+def benchmark_gate(go, script, checkout, environment, channel, base_revision, scratch):
+    scratch.mkdir()
+    summary = scratch / "summary.md"
+    status = scratch / "status.txt"
+    outputs = {side: scratch / f"{side}.out" for side in ("base", "head")}
+    config = {
+        **environment,
+        "GO_BIN": str(go), "GO_TOOLCHAIN": "local",
+        "MEMORY_BENCH_BASE": base_revision, "BUILD_CHANNEL": channel,
+        "BENCH_BASE_OUTPUT": str(outputs["base"]), "BENCH_HEAD_OUTPUT": str(outputs["head"]),
+        "MEMORY_BENCH_SUMMARY": str(summary), "MEMORY_BENCH_STATUS": str(status),
+    }
+    result = subprocess.run([str(script)], cwd=checkout, env=config, text=True, check=False,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+    return result, outputs, summary, int(status.read_text().strip())
+
+
+def report_harness(log):
+    pattern = (rf"^  package={re.escape(REPORT_PACKAGE)} selection={re.escape(REPORT_SELECTION)} "
+               r".* harness-fingerprint=(git-hash-object:[0-9a-f]{40}) ")
+    fingerprints = re.findall(pattern, log, re.MULTILINE)
+    require(len(fingerprints) == 1, "stock gate did not resolve the expected report harness")
+    return fingerprints[0]
+
+
+def check_benchmark_samples(results):
+    rows = re.findall(r"^(Benchmark\w+)(?:-\d+)?\s+\d+\s+.* B/op\s+\d+ allocs/op\s*$",
+                      results, re.MULTILINE)
+    require(Counter(rows) == {name: COUNT for names in WORKLOADS.values() for name in names},
+            "incomplete stock benchmark samples")
 
 
 def measure(args):
@@ -48,6 +72,10 @@ def measure(args):
     require(startup["schema"] == "report-startup-observations-v2", "wrong startup receipt schema")
     require((startup["baseRevision"], startup["headRevision"], startup["channel"], startup["buildChannel"]) ==
             (args.base_revision, args.head_revision, args.channel, build_channel), "startup receipt mismatch")
+    script = before / "scripts" / "bench-gate.sh"
+    script_blob = git(before, "rev-parse", f"{args.base_revision}:scripts/bench-gate.sh").strip()
+    require(git(before, "hash-object", str(script)).strip() == script_blob, "base gate script differs from Git")
+    fingerprints = {}
     with tempfile.TemporaryDirectory(prefix="lopper-report-reference-") as scratch:
         root = Path(scratch)
         for side, checkout, revision in (("base", before, args.base_revision), ("head", after, args.head_revision)):
@@ -59,11 +87,29 @@ def measure(args):
                     "benchmark toolchain differs from startup probe")
             command([str(go), "mod", "download"], checkout, environment)
             command([str(go), "mod", "verify"], checkout, environment)
-            with (output / f"{side}.out").open("w", encoding="utf-8") as rows:
-                stock_benchmarks(str(go), checkout, environment, build_channel, rows)
+            run, outputs, summary, code = benchmark_gate(go, script, checkout, environment, build_channel,
+                                                          revision, side_root / "self")
+            (output / f"{side}-stock.log").write_text(run.stdout)
+            (output / f"{side}-stock-summary.md").write_bytes(summary.read_bytes())
+            require(run.returncode == code == 0, f"stock {side} benchmark self-comparison failed")
+            fingerprints[side] = report_harness(run.stdout)
+            results = outputs[side].read_text()
+            check_benchmark_samples(results)
+            (output / f"{side}.out").write_text(results)
             require(checked_inputs(checkout, revision) == startup["commonInputBlobs"], "source changed during benchmark")
 
-        # The repository's evaluator comes from the pinned base and retains the stock limits.
+        require(fingerprints["base"] != fingerprints["head"], "expected distinct report harnesses")
+        run, outputs, summary, code = benchmark_gate(go, script, after, environment, build_channel,
+                                                      args.base_revision, root / "uncertified")
+        (output / "uncertified-stock.log").write_text(run.stdout)
+        (output / "uncertified-stock-summary.md").write_bytes(summary.read_bytes())
+        require(run.returncode == code == 2 and "does not match the resolved head harness fingerprint" in run.stdout,
+                "uncertified stock comparator did not stop at the report harness mismatch")
+        require(not any(item.exists() for item in outputs.values()), "uncertified stock gate emitted benchmark data")
+        require(report_harness(run.stdout) == fingerprints["head"], "uncertified stock head harness differs")
+        require(checked_inputs(after, args.head_revision) == startup["commonInputBlobs"], "source changed during stock gate")
+
+        # Compare the selected raw outputs from the two independent exact checkout measurements.
         status = subprocess.run(
             [str(go), "run", "./tools/benchdelta", "-base", str(output / "base.out"),
              "-head", str(output / "head.out"), "-max-bytes-pct", "15", "-max-allocs-pct", "10",
@@ -72,7 +118,7 @@ def measure(args):
         ).returncode
     (output / "status.txt").write_text(f"{status}\n")
     receipt = {
-        "schema": "report-independent-allocations-v1",
+        "schema": "report-independent-allocations-v2",
         "base": args.base_revision, "head": args.head_revision,
         "baseTree": git(before, "rev-parse", "HEAD^{tree}").strip(),
         "headTree": git(after, "rev-parse", "HEAD^{tree}").strip(),
@@ -81,10 +127,13 @@ def measure(args):
         "workflowCommit": os.environ["GITHUB_SHA"], "runID": os.environ["GITHUB_RUN_ID"],
         "startupSHA256": hashlib.sha256(startup_path.read_bytes()).hexdigest(),
         "toolchain": startup["base"]["toolchain"],
+        "base_harness": fingerprints["base"], "head_harness": fingerprints["head"],
+        "stockGateScriptBlob": script_blob, "stockGateScriptSHA256": hashlib.sha256(script.read_bytes()).hexdigest(),
+        "uncertifiedGateStatus": code,
         "count": COUNT, "duration": DURATION, "maxBytesPct": 15, "maxAllocsPct": 10,
         "workloads": WORKLOADS,
         "resultsSHA256": {name: hashlib.sha256((output / name).read_bytes()).hexdigest()
-                          for name in ("base.out", "head.out", "summary.md", "status.txt")},
+                          for name in sorted(item.name for item in output.iterdir())},
     }
     (output / "runner.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     return status

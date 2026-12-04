@@ -19,8 +19,8 @@ jobs:
       matrix:
         channel: [stable, rolling]
     env:
-      BASE_REVISION: 0a3d17f9991398dd3bb132c2e9f5f2c5cf90ea31
-      HEAD_REVISION: 3169f005ad933d791e52c37213589afe22a8fbd9
+      BASE_REVISION: 7628f2c4484eb54922749eb81951630f418083d4
+      HEAD_REVISION: 1fa1b0db2bdc4b7059ca79e0e92fbe796f15d5d6
       CHANNEL: ${{ matrix.channel }}
     steps:
       - name: Check out qualification tools
@@ -57,7 +57,7 @@ jobs:
             --go "$(command -v go)" --channel "$CHANNEL" \
             --base before --base-revision "$BASE_REVISION" \
             --head after --head-revision "$HEAD_REVISION" > "$RUNNER_TEMP/report-startup.json"
-      - name: Measure independent uninstrumented allocations on the same runner
+      - name: Measure stock harnesses and independent uninstrumented allocations
         run: |
           python3 -B qualification/scripts/report_reference_allocations.py \
             --go "$(command -v go)" --startup "$RUNNER_TEMP/report-startup.json" \
