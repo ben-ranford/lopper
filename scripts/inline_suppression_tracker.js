@@ -895,7 +895,7 @@ const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 const RUBY_PATTERN_END_WORDS = new Set(['and', 'else', 'elsif', 'end', 'if', 'in', 'or', 'then', 'unless', 'when']);
 const RUBY_SCOPE_WORDS = new Set(['class', 'def', 'module']);
-const RUBY_CONTROL_WORDS = new Set(['begin', 'case', 'for', 'if', 'unless', 'until', 'while']);
+const RUBY_CONTROL_WORDS = new Set(['for', 'if', 'unless', 'until', 'while']);
 const RUBY_NON_BINDINGS = new Set(['false', 'nil', 'self', 'true', '__ENCODING__', '__FILE__', '__LINE__']);
 const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_][\p{ID_Continue}]*$/u;
 const RUBY_CONTINUED_LINE = /\\\r?\n/y;
@@ -1238,6 +1238,12 @@ function rubyPatternModulo(content, index, ruby) {
     rubyHasPatternLocal(ruby, operand.name);
 }
 
+function startsRubyControl(content, index, word, ruby) {
+  if (word === 'begin' || word === 'case') return true;
+  return RUBY_CONTROL_WORDS.has(word) &&
+    (rubyValueContext(content, index) || /^[ \t]*$/.test(content.slice(ruby.statementStart, index)));
+}
+
 function advanceRubyScopeWord(content, index, word, ruby) {
   const end = index + word.length;
   if ('.:@$'.includes(content[index - 1] ?? '\n') || ':!?'.includes(content[end] ?? '\n')) {
@@ -1253,7 +1259,7 @@ function advanceRubyScopeWord(content, index, word, ruby) {
   } else if (word === 'do') {
     if (ruby.statementWord === 'for' || ruby.statementWord === 'until' || ruby.statementWord === 'while') return;
     ruby.scopes.push({ closes: 'end', locals: new Set() });
-  } else if (RUBY_CONTROL_WORDS.has(word) && /^[ \t]*$/.test(content.slice(ruby.statementStart, index))) {
+  } else if (startsRubyControl(content, index, word, ruby)) {
     ruby.scopes.push({ closes: 'end' });
   }
 }
