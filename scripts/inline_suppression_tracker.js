@@ -1265,10 +1265,17 @@ function rubyInPatternContext(content, index, ruby) {
   return !!content[prior] && (/[)\]}"'0-9]/.test(content[prior]) || ruby.operand?.end === prior + 1);
 }
 
+function rubyWordFollowsReceiver(content, index) {
+  let previous = index - 1;
+  while (/[ \t\r\n]/.test(content[previous] ?? '')) previous -= 1;
+  if (content[previous] === '.') return content[previous - 1] !== '.';
+  return content[previous] === ':' && content[previous - 1] === ':';
+}
+
 function openRubyPattern(content, index, word, ruby) {
   const last = content[index - 1] ?? '\n';
   const after = content[index + 2] ?? '\n';
-  if (word === 'in' && !'.:@$'.includes(last) && !':!?'.includes(after)) {
+  if (word === 'in' && !'.:@$'.includes(last) && !':!?'.includes(after) && !rubyWordFollowsReceiver(content, index)) {
     return rubyInPatternContext(content, index, ruby) ? 2 : undefined;
   }
   if (!content.startsWith('=>', index) || ruby.delimiters.at(-1)?.associations) return undefined;
@@ -1360,7 +1367,8 @@ function markRubyEndlessBody(content, index, ruby) {
 
 function advanceRubyScopeWord(content, index, word, ruby) {
   const end = index + word.length;
-  if ('.:@$'.includes(content[index - 1] ?? '\n') || ':!?'.includes(content[end] ?? '\n')) {
+  if ('.:@$'.includes(content[index - 1] ?? '\n') || ':!?'.includes(content[end] ?? '\n') ||
+      rubyWordFollowsReceiver(content, index)) {
     ruby.operand = undefined;
     return;
   }

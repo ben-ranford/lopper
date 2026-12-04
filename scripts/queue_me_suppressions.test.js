@@ -638,6 +638,27 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       hash,
       'q = 3; [4] in [real]; ratio = real %q; ' + hash,
     ], found: [5, 6] },
+    { file: 'ruby-spaced-receiver-keeps-method-scope.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe; [4] in [decoy]; Object . class; end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+    ], found: [5] },
+    { file: 'ruby-receiver-keywords-and-real-pattern.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def probe',
+      '  [4] in [decoy]',
+      '  Object &. class',
+      '  Object:: class',
+      '  Object .',
+      '    class',
+      'end',
+      "text = decoy %q!'",
+      '!;',
+      hash,
+      'q = 3; [4] in [bound]; ratio = bound %q; ' + hash,
+    ], found: [11, 12] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {
