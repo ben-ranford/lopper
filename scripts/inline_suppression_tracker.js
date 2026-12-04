@@ -424,9 +424,29 @@ function openShellGroup(state) {
   } else state.frames.push({ kind: 'group' });
 }
 
+// A POSIX function declarator introduces another command position. Its
+// parentheses belong to the name, so they do not open a group or close the
+// surrounding substitution. Bash's separate function-keyword syntax is excluded.
+function shellFunctionDeclarator(content, index, frame) {
+  if (!frame?.commandStart || !frame.wordEligible || (frame.caseMode && frame.caseMode !== 'body')) return 0;
+  if (!/^[A-Za-z_]\w*$/.test(frame.word)) return 0;
+  const suffix = /^[ \t]*\([ \t]*\)/.exec(content.slice(index));
+  return suffix?.[0].length ?? 0;
+}
+
+function finishShellFrameWord(content, index, state) {
+  if (!shellWordBoundary(content[index])) return 0;
+  const command = shellCurrentCommandFrame(state);
+  const width = shellFunctionDeclarator(content, index, command);
+  if (width) command.word = '';
+  else finishShellWord(state);
+  return width;
+}
+
 function advanceShellFrame(content, index, state, expansionClosers) {
   const char = content[index];
-  if (shellWordBoundary(char)) finishShellWord(state);
+  const declaratorWidth = finishShellFrameWord(content, index, state);
+  if (declaratorWidth) return declaratorWidth;
   const frame = state.frames.at(-1);
   if (char === '(' && frame?.kind !== 'parameter') openShellGroup(state);
   else if (char === '}' && frame?.kind === 'parameter') {
