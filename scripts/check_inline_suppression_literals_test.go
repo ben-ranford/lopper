@@ -1,0 +1,54 @@
+package scripts
+
+import (
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/ben-ranford/lopper/internal/testutil"
+)
+
+func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.T) {
+	repo := newInlineSuppressionRepo(t)
+	metadata := " rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	slash := "//" + "no" + "lint" + metadata
+	hash := "# " + "no" + "qa" + metadata
+	js := "// " + "eslint" + "-disable-line" + metadata
+	ts := "// @" + "ts" + "-ignore" + metadata
+	fixtures := []struct {
+		file    string
+		content string
+		lines   []int
+	}{
+		{"block.go", "package sample\n/* recorded example: " + slash + " */\nvar n = 0 /* regular comment */ " + slash + "\n", []int{3}},
+		{"template.js", "const value = 1;\nconst text = `literal " + js + "\n${({value: (value " + ts + "\n)}).value}`;\n", []int{3}},
+		{"regex.js", "const text = /[//" + "no" + "lint:]/;\nconst re = /['\"]+/; " + js + "\nconst ratio = 1 / 2; " + js + "\n", []int{2, 3}},
+		{"raw.go", "package sample\nconst a = `data " + slash + "`\nconst b = `trailing\\` " + slash + "\n", []int{3}},
+		{"percent.rb", "text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{2}},
+		{"raw.cpp", "const auto s = R\"tag(quote \" " + slash + ")other\" still raw)tag\";\nconst auto t = R\"(data)\"; " + slash + "\n", []int{2}},
+		{"raw.rs", "const S: &str = r##\"quote \" " + slash + " \"# still raw\"##;\nconst T: &str = r#\"ordinary\"#; " + slash + "\n", []int{2}},
+		{"carry.js", "class Example {\n #value = 1;\n display() {\n this.#value; const text = `\n " + js + "\n`; " + js + "\n return text;\n }\n}\n", []int{6}},
+		{"metadata.js", "const text = 'literal //" + "no" + "lint rationale=example text; owner=@sample; remove-when=example ends'; " + js + "\n", []int{1}},
+	}
+	for _, fixture := range fixtures {
+		writeFile(t, filepath.Join(repo, fixture.file), fixture.content)
+		testutil.RunGit(t, repo, "add", fixture.file)
+	}
+	outputPath := filepath.Join(repo, ".artifacts", "source-annotations.json")
+	output, err := runSuppressionCheckWithEnv(repo, "SUPPRESSION_TRACKING_OUTPUT="+outputPath)
+	if err != nil {
+		t.Fatalf("local checker failed: %v\n%s", err, output)
+	}
+	lines := make(map[string][]int)
+	for _, entry := range readSuppressionRecords(t, outputPath).Suppressions {
+		lines[entry.File] = append(lines[entry.File], entry.Line)
+		if entry.Rationale != "verify fixture classification" || entry.Owner != "@test-fixture" {
+			t.Errorf("%s:%d annotation metadata came from the wrong source region", entry.File, entry.Line)
+		}
+	}
+	for _, fixture := range fixtures {
+		if !slices.Equal(lines[fixture.file], fixture.lines) {
+			t.Errorf("%s annotation lines = %v, want %v", fixture.file, lines[fixture.file], fixture.lines)
+		}
+	}
+}

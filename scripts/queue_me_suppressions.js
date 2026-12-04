@@ -222,7 +222,7 @@ function maskLiteralHeredocs(content) {
   return masked.join('\n');
 }
 
-function normalizeMarkers(content, path = '') {
+function normalizeMarkers(content, path = '', normalizeBlockContinuation = true) {
   let normalized = /\.go$/i.test(path) ? content.replace(/#nosec\b/gi, 'NOSONAR') : content;
   for (const pattern of EXTRA_MARKER_PATTERNS) normalized = normalized.replace(pattern, 'nolint');
   normalized = normalized
@@ -233,8 +233,8 @@ function normalizeMarkers(content, path = '') {
     .replace(/#[ \t]*pragma[ \t]+warning[ \t]+disable\b/gi, LINE_MARKER)
     .replace(/#[ \t]*pragma[ \t]+(?:GCC|clang)[ \t]+diagnostic[ \t]+ignored\b/gi, LINE_MARKER)
     .replace(/#[ \t]*nullable[ \t]+disable\b/gi, LINE_MARKER)
-    .replace(/#\s*(?:!\s*)?\[\s*(?:allow|expect)\s*\(/g, `${BLOCK_MARKER}(`)
-    .replace(/^([ \t]*)\*[ \t]+(?=nolint\b)/gm, '$1/* ');
+    .replace(/#\s*(?:!\s*)?\[\s*(?:allow|expect)\s*\(/g, `${BLOCK_MARKER}(`);
+  if (normalizeBlockContinuation) normalized = normalized.replace(/^([ \t]*)\*[ \t]+(?=nolint\b)/gm, '$1/* ');
   return normalized;
 }
 
@@ -415,7 +415,7 @@ function inlineESLintDisable(comment) {
 function directiveInComment(comment) {
   // Sonar recognizes its marker anywhere in a comment, including prose.
   if (/\bNOSONAR\b/i.test(comment) || inlineESLintDisable(comment)) return true;
-  const normalized = normalizeMarkers(comment);
+  const normalized = normalizeMarkers(comment, undefined, false);
   return /^(?:\/\/|\/\*+|#)\s*@?nolint\b|^[ \t]*\*[ \t]*nolint\b/m.test(normalized);
 }
 
@@ -433,13 +433,25 @@ function commentAt(content, cursor, prefixes, shell) {
 // quotes inside comments cannot start strings, and ordinary JS/Go quotes do
 // not cross physical lines. Only closed literals are accepted as data.
 function supplementalMarkers(content, path, shell) {
-  const normalized = normalizeMarkers(content, path);
+  const normalized = normalizeMarkers(content, path, false);
   const prefixes = tracker.commentPrefixesFor(shell ? `${path}.sh` : path);
+  const dataRanges = [];
+  if (!shell && tracker.usesLexicalCommentScan(path)) {
+    tracker.scanLexicalSourceComments(normalized, path, () => {}, (start, end) => dataRanges.push([start, end]));
+    dataRanges.sort(([left], [right]) => left - right);
+  }
   const lines = [];
   let cursor = 0;
+  let interval = 0;
   while (cursor < normalized.length) {
+    while (dataRanges[interval]?.[1] <= cursor) interval += 1;
     const commentEnd = commentAt(normalized, cursor, prefixes, shell);
     if (commentEnd !== undefined) {
+      const data = dataRanges[interval];
+      if (data?.[0] <= cursor) {
+        cursor = data[1];
+        continue;
+      }
       const comment = normalized.slice(cursor, commentEnd);
       if (directiveInComment(comment)) lines.push(normalized.slice(0, cursor).split('\n').length);
       cursor = commentEnd;

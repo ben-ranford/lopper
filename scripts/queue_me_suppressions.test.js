@@ -205,6 +205,45 @@ test('comment apostrophes and JavaScript regex quotes cannot hide later directiv
   ]) assert.ok(scan('script.js', content).length, content);
 });
 
+test('trusted tracker and tree verifier distinguish language comments from literal data', async () => {
+  const tracker = require('./inline_suppression_tracker.js').testables;
+  const metadata = ' rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const slash = '//' + 'no' + 'lint' + metadata;
+  const hash = '# ' + 'no' + 'qa' + metadata;
+  const js = '// ' + 'eslint' + '-disable-line' + metadata;
+  const ts = '// @' + 'ts' + '-ignore' + metadata;
+  const fixtures = [
+    { file: 'block.go', lines: ['package sample', `/* recorded example: ${slash} */`, `var n = 0 /* ordinary comment */ ${slash}`], found: [3] },
+    { file: 'template.js', lines: ['const value = 1;', 'const text = `literal ' + js, '${({value: (value ' + ts, ')}).value}`;'], found: [3], hold: true },
+    { file: 'template.ts', lines: ['const value: number = 1;', 'const text = `outer ${`inner ${(', `value ${ts}`, ')}`}`;'], found: [3], hold: true },
+    { file: 'regex.js', lines: ['const text = /[//' + 'no' + 'lint:]/;', `const re = /['"]+/; ${js}`, `if (re) /['"]/.test('text'); ${js}`, `if (re) {} /['"]/.test('text'); ${js}`, `const ratio = 1 / 2; ${js}`], found: [2, 3, 4, 5] },
+    { file: 'raw.go', lines: ['package sample', 'const a = `text ' + slash + '`', 'const b = `trailing\\` ' + slash], found: [3] },
+    { file: 'percent.rb', lines: [`text = %q{marker ${hash} {nested}}`, `other = %q[ordinary] ${hash}`, `bare = %{marker ${hash}}`, `ratio = 9 %(2) ${hash}`], found: [2, 4] },
+    { file: 'interpolated.rb', lines: ['text = %Q{data #{(', `  1 ${hash}`, ')} tail}'], found: [2], hold: true },
+    { file: 'raw.cpp', lines: [`const auto s = u8R"tag(quote " ${slash})other" still raw)tag";`, `const auto t = R"(data)"; ${slash}`], found: [2] },
+    { file: 'raw.rs', lines: [`const S: &str = r##"quote " ${slash} "# still raw"##;`, `const T: &str = r#"ordinary"#; ${slash}`], found: [2] },
+    { file: 'carry.js', lines: ['class Example {', ' #value = 1;', ' display() {', ' this.#value; const text = `', ` ${js}`, '`; ' + js, ' return text;', ' }', '}'], found: [6] },
+  ];
+  for (const { file, lines, found, hold } of fixtures) {
+    const source = lines.join('\n') + '\n';
+    const records = new Map();
+    const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n');
+    const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+    const github = { rest: { repos: { getContent: async () => ({ data }) } } };
+    await tracker.scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
+    assert.deepEqual([...records.values()].map(({ line }) => line), found, file);
+    let findings;
+    try {
+      findings = scan(file, source).map(({ line }) => line);
+    } catch (error) {
+      if (!hold) throw error;
+      assert.match(error.message, /interpolation/);
+      continue;
+    }
+    assert.deepEqual(findings.sort((left, right) => left - right), found, file);
+  }
+});
+
 test('multiline block directives do not require a decorative star', () => {
   for (const comment of [
     '/*\neslint-disable no-undef\n*/',
