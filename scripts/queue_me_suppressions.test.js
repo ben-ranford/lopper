@@ -260,6 +260,16 @@ test('trusted tracker and tree verifier distinguish language comments from liter
       'const end = "*/";',
       `const ratio = function value() {} / 2; ${js}`,
     ], found: [2, 4, 6, 8, 10] },
+    { file: 'class-regex.js', lines: [
+      'class First {}',
+      `/[/*]/.test('text'); ${js}`,
+      'class Second extends Library.Base {}',
+      `/[/*]/.test('text'); ${js}`,
+      'export default class {}',
+      `/[/*]/.test('text'); ${js}`,
+      'const end = "*/";',
+      `const ratio = class Named {} / 2; ${js}`,
+    ], found: [2, 4, 6, 8] },
     { file: 'raw.go', lines: ['package sample', 'const a = `text ' + slash + '`', 'const b = `trailing\\` ' + slash], found: [3] },
     {
       file: 'percent.rb',

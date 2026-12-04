@@ -893,7 +893,7 @@ const CPP_RAW_EXTENSIONS = new Set(['cc', 'cpp', 'cxx', 'hh', 'hpp']);
 const REGEX_PREFIX_WORDS = new Set(['case', 'delete', 'in', 'instanceof', 'new', 'return', 'throw', 'typeof', 'void']);
 const JAVASCRIPT_CONTROL_WORDS = new Set(['catch', 'for', 'if', 'switch', 'while', 'with']);
 const JAVASCRIPT_BLOCK_WORDS = new Set(['do', 'else', 'finally', 'try']);
-const JAVASCRIPT_FUNCTION_PREFIXES = new Set(['async', 'default', 'export']);
+const JAVASCRIPT_DECLARATION_PREFIXES = new Set(['async', 'default', 'export']);
 const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
@@ -1036,9 +1036,9 @@ function javaScriptCodeFrame(expressionDepth = 0) {
   return { expressionDepth, regexAllowed: true, statementAllowed: expressionDepth === 0, control: false, parentheses: [], braces: [] };
 }
 
-function advanceJavaScriptBrace(char, frame, frames) {
+function advanceJavaScriptBrace(char, frame, frames, classDeclaration) {
   if (char === '{') {
-    frame.braces.push(frame.statementAllowed);
+    frame.braces.push(frame.statementAllowed || classDeclaration);
     frame.statementAllowed = true;
     frame.regexAllowed = true;
     return;
@@ -1051,9 +1051,17 @@ function advanceJavaScriptBrace(char, frame, frames) {
   frame.regexAllowed = frame.statementAllowed;
 }
 
+function javaScriptClassHeader(identifier, previous, canDeclare) {
+  if (identifier === 'class') return canDeclare ? 'name' : undefined;
+  if (identifier === 'extends' && (previous === 'name' || previous === 'body')) return 'heritage-name';
+  if (previous === 'name') return 'body';
+  return previous === 'heritage-name' ? 'heritage' : undefined;
+}
+
 function advanceJavaScriptIdentifier(identifier, frame) {
-  const canDeclare = frame.statementAllowed || frame.functionPrefix;
-  frame.functionPrefix = canDeclare && JAVASCRIPT_FUNCTION_PREFIXES.has(identifier);
+  const canDeclare = frame.statementAllowed || frame.declarationPrefix;
+  frame.declarationPrefix = canDeclare && JAVASCRIPT_DECLARATION_PREFIXES.has(identifier);
+  frame.classHead = javaScriptClassHeader(identifier, frame.classHead, canDeclare);
   if (identifier === 'function' && canDeclare) {
     frame.functionHead = 'name';
   } else {
@@ -1073,10 +1081,12 @@ function advanceJavaScriptToken(content, index, frame, frames) {
     return index + identifier.length;
   }
   const functionDeclaration = frame.functionHead !== undefined;
-  frame.functionPrefix = false;
+  frame.declarationPrefix = false;
   if (char !== '*' || frame.functionHead !== 'name') frame.functionHead = undefined;
+  const classDeclaration = frame.classHead !== undefined && frame.classHead !== 'heritage-name';
+  frame.classHead = char === '.' && frame.classHead === 'heritage' ? 'heritage-name' : undefined;
   if (char === '{' || char === '}') {
-    advanceJavaScriptBrace(char, frame, frames);
+    advanceJavaScriptBrace(char, frame, frames, classDeclaration);
     return index + 1;
   }
   if (char === '(') {
