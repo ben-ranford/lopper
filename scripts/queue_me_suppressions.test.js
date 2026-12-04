@@ -235,6 +235,55 @@ test('trusted tracker and tree verifier distinguish language comments from liter
       found: [7, 9],
     },
     { file: 'interpolated.rb', lines: ['text = %Q{data #{(', `  1 ${hash}`, ')} tail}'], found: [2], hold: true },
+    {
+      file: 'ruby-case-pattern.rb',
+      lines: [
+        'q = 3',
+        'case {key: [4, 2], pinned: 3, captured: 8}',
+        'in {key: [value, *tail], pinned: ^q, captured:} if value %q == 1',
+        `  ratio = captured %q; ${hash}`,
+        '  text = %q{', hash, '  }',
+        'end',
+      ],
+      found: [4],
+    },
+    {
+      file: 'ruby-rightward-pattern.rb',
+      lines: [
+        'q = 3',
+        '{result: [4, 2], extra: 5} => {result: [number => alias_value, *remaining], **rest}',
+        'remaining.define_singleton_method(:%) { |divisor| size % divisor }',
+        'rest.define_singleton_method(:%) { |divisor| size % divisor }',
+        `ratio = alias_value %q; ${hash}`,
+        'text = %q{', hash, '}',
+        `ratio = remaining %q; ${hash}`,
+        'text = %q{', hash, '}',
+        `ratio = rest %q; ${hash}`,
+        'text = %q{', hash, '}',
+        'matched = ([7] in [predicate])',
+        `ratio = predicate %q; ${hash}`,
+        'text = %q{', hash, '}',
+      ],
+      found: [5, 9, 13, 18],
+    },
+    {
+      file: 'ruby-pattern-scopes.rb',
+      lines: [
+        'def probe',
+        '  q = 3',
+        '  [4] => [n]',
+        `  ratio = n %q; ${hash}`,
+        '  text = %q{', hash, '  }',
+        'end',
+        '[4].each { |item|',
+        '  [item] => [local]',
+        '  q = 3',
+        `  ratio = local %q; ${hash}`,
+        '  text = %q{', hash, '  }',
+        '}',
+      ],
+      found: [4, 12],
+    },
     { file: 'raw.cpp', lines: [`const auto s = u8R"tag(quote " ${slash})other" still raw)tag";`, `const auto t = R"(data)"; ${slash}`], found: [2] },
     { file: 'raw.rs', lines: [`const S: &str = r##"quote " ${slash} "# still raw"##;`, `const T: &str = r#"ordinary"#; ${slash}`], found: [2] },
     { file: 'carry.js', lines: ['class Example {', ' #value = 1;', ' display() {', ' this.#value; const text = `', ` ${js}`, '`; ' + js, ' return text;', ' }', '}'], found: [6] },
@@ -254,6 +303,38 @@ test('trusted tracker and tree verifier distinguish language comments from liter
       assert.deepEqual(scan(file, source).map(({ line }) => line).sort((left, right) => left - right), found, file);
     }
   }
+});
+
+test('Ruby pattern keys, pins and nested scopes do not introduce unrelated bindings', () => {
+  const { scanLexicalSourceComments } = require('./inline_suppression_tracker.js').testables;
+  const marker = '# ' + 'no' + 'qa';
+  const source = [
+    'def method_only(text = nil); text; end',
+    'def scoped(text = nil); text; end',
+    'pinned = 3',
+    'case {method_only: 4}',
+    'in {method_only: ^(pinned)}',
+    'end',
+    'def probe',
+    '  [4] => [scoped]',
+    'end',
+    'text = method_only %q!',
+    marker,
+    `! ${marker}`,
+    'text = scoped %q!',
+    marker,
+    `! ${marker}`,
+    'def block_local(text = nil); text; end',
+    '[4].each { |item|',
+    '  [item] => [block_local]',
+    '}',
+    'text = block_local %q!',
+    marker,
+    `! ${marker}`,
+  ].join('\n');
+  const lines = [];
+  scanLexicalSourceComments(source, 'control.rb', (comment) => lines.push(comment.line));
+  assert.deepEqual(lines, [12, 15, 22]);
 });
 
 test('multiline block directives do not require a decorative star', () => {

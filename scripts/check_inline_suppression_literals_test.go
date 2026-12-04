@@ -37,8 +37,22 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 }
 
 func TestInlineSuppressionCheckDistinguishesLanguageCommentsFromData(t *testing.T) {
+	checkInlineSuppressionLexicalFixtures(t, inlineSuppressionLexicalFixtures())
+}
+
+func TestInlineSuppressionCheckPreservesRubyPatternRemainders(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"case.rb", "q = 3\ncase [4]\nin [n]\n  ratio = n %q; " + annotation + "\n" +
+			"  text = %q{\n" + annotation + "\n  }\nend\nraise unless ratio == 1\n", []int{4}},
+		{"rightward.rb", "[4] => [n]\nq = 3\nratio = n %q; " + annotation + "\n" +
+			"text = %q{\n" + annotation + "\n}\nraise unless ratio == 1\n", []int{3}},
+	})
+}
+
+func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
+	t.Helper()
 	repo := newInlineSuppressionRepo(t)
-	fixtures := inlineSuppressionLexicalFixtures()
 	for _, fixture := range fixtures {
 		writeFile(t, filepath.Join(repo, fixture.file), fixture.content)
 		testutil.RunGit(t, repo, "add", fixture.file)

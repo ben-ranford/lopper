@@ -893,6 +893,13 @@ const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
+const RUBY_PATTERN_END_WORDS = new Set(['and', 'else', 'elsif', 'end', 'if', 'in', 'or', 'then', 'unless', 'when']);
+const RUBY_SCOPE_WORDS = new Set(['class', 'def', 'module']);
+const RUBY_CONTROL_WORDS = new Set(['begin', 'case', 'for', 'if', 'unless', 'until', 'while']);
+const RUBY_NON_BINDINGS = new Set(['false', 'nil', 'self', 'true', '__ENCODING__', '__FILE__', '__LINE__']);
+const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_][\p{ID_Continue}]*$/u;
+const RUBY_CONTINUED_LINE = /\\\r?\n/y;
+const RUBY_PATTERN_QUOTED_KEY = /(["'])([\p{ID_Start}_][\p{ID_Continue}]*)\1:(?!:)/uy;
 
 function usesLexicalCommentScan(file) {
   if (typeof file !== 'string') return false;
@@ -1104,13 +1111,201 @@ function advanceSourcePosition(content, position, end) {
   position.index = end;
 }
 
-function advanceRubyCode(content, index, frame, frames) {
-  const percent = rubyPercentFrame(content, index);
+function rubyPatternWord(content, index) {
+  return sourceTokenBoundary(content, index) ? matchAt(SOURCE_IDENTIFIER, content, index)?.[0] : undefined;
+}
+
+function rubyPatternKeyEnd(content, index, delimited) {
+  let cursor = index;
+  while (cursor < content.length) {
+    const char = content[cursor];
+    const continuation = matchAt(RUBY_CONTINUED_LINE, content, cursor);
+    if (continuation) cursor += continuation[0].length;
+    else if (char === '#' && delimited) {
+      const newline = content.indexOf('\n', cursor);
+      cursor = newline === -1 ? content.length : newline;
+    } else if (' \t'.includes(char) || (delimited && '\r\n'.includes(char))) cursor += 1;
+    else break;
+  }
+  return cursor;
+}
+
+function rubyPatternShorthand(content, end, pattern) {
+  const next = rubyPatternKeyEnd(content, end, pattern.delimiters.length > 0);
+  const char = content[next];
+  return char === undefined || '\r\n#,;)]}'.includes(char) || RUBY_PATTERN_END_WORDS.has(rubyPatternWord(content, next));
+}
+
+function advanceRubyPatternName(content, index, word, pattern, ruby) {
+  const end = index + word.length;
+  const captures = !pattern.pin && !pattern.symbol && !pattern.delimiters.at(-1)?.pin;
+  const label = content[end] === ':' && content[end + 1] !== ':';
+  pattern.pin = false;
+  pattern.symbol = false;
+  pattern.continues = false;
+  if (!captures) return end;
+  if (label) {
+    if (rubyPatternShorthand(content, end + 1, pattern)) recordRubyPatternLocal(word, ruby);
+    return end + 1;
+  }
+  if (!'.:@$'.includes(content[index - 1] ?? '\n') && !'!?'.includes(content[end] ?? '\n')) {
+    recordRubyPatternLocal(word, ruby);
+  }
+  return end;
+}
+
+function rubyPatternEnds(content, index, word, pattern) {
+  const char = content[index];
+  return pattern.delimiters.length === 0 && (';)]}'.includes(char) ||
+    (!pattern.symbol && RUBY_PATTERN_END_WORDS.has(word) && content[index + word.length] !== ':') ||
+    ('\r\n'.includes(char) && !pattern.continues));
+}
+
+function advanceRubyPatternValue(content, index, word, pattern, ruby) {
+  const char = content[index];
+  const quotedKey = matchAt(RUBY_PATTERN_QUOTED_KEY, content, index);
+  if (quotedKey && !pattern.delimiters.at(-1)?.pin) {
+    const end = index + quotedKey[0].length;
+    if (rubyPatternShorthand(content, end, pattern)) recordRubyPatternLocal(quotedKey[2], ruby);
+    pattern.continues = false;
+    return end;
+  }
+  if (char === '"' || char === "'") return escapedLiteralEnd(content, index, true);
+  if (word) return advanceRubyPatternName(content, index, word, pattern, ruby);
+  if (' \t\r\n'.includes(char)) return index + 1;
+  pattern.pin = char === '^';
+  pattern.symbol = char === ':';
+  const alias = content.startsWith('=>', index);
+  pattern.continues = alias || ',|^*'.includes(char);
+  return index + (alias ? 2 : 1);
+}
+
+function advanceRubyPattern(content, index, word, ruby) {
+  const pattern = ruby.pattern;
+  if (rubyPatternEnds(content, index, word, pattern)) {
+    ruby.pattern = undefined;
+    return undefined;
+  }
+  const continuation = matchAt(RUBY_CONTINUED_LINE, content, index);
+  if (continuation) return index + continuation[0].length;
+  const char = content[index];
+  const closes = rubyDelimiterEnd(char);
+  if (closes) {
+    pattern.delimiters.push({ closes, pin: pattern.pin || pattern.delimiters.at(-1)?.pin });
+    pattern.pin = false;
+  } else if (pattern.delimiters.at(-1)?.closes === char) {
+    pattern.delimiters.pop();
+    pattern.continues = false;
+  } else {
+    return advanceRubyPatternValue(content, index, word, pattern, ruby);
+  }
+  return index + 1;
+}
+
+function openRubyPattern(content, index, word, ruby) {
+  const last = content[index - 1] ?? '\n';
+  const after = content[index + 2] ?? '\n';
+  if (word === 'in' && !'.:@$'.includes(last) && !':!?'.includes(after)) {
+    if (ruby.statementWord === 'for') return undefined;
+    return 2;
+  }
+  if (!content.startsWith('=>', index) || ruby.delimiters.at(-1)?.associations) return undefined;
+  // A value at the start of the statement can be matched rightward. A command
+  // or association label before the value can instead introduce a hash argument.
+  const receiver = content.slice(ruby.statementStart, index).trim();
+  const literal = receiver.length > 0 && '[{("\''.includes(receiver[0]);
+  if (literal || /^(?:\d+|false|nil|self|true)$/.test(receiver) || rubyHasPatternLocal(ruby, receiver)) return 2;
+  return undefined;
+}
+
+function rubyHasPatternLocal(ruby, name) {
+  for (let scope = ruby.scopes.length - 1; scope >= 0; scope -= 1) {
+    const frame = ruby.scopes[scope];
+    if (frame.locals?.has(name)) return true;
+    if (frame.isolated) return false;
+  }
+  return false;
+}
+
+function recordRubyPatternLocal(name, ruby) {
+  if (!RUBY_LOCAL_NAME.test(name) || RUBY_NON_BINDINGS.has(name)) return;
+  ruby.scopes.findLast((scope) => scope.locals)?.locals.add(name);
+}
+
+function rubyPatternModulo(content, index, ruby) {
+  const operand = ruby.operand;
+  return operand !== undefined && /^[ \t]*$/.test(content.slice(operand.end, index)) &&
+    rubyHasPatternLocal(ruby, operand.name);
+}
+
+function advanceRubyScopeWord(content, index, word, ruby) {
+  const end = index + word.length;
+  if ('.:@$'.includes(content[index - 1] ?? '\n') || ':!?'.includes(content[end] ?? '\n')) {
+    ruby.operand = undefined;
+    return;
+  }
+  ruby.operand = { name: word, end };
+  if (ruby.statementWord === undefined) ruby.statementWord = word;
+  if (word === 'end') {
+    if (ruby.scopes.at(-1)?.closes === 'end') ruby.scopes.pop();
+  } else if (RUBY_SCOPE_WORDS.has(word)) {
+    ruby.scopes.push({ closes: 'end', isolated: true, locals: new Set() });
+  } else if (word === 'do') {
+    if (ruby.statementWord === 'for' || ruby.statementWord === 'until' || ruby.statementWord === 'while') return;
+    ruby.scopes.push({ closes: 'end', locals: new Set() });
+  } else if (RUBY_CONTROL_WORDS.has(word) && /^[ \t]*$/.test(content.slice(ruby.statementStart, index))) {
+    ruby.scopes.push({ closes: 'end' });
+  }
+}
+
+function rubyDelimiterEnd(char) {
+  return char === '<' ? undefined : RUBY_PERCENT_PAIRS.get(char);
+}
+
+function advanceRubyScopeDelimiter(content, index, ruby) {
+  const char = content[index];
+  const close = rubyDelimiterEnd(char);
+  if (close) {
+    const scope = char === '{' && !rubyValueContext(content, index);
+    ruby.delimiters.push({ close, scope, associations: !scope });
+    if (scope) ruby.scopes.push({ closes: '}', locals: new Set() });
+  } else if (ruby.delimiters.at(-1)?.close === char) {
+    if (ruby.delimiters.pop().scope && ruby.scopes.at(-1)?.closes === '}') ruby.scopes.pop();
+  }
+  if ('\n;'.includes(char) || (char === '{' && ruby.delimiters.at(-1)?.scope)) {
+    ruby.statementWord = undefined;
+    ruby.statementStart = index + 1;
+  }
+}
+
+function advanceRubyPatternContext(content, index, ruby) {
+  const word = rubyPatternWord(content, index);
+  if (ruby.pattern) {
+    const end = advanceRubyPattern(content, index, word, ruby);
+    if (end !== undefined) return end;
+  }
+  const width = openRubyPattern(content, index, word, ruby);
+  if (width !== undefined) {
+    ruby.pattern = { delimiters: [], continues: true };
+    ruby.operand = undefined;
+    return index + width;
+  }
+  if (word) {
+    advanceRubyScopeWord(content, index, word, ruby);
+    return index + word.length;
+  }
+  advanceRubyScopeDelimiter(content, index, ruby);
+  return undefined;
+}
+
+function advanceRubyCode(content, index, frame, frames, ruby) {
+  const percent = content[index] === '%' && rubyPatternModulo(content, index, ruby) ?
+    undefined : rubyPercentFrame(content, index);
   if (percent !== undefined) {
     frames.push({ ...percent, start: index, data: [] });
     return index + percent.width;
   }
-  if (frame === undefined) return undefined;
+  if (frame === undefined) return advanceRubyPatternContext(content, index, ruby);
   if (content[index] === '{') frame.expressionDepth += 1;
   if (content[index] === '}') {
     frame.expressionDepth -= 1;
@@ -1156,7 +1351,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
     frames.push({ template: true, start: index, data: [] });
     return index + 1;
   }
-  const rubyNext = extension === 'rb' ? advanceRubyCode(content, index, frame, frames) : undefined;
+  const rubyNext = position.ruby === undefined ? undefined : advanceRubyCode(content, index, frame, frames, position.ruby);
   if (rubyNext !== undefined) return rubyNext;
   const rawEnd = rawLiteralEnd(content, index, extension);
   if (rawEnd !== undefined) {
@@ -1194,6 +1389,7 @@ function scanLexicalSourceComments(content, file, onComment, onData = () => {}) 
   const js = JAVASCRIPT_EXTENSIONS.has(extension);
   const frames = js ? [javaScriptCodeFrame()] : [];
   const position = { index: 0, line: 1, startOfLine: 0 };
+  if (extension === 'rb') position.ruby = { scopes: [{ locals: new Set() }], delimiters: [], statementStart: 0 };
   while (position.index < content.length) {
     const count = frames.length;
     const end = nextLexicalSourcePosition(content, extension, js, position, frames, onComment, onData);
