@@ -904,7 +904,7 @@ const RUBY_PATTERN_RECEIVER = /[)\]}\d][ \t]*(?:in[ \t]+|=>)/u;
 const RUBY_RIGHTWARD_CONTROL = /\bend[ \t]*=>/u;
 const RUBY_CONTINUATION_PUNCTUATION = ',=+*/%&|^<>?:.-~';
 const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/du;
-const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|\\[^\r\n]|[^\s\\])/iuy;
+const RUBY_PATTERN_CHARACTER = /\?(?:\\u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|(?:\\(?:[CM]-|c))*(?:\\[^\r\n]|[^\s\\]))/iuy;
 const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?!:))/uy;
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
 const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
@@ -1101,7 +1101,7 @@ function observeRubyMethodBoundary(content, index, word, before, state) {
   state.locals.clear();
   state.control = undefined;
   const header = content.slice(index, Math.min(index + 1024, newline < 0 ? content.length : newline));
-  const parameters = word === 'def' ? /^def[ \t]+[\p{ID_Continue}.:]+[!?=]?[ \t]*\(/u.exec(header) : undefined;
+  const parameters = word === 'def' ? /^def[ \t]+[^ \t\r\n#;(]+[ \t]*\(/u.exec(header) : undefined;
   state.methodParameters = parameters ? index + parameters[0].length - 1 : undefined;
   const endless = word === 'def' && !parameters && /\)[ \t]*=|^def[ \t]+\S+[ \t]*=/u.test(header);
   state.endlessDepth = endless ? state.containers.length : undefined;

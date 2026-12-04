@@ -273,6 +273,22 @@ test('Ruby pattern remainder and literal suppression markers retain their native
       method, 'def probe = ([4] in [decoy]; puts ?{; q = 3;',
       '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
     ], [3, 6]],
+    ['endless-operator-with-multiline-parameters', [
+      method, 'def +(', '  other', ') = ([4] in [decoy])', 'text = decoy %q!"!', marker,
+    ], [6]],
+    ['endless-operator-remainder', [
+      method, 'def +(', '  other', ') = ([4] in [decoy]; q = 3;',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [5, 8]],
+    ...[
+      ['control', '\\C-{'], ['meta', '\\M-{'], ['short-control', '\\c{'], ['nested-control', '\\M-\\C-{'],
+    ].map(([kind, character]) => [`endless-character-${kind}`, [
+      method, `def probe = ([4] in [decoy]; puts ?${character})`, 'text = decoy %q!"!', marker,
+    ], [4]]),
+    ['endless-remainder-after-control-character', [
+      method, 'def probe = ([4] in [decoy]; puts ?\\C-{; q = 3;',
+      '  ratio = decoy %q; ' + marker, '  ; ratio)', 'text = decoy %q!"!', marker,
+    ], [3, 6]],
     ['hash-rocket', [
       method, 'value = {', '  [4] => [decoy],',
       '  :message => (decoy %q!', marker, '  !)', '}', marker,
