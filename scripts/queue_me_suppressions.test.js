@@ -224,6 +224,7 @@ test('trusted tracker and tree verifier distinguish language comments from liter
   const js = '// ' + 'eslint' + '-disable-line' + metadata;
   const ts = '// @' + 'ts' + '-ignore' + metadata;
   const sonar = 'NO' + 'SONAR' + metadata + ';';
+  const clang = 'NO' + 'LINT';
   const fixtures = [
     { file: 'block.go', lines: ['package sample', `/* recorded example: ${slash} */`, `var n = 0 /* ordinary comment */ ${slash}`], found: [3] },
     { file: 'block-sonar.go', lines: [
@@ -235,6 +236,14 @@ test('trusted tracker and tree verifier distinguish language comments from liter
       ' */',
       `const sample = "/* string data // ${sonar} */"`,
     ], found: [2, 4], metadata: true },
+    { file: 'block-clang.cpp', lines: [
+      `int fixture() { return 0; } /* explanation owner=@before; // ${clang}${metadata}; */`,
+      '/* opening prose',
+      ` * explanation rationale=before; ${clang}NEXTLINE(readability-identifier-length)${metadata};`,
+      ` * ordinary ${clang}ISH prose`,
+      ' */',
+      `const auto raw = R"(/* string data ${clang}${metadata} */)";`,
+    ], found: [1, 3], metadata: true },
     { file: 'template.js', lines: ['const value = 1;', 'const text = `literal ' + js, '${({value: (value ' + ts, ')}).value}`;'], found: [3], hold: true },
     { file: 'template.ts', lines: ['const value: number = 1;', 'const text = `outer ${`inner ${(', `value ${ts}`, ')}`}`;'], found: [3], hold: true },
     { file: 'binding.ts', lines: ['function await() { return 24; }', 'Object.defineProperty(await, "valueOf", { value: await });', `const perItem: number = +await / 3; ${ts}`], found: [3] },
@@ -348,6 +357,15 @@ test('literal cat heredocs are data; shell interpreter heredocs and active follo
   assert.equal(scan('fixture.sh', "bash <<'DATA'\n# shellcheck disable=SC2016\nDATA\n").length, 1);
   assert.equal(scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\nDATA\n# shellcheck disable=SC2016").length, 1);
   assert.throws(() => scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\n"), /unterminated/);
+});
+
+test('embedded native clang-tidy block directives keep their physical rows', () => {
+  const clang = 'NO' + 'LINT';
+  for (const path of ['example.c', 'example.cpp', 'example.hpp']) {
+    const source = ['/* explanation', ` * note ${clang}BEGIN`, ` * note ${clang}END`,
+      ` * note ${clang}NEXTLINE`, ` * note ${clang}ISH`, ` * note ${clang.toLowerCase()}`, ' */'].join('\n');
+    assert.deepEqual(scan(path, source).map(({ line }) => line), [2, 3, 4], path);
+  }
 });
 
 test('configuration exclusions and unsupported marker syntax remain actionable holds', () => {

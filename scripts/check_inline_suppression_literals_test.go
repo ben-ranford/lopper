@@ -21,11 +21,15 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 	js := "// " + "eslint" + "-disable-line" + metadata
 	ts := "// @" + "ts" + "-ignore" + metadata
 	sonar := "NO" + "SONAR" + metadata + ";"
+	clang := "NO" + "LINT"
 	return []inlineSuppressionLexicalFixture{
 		{"block.go", "package sample\n/* recorded example: " + slash + " */\nvar n = 0 /* regular comment */ " + slash + "\n", []int{3}},
 		{"block-sonar.go", "package sample\n/* explanation owner=@example; // " + sonar + " */\n" +
 			"/* opening prose\n * explanation rationale=example; " + sonar + "\n * ordinary NOSONARISH text\n */\n" +
 			"const sample = \"/* string data // " + sonar + " */\"\n", []int{2, 4}},
+		{"block-clang.cpp", "int fixture() { return 0; } /* explanation owner=@before; // " + clang + metadata + "; */\n" +
+			"/* opening prose\n * explanation rationale=before; " + clang + "NEXTLINE(readability-identifier-length)" + metadata + ";\n" +
+			" * ordinary " + clang + "ISH prose\n */\nconst auto raw = R\"(/* string data " + clang + metadata + " */)\";\n", []int{1, 3}},
 		{"template.js", "const value = 1;\nconst text = `literal " + js + "\n${({value: (value " + ts + "\n)}).value}`;\n", []int{3}},
 		{"template.ts", "const amount: number = 4;\nconst label = `outer ${`inner ${(\namount " + ts + "\n)}`}`;\n", []int{3}},
 		{"binding.ts", "function await() { return 24; }\nObject.defineProperty(await, \"valueOf\", { value: await });\nconst perItem: number = +await / 3; " + ts + "\n", []int{3}},

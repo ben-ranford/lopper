@@ -899,6 +899,12 @@ const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/u
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 
+function clangTidyMarkerIndex(content, file) {
+  if (!C_FAMILY_EXTENSIONS.has(fileExtension(file))) return -1;
+  // Clang-tidy matches the uppercase token and consumes its alphabetic suffix.
+  return content.search(/NOLINT(?:NEXTLINE|BEGIN|END)?(?![A-Za-z])/);
+}
+
 function usesLexicalCommentScan(file) {
   if (typeof file !== 'string') return false;
   const extension = fileExtension(file);
@@ -1236,7 +1242,9 @@ function recordLexicalBlockMarkers(indexes, comment, line, column, file) {
   const rows = comment.split('\n');
   const direct = markerIndexInLexicalComment(rows[0], '/*', file);
   for (const [offset, row] of rows.entries()) {
-    const marker = sonarMarkerIndex(row);
+    const sonar = sonarMarkerIndex(row);
+    const clangTidy = clangTidyMarkerIndex(row, file);
+    const marker = sonar === -1 || (clangTidy !== -1 && clangTidy < sonar) ? clangTidy : sonar;
     const markerLine = line + offset;
     if (indexes.has(markerLine)) continue;
     if (offset === 0 && direct !== -1) indexes.set(markerLine, column + direct);
@@ -1902,6 +1910,7 @@ module.exports.testables = {
   MAX_CHANGED_FILES,
   MAX_RECORDS,
   addSuppression,
+  clangTidyMarkerIndex,
   commentPrefixesFor,
   escapeFence,
   fingerprintFor,
