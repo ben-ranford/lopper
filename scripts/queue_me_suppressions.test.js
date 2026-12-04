@@ -455,7 +455,10 @@ test('shared header extension preserves C comments around possible C++ raw liter
   assert.deepEqual(scan('fixture.h', c).map(({ line }) => line), [2]);
   const embedded = `#define R\nconst char *s = R"(prefix " /* explanation " // ${marker} */ "suffix)";`;
   const dual = `#define R\nconst char *s = R"(prefix " // ${marker} )";\n;`;
-  for (const header of [embedded, dual]) {
+  const spliced = c.replace('suffix', 'su\\\r\nffix').replace(')";', ')" "extra";');
+  const multiline = `const char *s = R"tag(first\n/* explanation ${sonar} */\n)tag";\nint real; /* explanation ${sonar} */`;
+  assert.deepEqual(scan('fixture.h', multiline).map(({ line }) => line), [4]);
+  for (const header of [embedded, dual, spliced]) {
     assert.deepEqual(scan('fixture.h', header).map(({ line }) => line), [2]);
   }
 });

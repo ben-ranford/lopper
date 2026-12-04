@@ -924,9 +924,6 @@ function sourceTokenBoundary(content, index) {
 function headerRequiresRawString(content, start, rawEnd) {
   // A shared header can use R as a C macro before ordinary string literals.
   // Only mask the span when ordinary C would leave a string unterminated.
-  const newline = content.indexOf('\n', rawEnd);
-  const physicalLines = content.slice(start, newline < 0 ? content.length : newline + 1);
-  if (/(?:\\|\?\?\/)\r?\n/.test(physicalLines)) return false;
   let cursor = start;
   while (cursor < rawEnd) {
     if (content.startsWith('/*', cursor)) {
@@ -936,7 +933,11 @@ function headerRequiresRawString(content, start, rawEnd) {
       cursor = end < 0 ? content.length : end + 1;
     } else if (content[cursor] === '"') {
       const end = escapedLiteralEnd(content, cursor, false, true);
-      if (end === undefined) return true;
+      if (end === undefined) {
+        const newline = content.indexOf('\n', cursor);
+        const physicalLines = content.slice(start, newline < 0 ? content.length : newline + 1);
+        return !/(?:\\|\?\?\/)\r?\n/.test(physicalLines);
+      }
       cursor = end;
     } else if (content[cursor] === "'") {
       // A character literal or digit separator needs more C lexical context.
