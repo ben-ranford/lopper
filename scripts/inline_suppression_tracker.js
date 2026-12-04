@@ -1394,6 +1394,14 @@ function rubyAtStatementStart(content, index, ruby) {
   return /^[ \t]*$/.test(content.slice(ruby.statementStart, index));
 }
 
+function closeRubyScopeDelimiter(content, index, ruby) {
+  const closed = ruby.delimiters.pop();
+  const method = ruby.scopes.at(-1);
+  if (method?.parametersStart === closed.start) method.headerEnd = rubyPatternKeyEnd(content, index + 1, false);
+  if (closed.scope && method?.closes === '}') ruby.scopes.pop();
+  if (closed.rightward) ruby.closedLiteralEnd = index + 1;
+}
+
 function advanceRubyScopeDelimiter(content, index, ruby) {
   const char = content[index];
   const close = rubyDelimiterEnd(char);
@@ -1403,11 +1411,7 @@ function advanceRubyScopeDelimiter(content, index, ruby) {
     ruby.delimiters.push({ close, scope, associations: !scope, rightward, start: index });
     if (scope) ruby.scopes.push({ closes: '}', locals: new Set() });
   } else if (ruby.delimiters.at(-1)?.close === char) {
-    const closed = ruby.delimiters.pop();
-    const method = ruby.scopes.at(-1);
-    if (method?.parametersStart === closed.start) method.headerEnd = rubyPatternKeyEnd(content, index + 1, false);
-    if (closed.scope && ruby.scopes.at(-1)?.closes === '}') ruby.scopes.pop();
-    if (closed.rightward) ruby.closedLiteralEnd = index + 1;
+    closeRubyScopeDelimiter(content, index, ruby);
   }
   if ('\n;'.includes(char) || (char === '{' && ruby.delimiters.at(-1)?.scope)) {
     const header = rubyForHeader(ruby);
@@ -1418,6 +1422,21 @@ function advanceRubyScopeDelimiter(content, index, ruby) {
   }
 }
 
+function rubyCodeRegexpEnd(content, index, ruby) {
+  if (ruby.pattern || content[index] !== '/') return undefined;
+  const value = rubyValueContext(content, index);
+  const end = regexLiteralEnd(content, index, value);
+  if (end === undefined) return undefined;
+  if (value) {
+    ruby.operand = undefined;
+    return end;
+  }
+  // A command regexp can resemble division. Preserve the comment scan
+  // without interpreting pattern keywords in the ambiguous token range.
+  ruby.unclassifiedRegexEnd = end;
+  return undefined;
+}
+
 function advanceRubyPatternContext(content, index, ruby) {
   const continuation = matchAt(RUBY_CONTINUED_LINE, content, index);
   if (continuation) return index + continuation[0].length;
@@ -1425,20 +1444,8 @@ function advanceRubyPatternContext(content, index, ruby) {
   if (content[index] === '\n') ruby.lineCommentStart = undefined;
   markRubyEndlessBody(content, index, ruby);
   if (index < (ruby.unclassifiedRegexEnd ?? 0)) return undefined;
-  if (!ruby.pattern && content[index] === '/') {
-    const value = rubyValueContext(content, index);
-    const end = regexLiteralEnd(content, index, value);
-    if (end !== undefined) {
-      if (value) {
-        ruby.operand = undefined;
-        return end;
-      }
-      // A command regexp can resemble division. Preserve the comment scan
-      // without interpreting pattern keywords in the ambiguous token range.
-      ruby.unclassifiedRegexEnd = end;
-      return undefined;
-    }
-  }
+  const regexp = rubyCodeRegexpEnd(content, index, ruby);
+  if (regexp !== undefined || index < (ruby.unclassifiedRegexEnd ?? 0)) return regexp;
   const word = rubyPatternWord(content, index);
   if (ruby.pattern) {
     const end = advanceRubyPattern(content, index, word, ruby);
