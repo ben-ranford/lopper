@@ -910,6 +910,7 @@ const RUBY_NON_BINDINGS = new Set(['false', 'nil', 'self', 'true', '__ENCODING__
 const RUBY_LOCAL_NAME = /^(?!\p{Uppercase_Letter})[\p{ID_Start}_]\p{ID_Continue}*$/u;
 const RUBY_CONTINUED_LINE = /\\\r?\n/y;
 const RUBY_PATTERN_QUOTED_KEY = /(["'])([\p{ID_Start}_]\p{ID_Continue}*)\1:(?!:)/uy;
+const RUBY_PATTERN_CHARACTER = /\?(?:\\(?:[0-7]{1,3}|x[\da-f]{1,2}|u(?:\{[\da-f]{1,6}\}|[\da-f]{4})|(?:[CM]-|c)(?:\\(?:[CM]-|c))?[^\r\n]|[^\r\n])|[^\s\\])/iyu;
 const RUBY_METHOD_NAME = /[ \t]+(?:(?:[@$]?[\p{ID_Start}_]\p{ID_Continue}*)(?:\.|::))*(?:[\p{ID_Start}_]\p{ID_Continue}*[!?]?|`)/uy;
 const RUBY_ENDLESS_CONTINUATION = /(?:[=,+*/%&|^<>?:-]|\b(?:and|or|in|rescue))[ \t]*$/u;
 
@@ -1210,10 +1211,12 @@ function rubyQuoteFrame(content, index, ruby, pattern) {
 
 function advanceRubyPatternValue(content, index, word, pattern, ruby) {
   const char = content[index];
-  const regexEnd = char === '/' && !pattern.delimiters.at(-1)?.pin ? regexLiteralEnd(content, index, true) : undefined;
-  if (regexEnd !== undefined) {
+  const character = matchAt(RUBY_PATTERN_CHARACTER, content, index);
+  const regexp = char === '/' && !pattern.delimiters.at(-1)?.pin ? regexLiteralEnd(content, index, true) : undefined;
+  const literalEnd = character ? index + character[0].length : regexp;
+  if (literalEnd !== undefined) {
     completeRubyPatternLiteral(pattern);
-    return regexEnd;
+    return literalEnd;
   }
   const quotedKey = matchAt(RUBY_PATTERN_QUOTED_KEY, content, index);
   if (quotedKey && !pattern.delimiters.at(-1)?.pin) {

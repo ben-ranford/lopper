@@ -730,6 +730,15 @@ test('Ruby pattern binding across conditions, arguments and scopes', async (t) =
       '!;',
       hash,
     ], found: [5, 9] },
+    { file: 'ruby-character-pattern-does-not-bind-local.rb', lines: [
+      'def d(text = nil); text; end',
+      'case "d"; in ?d; end',
+      "text = d %q!'",
+      '!;',
+      hash,
+      'case ["d", 4]; in [?\\u{64}, bound]; end',
+      'q = 3; ratio = bound %q; ' + hash,
+    ], found: [5, 7] },
   ];
   for (const { file, lines, found } of fixtures) {
     await t.test(file, async () => {

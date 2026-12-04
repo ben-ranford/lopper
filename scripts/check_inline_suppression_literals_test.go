@@ -148,6 +148,14 @@ func TestInlineSuppressionCheckKeepsRubyBooleanBindingsLocal(t *testing.T) {
 	})
 }
 
+func TestInlineSuppressionCheckPreservesRubyCharacterPatterns(t *testing.T) {
+	annotation := "# " + "no" + "qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends"
+	source := "def d(text = nil); text; end\ncase \"d\"; in ?d; end\ntext = d %q!'\n!;\n" + annotation + "\n"
+	checkInlineSuppressionLexicalFixtures(t, []inlineSuppressionLexicalFixture{
+		{"character-pattern.rb", source, []int{5}},
+	})
+}
+
 func checkInlineSuppressionLexicalFixtures(t *testing.T, fixtures []inlineSuppressionLexicalFixture) {
 	t.Helper()
 	repo := newInlineSuppressionRepo(t)
