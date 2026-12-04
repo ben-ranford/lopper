@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const test = require('node:test');
 const { Script } = require('node:vm');
 const { verifySuppressions, testables } = require('./queue_me_suppressions.js');
@@ -443,6 +444,31 @@ test('literal cat heredocs are data; shell interpreter heredocs and active follo
   assert.throws(() => scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\n"), /unterminated/);
 });
 
+test('function case comments in expanding heredocs retain the physical queue row', () => {
+  const directive = '# shellcheck disable=SC2016';
+  const source = ['cat <<DATA', '$(', 'choose() { case b in', 'a) :;;',
+    'b) printf hello; ' + directive, ';;', 'esac; }', 'choose', ')', 'DATA', ''].join('\n');
+  assert.deepEqual(scan('fixture.sh', source).map(({ line }) => line), [5]);
+});
+
+test('literal cat heredoc audit retains evidence after an ordinary local declaration', () => {
+  const body = "cat <<'DATA'\nplain text\nDATA\n";
+  const directive = '# shellcheck disable=SC2016';
+  const audit = (source) => scan('fixture.sh', source.replace('plain text', directive)).map(({ line }) => line);
+  const functionBody = "{ IFS= read -r value; printf 'local: %s\\n' \"$value\"; }\n";
+  for (const declaration of ['cat() ', '  cat \t( ) ', 'function cat ']) {
+    const source = declaration + functionBody + body;
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), 'local: plain text\n');
+    assert.deepEqual(audit(source), [3]);
+  }
+  assert.deepEqual(audit("# cat()\n" + body), []);
+  assert.deepEqual(audit("note='\ncat()\n'\n" + body), []);
+  assert.deepEqual(audit("cat <<'NOTE'\ncat()\nNOTE\n" + body), []);
+  assert.deepEqual(audit("function catalog() { :; }\n" + body), []);
+});
+
 test('JavaScript hashbang text cannot start a block comment on the next line', () => {
   const directive = '// eslint' + '-disable-line no-eval';
   for (const end of ['\n', '\r\n', '\u2028\n', '\u2029\n']) {
@@ -502,6 +528,122 @@ test('embedded native clang-tidy block directives keep their physical rows', () 
       ` * note ${clang}NEXTLINE`, ` * note ${clang}ISH`, ` * note ${clang.toLowerCase()}`, ' */'].join('\n');
     assert.deepEqual(scan(path, source).map(({ line }) => line), [2, 3, 4], path);
   }
+});
+
+test('strict here-document audit retains real comments and executable or uncertain input', () => {
+  const marker = '# no' + 'lint';
+  const body = `raw; ${marker}`;
+  assert.deepEqual(scan('data.sh', `cat <<E'N'D <<-OTHER\n${body}\nEND\n\t${body}\n\tOTHER\n`), []);
+  assert.deepEqual(scan('data.sh', `cat <<END\n${body}\n$(\nprintf hello; ${marker}\n)\nEND\n: ${marker}\n`).map(({ line }) => line), [4, 7]);
+  for (const opener of ["bash <<'END'", "cat <<'END' | sh", "consumer <<'END'"]) {
+    assert.deepEqual(scan('data.sh', `${opener}\n${body}\nEND\n`).map(({ line }) => line), [2]);
+  }
+  assert.throws(() => scan('data.sh', `cat <<''\n${body}\n`), /unterminated/);
+});
+
+test('immutable-source audit applies here-document distinctions before reaching a conclusion', async () => {
+  const marker = '#no' + 'lint';
+  const literal = `cat <<-PAYLOAD\n\ttext; ${marker}\n\tPAYLOAD\n`;
+  const ok = fixture({ 'build.sh': literal });
+  const evidence = await verifySuppressions(ok.args);
+  assert.equal(evidence.count, 0);
+  assert.equal(evidence.filesScanned, 1);
+
+  const command = `cat <<PAYLOAD\n$(\nprintf text; ${marker}\n)\nPAYLOAD\n`;
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': command }).args), /build\.sh:3/);
+
+  const joinedCommand = 'cat <<PAYLOAD\n$\\\n(\nprintf text; ' + marker + '\n)\nPAYLOAD\n';
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': joinedCommand }).args), /build\.sh:4/);
+
+  const joinedLiteral = 'cat <<PAYLOAD\nhello\\\nworld; ' + marker + '\nPAYLOAD\n';
+  assert.equal((await verifySuppressions(fixture({ 'build.sh': joinedLiteral }).args)).count, 0);
+});
+
+test('nested cases in an unquoted here-document leave the outer arm executable', async () => {
+  const marker = '#no' + 'lint';
+  const body = '$(\ncase b in\na)\ncase b in\nb) :;;\nesac\n;;\n' +
+    'b) printf hello; ' + marker + '\n;;\nesac\n)\n';
+  const command = `cat <<END\n${body}END\n`;
+  const literal = `cat <<'END'\n${body}END\n`;
+  assert.deepEqual(scan('build.sh', command).map(({ line }) => line), [9]);
+  assert.deepEqual(scan('build.sh', literal), []);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': command }).args), /build\.sh:9/);
+  assert.equal((await verifySuppressions(fixture({ 'build.sh': literal }).args)).count, 0);
+});
+
+test('the queue holds case fall-through comments and ambiguous extended patterns', async () => {
+  const marker = '#no' + 'lint';
+  const laterArm = `b) printf hello; ${marker}\n;;\nesac\n)\nEND\n`;
+  const fallThrough = `cat <<END\n$(\ncase a in\na) : ;&\n${laterArm}`;
+  assert.deepEqual(scan('build.sh', fallThrough).map(({ line }) => line), [5]);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': fallThrough }).args), /build\.sh:5/);
+
+  const extended = `shopt -s extglob\ncat <<END\n$(\ncase b in\n@(a|c)) :;;\n${laterArm}`;
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': extended }).args), /unsupported heredoc/);
+  assert.deepEqual(scan('build.sh', extended.replace('cat <<END', "cat <<'END'")), []);
+
+  for (const prefix of ['time', 'time -p']) {
+    const timed = `cat <<END\n$(\n${prefix} case b in\na) :;;\n${laterArm}`;
+    await assert.rejects(verifySuppressions(fixture({ 'build.sh': timed }).args), /unsupported heredoc/);
+  }
+  const timedCommand = `cat <<END\n$(\ntime printf hello; ${marker}\n)\nEND\n`;
+  assert.deepEqual(scan('build.sh', timedCommand).map(({ line }) => line), [3]);
+});
+
+test('the queue holds expanding heredocs with unsupported process groups', async () => {
+  const marker = '#no' + 'lint';
+  const start = 'cat <<END\n$(\n';
+  const pattern = 'case b in\na) :;;\n';
+  const close = '\n;;\nesac\n)\n';
+  const input = start + 'cat <(\n' + pattern + `b) printf hello; ${marker}` + close + ')\nEND\n';
+  const output = start + 'printf hello > >(\n' + pattern + `b) cat; ${marker}` + close + 'wait\n)\nEND\n';
+  for (const source of [input, output]) {
+    await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), /unsupported heredoc/);
+  }
+  const supported = start + '(\n' + pattern + `b) printf hello; ${marker}` + close + ')\nEND\n';
+  assert.deepEqual(scan('build.sh', supported).map(({ line }) => line), [6]);
+  assert.deepEqual(scan('build.sh', 'cat <<END\nordinary <(data); ' + marker + '\nEND\n'), []);
+});
+
+test('a pending outer here-document does not hide a real comment inside an argument', async () => {
+  const marker = '#no' + 'lint';
+  const quoted = 'cat <<END "$(\nprintf /dev/null; ' + marker + '\n)"\ndata\nEND\n';
+  const hold = /possible suppression in executable string interpolation in build\.sh/;
+  assert.throws(() => scan('build.sh', quoted), hold);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': quoted }).args), hold);
+
+  const literal = `cat <<'LITERAL'\ntext; ${marker}\nLITERAL\n`;
+  const source = 'cat <<END $(\nprintf /dev/null; ' + marker + '\n)\ndata\nEND\n' + literal;
+  assert.deepEqual(scan('build.sh', source).map(({ line }) => line), [2]);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), /build\.sh:2/);
+  assert.deepEqual(scan('build.sh', literal), []);
+
+  const nested = `cat <<OUTER $(cat <<'INNER' >/dev/null\ninner\nINNER\nprintf /dev/null; ` +
+    marker + '\n)\nouter\nOUTER\n';
+  assert.deepEqual(scan('build.sh', nested).map(({ line }) => line), [4]);
+
+  // The outer cat has an argument, so its body remains ambiguous to the queue.
+  const ambiguous = source.replace('data\n', 'data; ' + marker + '\n');
+  assert.deepEqual(scan('build.sh', ambiguous).map(({ line }) => line), [2, 4]);
+});
+
+test('the queue audits executable strings inside unquoted here-document expansions', async () => {
+  const marker = '#no' + 'lint';
+  const source = `cat <<END\n$(\nbash -c 'printf hello; ${marker}'\n)\nEND\n`;
+  const hold = /suppression in executable interpreter string in build\.sh:3/;
+  assert.throws(() => scan('build.sh', source), hold);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), hold);
+  const literal = source.replace('cat <<END', "cat <<'END'");
+  assert.deepEqual(scan('build.sh', literal), []);
+});
+
+test('the queue retains joined comments and holds unsupported here-document delimiters', () => {
+  const marker = '#no' + 'lint';
+  const joined = ['cat <<END', '$(', 'printf hello; # explanation ' + '\\', marker, ')', 'END', ''].join('\n');
+  assert.deepEqual(scan('build.sh', joined).map(({ line }) => line), [4]);
+
+  const unsupported = "cat <<$'OUT'\ncat <<':'\nOUT\nprintf hello; " + marker + '\n:\n';
+  assert.throws(() => scan('build.sh', unsupported), /unsupported heredoc/);
 });
 
 test('configuration exclusions and unsupported marker syntax remain actionable holds', () => {

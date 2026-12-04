@@ -117,6 +117,7 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		"PR_HEAD_SHA":               "${{ github.event.pull_request.head.sha }}",
 		"SUPPRESSIONS_FILE":         "${{ runner.temp }}/pr-report-inputs/inline-suppressions.json",
 		"JOB_START_MS":              "${{ steps.verify_job_start.outputs.job-start-ms }}",
+		"LOPPER_FALLBACK_AWK":       gate.Env["LOPPER_FALLBACK_AWK"],
 	})
 	assertWorkflowStepRunContainsAll(t, gate, "suppression tracking gate", []string{
 		"jq -r '.suppressions[].fingerprint'",
@@ -150,7 +151,9 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 	// has one published suppression, adds a second, tweaks the detector
 	// to keep emitting only the first) so the artifact is nonempty but
 	// under-reports.
-	assertWorkflowStepRunContainsAll(t, gate, "suppression tracking gate", []string{
+	scanner := gate
+	scanner.Run += "\n" + gate.Env["LOPPER_FALLBACK_AWK"]
+	assertWorkflowStepRunContainsAll(t, scanner, "suppression tracking gate", []string{
 		`https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100&page=${page}`,
 		`curl --disable --fail --silent --show-error --proto '=https'`,
 		`--header 'X-GitHub-Api-Version: 2022-11-28' --header @-`,
@@ -245,7 +248,8 @@ func TestCIWorkflowAggregatesSuppressionTrackingResult(t *testing.T) {
 		`quote_state = seeded_quote_state`,
 		`scan_inputs=("${content_tmp}")`,
 		`scan_inputs+=(-)`,
-		`' "${scan_inputs[@]}" <<< "${patch}"`,
+		`printf '%s' "${fallback_detector_source}" > "${fallback_detector_path}"`,
+		`-f "${fallback_detector_path}" "${scan_inputs[@]}" <<< "${patch}"`,
 		`rm -f "${content_tmp}"`,
 		// An apostrophe inside a genuine line comment (e.g. "don't") is
 		// comment prose, not code; a real, unquoted line-comment
@@ -1282,7 +1286,7 @@ func TestCIWorkflowVerifiesCompleteMarkerFreeHeadForMissingPatch(t *testing.T) {
 		{name: "changed head before reporting success", status: "modified", source: clean, headChangesOnRead: "4", diagnostic: "changed during missing patch verification"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runPatchlessGateFixture(t, gate.Run, tc)
+			runPatchlessGateFixture(t, gate, tc)
 		})
 	}
 }
@@ -1294,7 +1298,7 @@ func TestCIWorkflowPatchlessScanMatchesBoundedLexicalCases(t *testing.T) {
 	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
 	for _, fixture := range inlineSuppressionLexicalFixtures() {
 		t.Run(fixture.file, func(t *testing.T) {
-			runPatchlessGateFixture(t, gate.Run, patchlessGateCase{
+			runPatchlessGateFixture(t, gate, patchlessGateCase{
 				status: "modified", filename: fixture.file, source: fixture.content,
 				protectedClassifier: true, diagnostic: "Missing patch contains a suppression marker.",
 			})
@@ -1331,7 +1335,7 @@ func TestCIWorkflowPatchlessScanChecksUnclassifiedSuffix(t *testing.T) {
 					if err != nil || output != "" {
 						t.Fatalf("expected no suspect line with a present patch, got %v: %q", err, output)
 					}
-					runPatchlessGateFixture(t, gate.Run, patchlessGateCase{
+					runPatchlessGateFixture(t, gate, patchlessGateCase{
 						status: "modified", filename: fixture.file, source: source,
 						protectedClassifier: true, diagnostic: after.diagnostic,
 					})
@@ -1363,13 +1367,13 @@ func TestCIWorkflowPreservesEscapedPullFilesPatchBytes(t *testing.T) {
 		status: "modified", filename: "sample.js", source: source, patch: patch, protectedClassifier: true,
 	}
 	t.Run("escaped Unicode matches the blob", func(t *testing.T) {
-		runPatchlessGateFixture(t, gate.Run, fixture)
+		runPatchlessGateFixture(t, gate, fixture)
 	})
 	t.Run("a rewritten control character is rejected", func(t *testing.T) {
 		damaged := fixture
 		damaged.patch = strings.ReplaceAll(patch, "u0001", "\x01")
 		damaged.diagnostic = "Pull-files patch differs from the verified blob."
-		runPatchlessGateFixture(t, gate.Run, damaged)
+		runPatchlessGateFixture(t, gate, damaged)
 	})
 }
 
@@ -1391,7 +1395,7 @@ func configurePatchlessFixtureClassifier(t *testing.T, env map[string]string, di
 	writeFile(t, responsePath, baseClassifierContents(t, detector))
 }
 
-func runPatchlessGateFixture(t *testing.T, gate string, tc patchlessGateCase) {
+func runPatchlessGateFixture(t *testing.T, gate workflowStepConfig, tc patchlessGateCase) {
 	t.Helper()
 	dir := t.TempDir()
 	filename := tc.filename
@@ -1484,10 +1488,11 @@ esac
 		"FILES": string(files), "CONTENTS": string(contents),
 		"FILENAME": filename, "SCANNED_LINES": tracePath, "HEAD_CHANGES_ON_READ": tc.headChangesOnRead,
 		"SNAPSHOT_READS": filepath.Join(dir, "snapshot-reads"), "CHANGED_HEAD": strings.Repeat("c", 40),
-		"SUPPRESSIONS_FILE": filepath.Join(dir, "absent.json"),
+		"SUPPRESSIONS_FILE":   filepath.Join(dir, "absent.json"),
+		"LOPPER_FALLBACK_AWK": gate.Env["LOPPER_FALLBACK_AWK"],
 	}
 	configurePatchlessFixtureClassifier(t, env, dir, tc)
-	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate, env)
+	output, err := runShellCommand(dir, "set -euo pipefail\n"+gate.Run, env)
 	if tc.diagnostic != "" {
 		if err == nil || !strings.Contains(output, tc.diagnostic) {
 			t.Fatalf("expected rejection with %q, got %v:\n%s", tc.diagnostic, err, output)
@@ -1506,13 +1511,26 @@ esac
 	}
 }
 
-func tracePatchlessSourceRecords(t *testing.T, gate string) string {
+func tracePatchlessSourceRecords(t *testing.T, gate workflowStepConfig) workflowStepConfig {
 	t.Helper()
+	const programKey = "LOPPER_FALLBACK_AWK"
+	program := gate.Env[programKey]
+	source := gate.Run
+	if program != "" {
+		source = program
+	}
 	const scanStart = `function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {`
-	if strings.Count(gate, scanStart) != 1 {
+	if strings.Count(source, scanStart) != 1 {
 		t.Fatal("cannot locate the production source-line scanner")
 	}
-	return strings.Replace(gate, scanStart, scanStart+"\n  "+`print content > ENVIRON["SCANNED_LINES"]`, 1)
+	source = strings.Replace(source, scanStart, scanStart+"\n  "+`print content > ENVIRON["SCANNED_LINES"]`, 1)
+	if program == "" {
+		gate.Run = source
+		return gate
+	}
+	gate.Env = maps.Clone(gate.Env)
+	gate.Env[programKey] = source
+	return gate
 }
 
 // TestCIWorkflowRejectsANonNullButTruncatedPatch actually runs the real
