@@ -9,6 +9,10 @@ import subprocess
 import sys
 import tempfile
 
+from report_startup_inputs import (
+    compare_overlay, elf_loader, opened_files, run_with_startup_trace, same_native_inputs, startup_inventory,
+)
+
 REPORT = "github.com/ben-ranford/lopper/internal/report"
 REPORT_PATH = "internal/report"
 TEST = "^TestLopperReportStartupQualification$"
@@ -119,7 +123,27 @@ def overlay_sources(checkout, scratch, moved):
         sha256[relative] = hashlib.sha256(source.encode("utf-8")).hexdigest()
     overlay = scratch / "overlay.json"
     overlay.write_text(json.dumps({"Replace": replacements}), encoding="utf-8")
-    return overlay, sha256
+    return overlay, {Path(target): Path(source) for target, source in replacements.items()}, sha256
+
+
+def overlay_allowances(packages, checkout, replacements, fingerprints):
+    allowances = {}
+    imported = re.compile(r'^\s*"([^"]+)"\s*$', re.MULTILINE)
+    for relative, digest in fingerprints.items():
+        logical = checkout / relative
+        directory = logical.parent.relative_to(checkout / REPORT_PATH).as_posix()
+        package_path = REPORT if directory == "." else f"{REPORT}/{directory}"
+        source = replacements[logical].read_text(encoding="utf-8")
+        new_imports = imported.findall(source.partition("import (")[2].partition(")")[0])
+        matches = [name for name, row in packages.items()
+                   if name.split(" [", 1)[0] == package_path
+                   and (not logical.name.endswith("_test.go") or row["forTest"] == REPORT)]
+        require(matches, f"probe owner is absent from the linked test graph for {relative}")
+        for name in matches:
+            files, imports = allowances.setdefault(name, ({}, set()))
+            files[logical.name] = digest
+            imports.update(new_imports)
+    return allowances
 
 
 def controlled_environment(scratch):
@@ -147,14 +171,6 @@ def controlled_environment(scratch):
     }
 
 
-def default_godebug(go, checkout, environment, *flags):
-    template = '{{if eq .ImportPath "' + REPORT + '.test"}}{{printf "%q" .DefaultGODEBUG}}{{end}}'
-    output = command([go, "list", "-test", *flags, "-f", template, REPORT], checkout, environment)
-    result = json.loads(output)
-    require(isinstance(result, str), "missing generated test main default GODEBUG")
-    return result
-
-
 def toolchain_identity(go, checkout, environment):
     identity = json.loads(command(
         [go, "env", "-json", *EXPECTED_TOOLCHAIN, "GOAMD64", "GOEXPERIMENT", "GOTOOLDIR"],
@@ -167,6 +183,8 @@ def toolchain_identity(go, checkout, environment):
         "go": Path(go),
         "compile": tool_dir / "compile",
         "link": tool_dir / "link",
+        "asm": tool_dir / "asm",
+        "cgo": tool_dir / "cgo",
         "cc": Path(environment["CC"]),
         "cxx": Path(environment["CXX"]),
     }
@@ -181,14 +199,27 @@ def observe(go, checkout, scratch, moved, build_channel):
     environment = controlled_environment(scratch)
     toolchain = toolchain_identity(go, checkout, environment)
     linker = ["-ldflags", f"-X github.com/ben-ranford/lopper/internal/version.buildChannel={build_channel}"]
-    defaults = default_godebug(go, checkout, environment, *linker)
-    overlay, instrumentation = overlay_sources(checkout, scratch, moved)
+    plain = startup_inventory(command, go, checkout, environment, REPORT, linker, {})
+    overlay, replacements, instrumentation = overlay_sources(checkout, scratch, moved)
     flags = ["-overlay", str(overlay), *linker]
-    require(default_godebug(go, checkout, environment, *flags) == defaults,
-            "probe changes generated test main default GODEBUG")
+    instrumented = startup_inventory(command, go, checkout, environment, REPORT, flags, replacements)
+    compare_overlay(plain, instrumented, overlay_allowances(plain["packages"], checkout, replacements, instrumentation))
+    package_dir = checkout / REPORT_PATH
+    plain_binary = scratch / "report-uninstrumented.test"
+    command([go, "test", *linker, "-c", "-o", str(plain_binary), REPORT], checkout, environment)
+    loader = elf_loader(command, plain_binary, package_dir, environment)
+    trace_path = scratch / "runtime-files.log"
+    one_iteration = ["-test.run", "^$", "-test.bench", "^BenchmarkFormatLargeTable$",
+                     "-test.benchtime", "1x", "-test.count", "1"]
+    bench_output, plain_init = run_with_startup_trace(
+        plain_binary, package_dir, environment, one_iteration, file_trace=trace_path,
+    )
+    require(re.search(r"^BenchmarkFormatLargeTable(?:-\d+)?\s+1\s", bench_output, re.MULTILINE),
+            "uninstrumented test binary did not run the report benchmark once")
     binary = scratch / "report.test"
     command([go, "test", *flags, "-c", "-o", str(binary), REPORT], checkout, environment)
-    output = command([str(binary), "-test.run", TEST, "-test.v"], checkout / REPORT_PATH, environment)
+    output, instrumented_init = run_with_startup_trace(binary, package_dir, environment, ["-test.run", TEST, "-test.v"])
+    require(plain_init == instrumented_init, "probe changed the runtime package initialization sequence")
     records = [line[len(PREFIX):] for line in output.splitlines() if line.startswith(PREFIX)]
     require(len(records) == 1, "report test binary did not produce exactly one startup observation")
     record = json.loads(records[0])
@@ -208,8 +239,13 @@ def observe(go, checkout, scratch, moved, build_channel):
             "toolchain changed during startup probe")
     return {
         "toolchain": toolchain,
-        "defaultGODEBUG": defaults,
+        "defaultGODEBUG": plain["packages"][REPORT + ".test"]["defaultGODEBUG"],
         "instrumentation": instrumentation,
+        "plainStartup": plain,
+        "overlayStartup": instrumented,
+        "runtimeInitializationOrder": plain_init,
+        "runtimeLoader": loader,
+        "runtimeOpenedFiles": opened_files(trace_path.read_text()),
         "observations": record,
     }
 
@@ -226,8 +262,9 @@ def qualify(args):
         (root / "head").mkdir()
         before = observe(str(go), base, root / "base", False, build_channel)
         after = observe(str(go), head, root / "head", True, build_channel)
-    for key in ("toolchain", "defaultGODEBUG"):
+    for key in ("toolchain", "defaultGODEBUG", "runtimeLoader", "runtimeOpenedFiles"):
         require(before[key] == after[key], f"{key} changed")
+    same_native_inputs(before["plainStartup"], after["plainStartup"])
     for key in ("sentinels", "largeTable"):
         require(before["observations"][key] == after["observations"][key], f"{key} changed")
     for initializer in sorted(INITIALIZERS):
@@ -236,7 +273,7 @@ def qualify(args):
     require(checked_inputs(base, args.base_revision) == base_inputs, "base source changed during startup probe")
     require(checked_inputs(head, args.head_revision) == base_inputs, "head source changed during startup probe")
     return {
-        "schema": "report-startup-observations-v1",
+        "schema": "report-startup-observations-v2",
         "baseRevision": args.base_revision, "headRevision": args.head_revision,
         "channel": args.channel, "buildChannel": build_channel, "commonInputBlobs": base_inputs,
         "base": before, "head": after,
