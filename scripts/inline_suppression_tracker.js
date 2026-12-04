@@ -890,7 +890,7 @@ const JAVASCRIPT_CONTROL_WORDS = new Set(['catch', 'for', 'if', 'switch', 'while
 const JAVASCRIPT_BLOCK_WORDS = new Set(['do', 'else', 'finally', 'try']);
 const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
-const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\u200c\u200d_\p{ID_Continue}]*/uy;
+const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 
@@ -1122,11 +1122,24 @@ function advanceRubyCode(content, index, frame, frames) {
 function deliverLexicalComment(content, extension, position, frame, prefix, onComment, onData) {
   const { index, line, startOfLine } = position;
   const newline = content.indexOf('\n', index);
+  const lineEnd = newline < 0 ? content.length : newline;
   const blockEnd = prefix === '/*' ? blockCommentEnd(content, index, extension === 'rs') : undefined;
   if (blockEnd !== undefined) onData(index + 2, blockEnd);
-  const end = prefix === '/*' ? (blockEnd ?? content.length) : (newline < 0 ? content.length : newline);
+  const end = prefix === '/*' ? (blockEnd ?? content.length) : lineEnd;
   onComment({ index, end, line, column: index - startOfLine, prefix, inExpression: (frame?.expressionDepth ?? 0) > 0 });
   return end;
+}
+
+function finishJavaScriptLiteral(content, position, frame, end, onData) {
+  const { index, startOfLine } = position;
+  // A simple assignment establishes the expression goal without guessing
+  // at contextual keywords, declarations, or an earlier slash.
+  if (content[index] === '/' &&
+      /^[ \t]*(?:let|const|var)[ \t]+[$\w]+[ \t]*=[ \t]*$/.test(content.slice(startOfLine, index))) {
+    onData(index, end);
+  }
+  frame.regexAllowed = false;
+  frame.statementAllowed = false;
 }
 
 function nextLexicalSourcePosition(content, extension, js, position, frames, onComment, onData) {
@@ -1152,16 +1165,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   }
   const literalEnd = sourceLiteralEnd(content, index, extension, frame);
   if (literalEnd !== undefined) {
-    if (js) {
-      // A simple assignment establishes the expression goal without guessing
-      // at contextual keywords, declarations, or an earlier slash.
-      if (content[index] === '/' &&
-          /^[ \t]*(?:let|const|var)[ \t]+[$\w]+[ \t]*=[ \t]*$/.test(content.slice(position.startOfLine, index))) {
-        onData(index, literalEnd);
-      }
-      frame.regexAllowed = false;
-      frame.statementAllowed = false;
-    }
+    if (js) finishJavaScriptLiteral(content, position, frame, literalEnd, onData);
     return literalEnd;
   }
   return js ? advanceJavaScriptToken(content, index, frame, frames) : index + 1;
@@ -1174,7 +1178,7 @@ function rubyHeredocBoundary(content, index) {
   const prior = content.slice(content.lastIndexOf('\n', index - 1) + 1, index);
   // Literals, closed expressions, and variables with a sigil can end the
   // left operand. A bare identifier may instead be a method taking a heredoc.
-  return !/(?:\b\d+|[)\]}]|(?:@@?|\$)[\p{ID_Start}_][\p{ID_Continue}]*)[ \t]*$/u.test(prior);
+  return !/(?:\b\d+|[)\]}]|(?:@@?|\$)[\p{ID_Start}_]\p{ID_Continue}*)[ \t]*$/u.test(prior);
 }
 
 function unclassifiedLexicalBoundary(content, index, extension) {
@@ -1213,7 +1217,8 @@ function lexicalMarkerIndexes(lines, file) {
     const marker = markerIndexInLexicalComment(comment, prefix, file);
     if (marker !== -1) indexes.set(line, column + marker);
   }, (start, end) => data.push([start, end]));
-  return { indexes, data: data.sort(([a], [b]) => a - b) };
+  data.sort(([a], [b]) => a - b);
+  return { indexes, data };
 }
 
 function markerIndexInLexicalComment(comment, prefix, file) {
@@ -1471,10 +1476,8 @@ async function* localBundleLines(input) {
   if (remainder !== '') yield stripTrailingCR(remainder);
 }
 
-async function scanLocalDiffBundle(bundlePath, diffPath, stdout) {
-  const fs = require('node:fs');
-  const additions = localAddedLines(fs.readFileSync(diffPath, 'utf8'));
-  const input = fs.createReadStream(bundlePath, { encoding: 'utf8' });
+async function scanLocalDiffBundle(input, diff, stdout) {
+  const additions = localAddedLines(diff);
   let file;
   let lines = [];
   for await (const rawLine of localBundleLines(input)) {
@@ -1884,15 +1887,21 @@ module.exports.testables = {
   validateFile,
 };
 
-if (require.main === module) {
-  const [, , command, bundlePath, diffPath] = process.argv;
-  if (command !== '--scan-local-diff' || !bundlePath || !diffPath) {
-    console.error('Expected --scan-local-diff with a source bundle and diff.');
+async function runLocalDiffScan() {
+  try {
+    if (process.argv.length !== 3 || process.argv[2] !== '--scan-local-diff') {
+      throw new Error('Expected --scan-local-diff with the source bundle on stdin and the diff on file descriptor 3.');
+    }
+    // The shell opens both inputs. The scanner receives no filesystem paths.
+    const { readFileSync } = require('node:fs');
+    const diff = readFileSync(3, 'utf8');
+    await scanLocalDiffBundle(process.stdin.setEncoding('utf8'), diff, process.stdout);
+  } catch (err) {
+    console.error(err.message);
     process.exitCode = 1;
-  } else {
-    scanLocalDiffBundle(bundlePath, diffPath, process.stdout).catch((err) => {
-      console.error(err.message);
-      process.exitCode = 1;
-    });
   }
+}
+
+if (require.main === module) {
+  void runLocalDiffScan();
 }

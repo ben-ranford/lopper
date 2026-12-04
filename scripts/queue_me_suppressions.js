@@ -478,7 +478,7 @@ function lexicalCandidateFilter(content, path) {
       if (positions[middle][1] <= offset) left = middle + 1;
       else right = middle;
     }
-    return !(positions[left]?.[0] <= offset);
+    return left === positions.length || positions[left][0] > offset;
   };
 }
 
@@ -503,6 +503,24 @@ function supportedBinaryData(path, body) {
   }
 }
 
+function sourceMarkerLines(content, path, shell) {
+  const prepared = shell ? maskLiteralHeredocs(content) : content;
+  const normalized = normalizeMarkers(prepared, path);
+  const scannerPath = shell ? `${path}.sh` : path;
+  if (shell || !tracker.usesLexicalCommentScan(path)) {
+    return new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell)]);
+  }
+  const retain = lexicalCandidateFilter(prepared, path);
+  const normalizedLines = normalized.split('\n').map((line) => line.replace(/\r$/, ''));
+  const lines = new Set();
+  for (const [line, column] of tracker.legacyMarkerIndexes(normalizedLines, path)) {
+    if (retain(normalizedLines, line, column)) lines.add(line);
+  }
+  for (const line of tracker.scanFullFileMarkers(prepared, path)) lines.add(line);
+  for (const line of supplementalMarkers(prepared, path, shell, retain)) lines.add(line);
+  return lines;
+}
+
 function scanFile(entry) {
   const { path, body, mode } = entry;
   if (supportedBinaryData(path, body) && mode !== '100755') return [];
@@ -520,22 +538,7 @@ function scanFile(entry) {
   if (!hasSuspectMarker(content)) return [];
   const source = tracker.isSourceFile(path) || shell;
   if (!source) return [{ file: path, line: 1, reason: 'possible suppression in unsupported syntax requires review' }];
-  const prepared = shell ? maskLiteralHeredocs(content) : content;
-  const normalized = normalizeMarkers(prepared, path);
-  const scannerPath = shell ? `${path}.sh` : path;
-  const lines = new Set();
-  let retain;
-  if (!shell && tracker.usesLexicalCommentScan(path)) {
-    retain = lexicalCandidateFilter(prepared, path);
-    const normalizedLines = normalized.split('\n').map((line) => line.replace(/\r$/, ''));
-    for (const [line, column] of tracker.legacyMarkerIndexes(normalizedLines, path)) {
-      if (retain(normalizedLines, line, column)) lines.add(line);
-    }
-    for (const line of tracker.scanFullFileMarkers(prepared, path)) lines.add(line);
-  } else {
-    for (const line of tracker.scanFullFileMarkers(normalized, scannerPath)) lines.add(line);
-  }
-  for (const line of supplementalMarkers(prepared, path, shell, retain)) lines.add(line);
+  const lines = sourceMarkerLines(content, path, shell);
   return [...lines].map((line) => ({ file: path, line, reason: 'active or ambiguous analysis suppression (tracking metadata does not waive it)' }));
 }
 
