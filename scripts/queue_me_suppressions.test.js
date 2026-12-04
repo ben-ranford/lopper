@@ -424,10 +424,15 @@ test('Ruby reconciliation keeps actual marker columns beside inert quotes', asyn
   const tracker = require('./inline_suppression_tracker.js').testables;
   const marker = '# ' + 'no' + 'qa rationale=verify evidence; owner=@fixture; remove-when=fixture ends';
   const inert = '# ' + 'no' + 'qa rationale=wrong; owner=@decoy; remove-when=wrong';
-  for (const [kind, quote] of [['single', "'"], ['double', '"']]) {
+  for (const [kind, quote, prefix] of [
+    ['single', "'", []],
+    ['double', '"', []],
+    ['after-static-percent', '"', ['label = %Q(sunset #sky)']],
+  ]) {
     await t.test(kind, async () => {
       const file = `ruby-reconciled-${kind}-quote.rb`;
       const lines = [
+        ...prefix,
         'q = 3; [4] => [n]',
         `ratio = n %q; label = ${quote}a;b ${inert}${quote}; ${marker}`,
         marker,
@@ -435,10 +440,10 @@ test('Ruby reconciliation keeps actual marker columns beside inert quotes', asyn
       const source = lines.join('\n') + '\n';
       const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map(line => `+${line}`)].join('\n');
       const records = await trackedRubyRecords(file, source, patch);
-      assert.deepEqual(records.map(({ line, owner }) => ({ line, owner })), [
-        { line: 2, owner: '@fixture' }, { line: 3, owner: '@fixture' },
-      ]);
-      assert.deepEqual(tracker.scanFullFileMarkers(source, file), [2, 3]);
+      const expectedLines = [prefix.length + 2, prefix.length + 3];
+      assert.deepEqual(records.map(({ line, owner }) => ({ line, owner })),
+        expectedLines.map(line => ({ line, owner: '@fixture' })));
+      assert.deepEqual(tracker.scanFullFileMarkers(source, file), expectedLines);
     });
   }
 });

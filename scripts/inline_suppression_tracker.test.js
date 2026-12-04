@@ -2127,6 +2127,26 @@ test('Ruby optional bindings stop at possible double-quoted interpolation', () =
   }
 });
 
+test('Ruby percent frames withdraw optional bindings at short interpolation', () => {
+  const cases = [
+    ['%Q(topic #$topic)', false],
+    ['%Q(label #@label)', false],
+    ['%(palette #@@palette)', false],
+    ['%Q(sunset #sky)', true],
+    ['%Q(total #{1 + 2})', true],
+    ['%Q(literal \\#$topic)', true],
+    ['%q(topic #$topic)', true],
+  ];
+  for (const [value, carriesEvidence] of cases) {
+    const source = [
+      '[4] in [bound]', 'q = 3', `label = ${value}`, 'amount = bound %q; # ordinary arithmetic', ';',
+    ].join('\n');
+    const observer = { index: -1 };
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, undefined, observer);
+    assert.equal(observer.index, carriesEvidence ? source.indexOf('%q;') : -1, value);
+  }
+});
+
 test('Ruby method header lookup stays within its bounded source prefix', () => {
   const marker = '# NO' + 'SONAR';
   const generated = 'def measure(q = 3) = q; def label(value); value; end; # ' + 'documentation '.repeat(96);

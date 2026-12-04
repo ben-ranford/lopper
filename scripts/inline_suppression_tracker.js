@@ -1372,9 +1372,14 @@ function rubyPatternRemainder(content, index, position) {
   return rubyPreviousCodeIndex(content, start + operand.indices[1][0], position) !== position.rubyReceiver;
 }
 
-function advanceRubyPercent(content, index, frame, frames, onData) {
+function advanceRubyPercent(content, position, frame, frames, onData) {
+  const { index } = position;
   const char = content[index];
   if (char === '\\') return Math.min(index + 2, content.length);
+  if (frame.interpolates && char === '#' && (content[index + 1] === '@' || content[index + 1] === '$')) {
+    // The ordinary delimiter step does not establish where a short interpolation ends.
+    stopRubyBindingEvidence(position, content.length);
+  }
   if (frame.interpolates && content.startsWith('#{', index)) {
     frame.data.push([frame.start, index]);
     frames.push({ expressionDepth: 1 });
@@ -1736,7 +1741,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   const { index } = position;
   const frame = frames.at(-1);
   if (frame?.template) return advanceJavaScriptTemplate(content, index, frame, frames, onData);
-  if (frame?.delimiter !== undefined) return advanceRubyPercent(content, index, frame, frames, onData);
+  if (frame?.delimiter !== undefined) return advanceRubyPercent(content, position, frame, frames, onData);
   const prefix = sourceCommentPrefix(content, index, extension);
   if (prefix !== undefined) return deliverLexicalComment(content, extension, position, frame, prefix, onComment, onData);
   if (unclassifiedLexicalBoundary(content, position, extension, js)) return undefined;
