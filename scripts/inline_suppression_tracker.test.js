@@ -2066,6 +2066,26 @@ test('Ruby raw lexical ambiguity leaves real comments to ordinary scanning', asy
   }
 });
 
+test('Ruby optional method evidence requires a delimited header', () => {
+  const marker = '# NO' + 'SONAR';
+  for (const [receiver, expectedOptionalRows] of [['self', [3, 9, 12]], ['(fixture)', [3]]]) {
+    const lines = [
+      'q = 3', '[4] in [before]', 'prior = before %q; ' + marker, ';',
+      'fixture = Object.new', `def ${receiver}.reading(`, '  q = 3',
+      ') = ([4] in [inside];', '  amount = inside %q; ' + marker, '  ; amount)',
+      '[7] in [after]', 'later = after %q; ' + marker, ';',
+    ];
+    const source = lines.join('\n');
+    const observer = { index: -1 };
+    const promoted = [];
+    testables.scanLexicalSourceComments(source, 'fixture.rb', ({ line }) => {
+      if (observer.operatorLine === line) promoted.push(line);
+    }, undefined, observer);
+    assert.deepEqual(promoted, expectedOptionalRows, receiver);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'fixture.rb'), [3, 9, 12], receiver);
+  }
+});
+
 test('Ruby data sections stop optional evidence at a physical terminator', () => {
   const remainder = 'amount = bound %q; # NO' + 'SONAR';
   const prefix = ['q = 3', '[4] in [bound]', remainder, ';'];

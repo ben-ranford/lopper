@@ -911,6 +911,7 @@ const RUBY_BINDING_QUOTED_KEY = /(['"])([\p{ID_Start}_]\p{ID_Continue}*)\1(?=:(?
 const RUBY_BINDING_WORD = /[\p{ID_Start}_]\p{ID_Continue}*/uy;
 const RUBY_BINDING_SCOPE_KEYWORD = /^(?:begin|case|class|def|do|end|for|if|in|module|unless|until|while)$/u;
 const RUBY_CONTINUED_METHOD = /(?:^|;)[ \t]*(alias|def|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/u;
+const RUBY_SIMPLE_METHOD = /^def[ \t]+(?:[\p{ID_Start}_]\p{ID_Continue}*\.)?(?:[\p{ID_Start}_]\p{ID_Continue}*[!?=]?|[+`])[ \t]*/u;
 const RUBY_BINDING_TRIVIA = /(?:[ \t\r]+|\\\r?\n|#[^\n]*|\n)/y;
 const RUBY_BINDING_PUNCTUATION = /(?:=>|\*\*?|[:^,|()[\]{}])/uy;
 const RUBY_BINDING_NUMBER = /\d[\d_]*(?![.\p{ID_Continue}])/uy;
@@ -1123,20 +1124,25 @@ function rubyPatternBindings(content, start) {
 
 function observeRubyMethodBoundary(content, position, word, before, state) {
   if (!['class', 'def', 'module'].includes(word) || /(?:[.:][ \t]*)$/u.test(before)) return;
-  const { index } = position;
-  const newline = content.indexOf('\n', index);
   state.locals.clear();
   state.control = undefined;
+  state.methodParameters = undefined;
+  state.endlessDepth = undefined;
+  if (word !== 'def') return;
+  const { index } = position;
+  const newline = content.indexOf('\n', index);
   const header = content.slice(index, Math.min(index + 1024, newline < 0 ? content.length : newline));
-  if (word === 'def' && RUBY_CONTINUED_METHOD.exec(header)?.index === 0) {
-    // The observer does not establish a scope for a method starting on a later line.
+  const method = RUBY_SIMPLE_METHOD.exec(header);
+  const end = index + (method?.[0].length ?? 0);
+  const delimiter = content[end] ?? '\n';
+  const assignment = delimiter === '=' && !/[=>~]/u.test(content[end + 1] ?? '');
+  if (!method || (!'(#;\r\n'.includes(delimiter) && !assignment)) {
+    // An unsupported header cannot establish the bounds of the optional method scope.
     stopRubyBindingEvidence(position, content.length);
     return;
   }
-  const parameters = word === 'def' ? /^def[ \t]+[^ \t\r\n#;(]+[ \t]*\(/u.exec(header) : undefined;
-  state.methodParameters = parameters ? index + parameters[0].length - 1 : undefined;
-  const endless = word === 'def' && !parameters && /\)[ \t]*=|^def[ \t]+\S+[ \t]*=/u.test(header);
-  state.endlessDepth = endless ? state.containers.length : undefined;
+  if (delimiter === '(') state.methodParameters = end;
+  if (assignment) state.endlessDepth = state.containers.length;
 }
 
 function observeRubyBindingBoundary(content, position, word, before, state) {
