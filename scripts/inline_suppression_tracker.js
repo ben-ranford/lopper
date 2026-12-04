@@ -1302,10 +1302,11 @@ function rubyBindingWordIsName(content, { index, startOfLine }, state, word) {
   const end = index + word.length;
   const suffix = content[end];
   if (suffix === '!' || suffix === '?' || (suffix === ':' && content[end + 1] !== ':')) return true;
-  // A recognized continued declaration can use a keyword as a method name.
   // A new statement on the same physical line returns to ordinary scope.
-  return state.statement <= startOfLine && RUBY_BINDING_SCOPE_KEYWORD.test(word) &&
-    rubyMethodNameContinuation(content, startOfLine) === true;
+  if (state.statement > startOfLine || !RUBY_BINDING_SCOPE_KEYWORD.test(word)) return false;
+  const declaration = rubyContinuedMethodDeclaration(content, startOfLine);
+  if (declaration === 'def') return /^[ \t]*$/u.test(content.slice(startOfLine, index));
+  return declaration === 'alias' || declaration === 'undef';
 }
 
 function observeRubyBinding(content, position, state) {
@@ -1402,13 +1403,14 @@ function escapedLiteralEnd(content, index, multiline, requireClose = false) {
   return requireClose ? undefined : content.length;
 }
 
-function rubyMethodNameContinuation(content, lineStart) {
+function rubyContinuedMethodDeclaration(content, lineStart) {
   const start = Math.max(0, lineStart - 512);
   const lines = content.slice(start, lineStart).split('\n');
   const prior = lines.findLastIndex((line) => !/^[ \t\r]*(?:#.*)?$/.test(line));
-  if (prior < 0) return start === 0 ? false : undefined;
+  // Preserve the distinction between an incomplete prefix and no declaration.
+  if (prior < 0) return start === 0 ? null : undefined;
   if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return undefined;
-  return /(?:^|;)[ \t]*(?:alias|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.test(lines[prior]);
+  return /(?:^|;)[ \t]*(alias|def|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.exec(lines[prior])?.[1] ?? null;
 }
 
 function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
@@ -1419,7 +1421,10 @@ function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
   const assignment = /^[ \t]*[a-z_]\w*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
   if (assignment === null) return undefined;
   // "name=" can be the first operand of an alias continued from an earlier line.
-  if (assignment[1] === '' && separator < 0 && rubyMethodNameContinuation(content, startOfLine) !== false) return undefined;
+  if (assignment[1] === '' && separator < 0) {
+    const declaration = rubyContinuedMethodDeclaration(content, startOfLine);
+    if (declaration !== null && declaration !== 'def') return undefined;
+  }
   const end = escapedLiteralEnd(content, index, true, true);
   // This pass only restores the ordinary opaque span. Interpolation may contain Ruby code.
   return end !== undefined && !content.slice(index + 1, end).includes('#{') ? end : undefined;

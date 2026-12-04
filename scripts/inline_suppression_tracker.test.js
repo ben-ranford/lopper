@@ -1896,11 +1896,14 @@ test('Ruby hash labels do not change pattern binding scope', () => {
 test('Ruby continued method operands do not change pattern binding scope', () => {
   const comment = '# ordinary remainder comment';
   const arithmetic = '  amount = bound %q; ' + comment;
-  for (const declaration of [['  alias', '    end original'], ['  undef', '    end']]) {
-    const inScope = [
-      'def original; 3; end', 'def measure', '  q = 3', '  [4] in [bound]',
-      ...declaration, arithmetic, '  ;', 'end',
-    ].join('\n');
+  const measured = ['def measure', '  q = 3', '  [4] in [bound]'];
+  const bindingBodies = [
+    [...measured, '  alias', '    end original'],
+    [...measured, '  undef', '    end'],
+    ['def', '  begin; q = 3; [4] in [bound]'],
+  ];
+  for (const body of bindingBodies) {
+    const inScope = ['def original; 3; end', ...body, arithmetic, '  ;', 'end'].join('\n');
     const inside = { index: -1 };
     const comments = [];
     testables.scanLexicalSourceComments(inScope, 'fixture.rb', ({ index, end, column }) => {
@@ -1910,10 +1913,16 @@ test('Ruby continued method operands do not change pattern binding scope', () =>
     assert.deepEqual(comments, [{ column: arithmetic.indexOf('#'), text: comment }]);
   }
 
-  for (const operand of ['    begin original', '    begin original; end']) {
+  const aliasBody = ['def measure', '  [4] in [bound]', '  alias'];
+  const completedBodies = [
+    [...aliasBody, '    begin original', 'end'],
+    [...aliasBody, '    begin original; end'],
+    ['def', '  begin', '  [4] in [bound]', 'end'],
+    ['def', '  case', '  [4] in [bound]', 'end'],
+  ];
+  for (const body of completedBodies) {
     const source = [
-      'def original; 3; end', 'def bound(text); text; end', 'def measure', '  [4] in [bound]',
-      '  alias', operand, ...(operand.endsWith('; end') ? [] : ['end']),
+      'def original; 3; end', 'def bound(text); text; end', ...body,
       'text = bound %q;ordinary text;', '# ordinary file comment',
     ].join('\n');
     const outside = { index: -1 };
@@ -1921,8 +1930,8 @@ test('Ruby continued method operands do not change pattern binding scope', () =>
     testables.scanLexicalSourceComments(source, 'fixture.rb', ({ index, end, column }) => {
       trailingComments.push({ column, text: source.slice(index, end) });
     }, undefined, outside);
-    assert.equal(outside.index, -1, operand);
-    assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], operand);
+    assert.equal(outside.index, -1, body.join(' '));
+    assert.deepEqual(trailingComments, [{ column: 0, text: '# ordinary file comment' }], body.join(' '));
   }
 });
 
