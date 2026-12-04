@@ -258,6 +258,18 @@ test('trusted tracker and tree verifier distinguish language comments from liter
     { file: 'template.ts', lines: ['const value: number = 1;', 'const text = `outer ${`inner ${(', `value ${ts}`, ')}`}`;'], found: [3], hold: true },
     { file: 'binding.ts', lines: ['function await() { return 24; }', 'Object.defineProperty(await, "valueOf", { value: await });', `const perItem: number = +await / 3; ${ts}`], found: [3] },
     { file: 'regex.js', lines: ['const text = /[//' + 'no' + 'lint:]/;', `const re = /['"]+/; ${js}`, `if (re) /['"]/.test('text'); ${js}`, `if (re) {} /['"]/.test('text'); ${js}`, `const ratio = 1 / 2; ${js}`], found: [2, 3, 4, 5] },
+    { file: 'function-regex.js', lines: [
+      'function first() {}',
+      `/[/*]/.test('text'); ${js}`,
+      'async function second() {}',
+      `/[/*]/.test('text'); ${js}`,
+      'function* third() {}',
+      `/[/*]/.test('text'); ${js}`,
+      'export default function () {}',
+      `/[/*]/.test('text'); ${js}`,
+      'const end = "*/";',
+      `const ratio = function value() {} / 2; ${js}`,
+    ], found: [2, 4, 6, 8, 10] },
     { file: 'raw.go', lines: ['package sample', 'const a = `text ' + slash + '`', 'const b = `trailing\\` ' + slash], found: [3] },
     {
       file: 'percent.rb',

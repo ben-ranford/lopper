@@ -893,6 +893,7 @@ const CPP_RAW_EXTENSIONS = new Set(['cc', 'cpp', 'cxx', 'hh', 'hpp']);
 const REGEX_PREFIX_WORDS = new Set(['case', 'delete', 'in', 'instanceof', 'new', 'return', 'throw', 'typeof', 'void']);
 const JAVASCRIPT_CONTROL_WORDS = new Set(['catch', 'for', 'if', 'switch', 'while', 'with']);
 const JAVASCRIPT_BLOCK_WORDS = new Set(['do', 'else', 'finally', 'try']);
+const JAVASCRIPT_FUNCTION_PREFIXES = new Set(['async', 'default', 'export']);
 const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
@@ -1081,22 +1082,36 @@ function advanceJavaScriptBrace(char, frame, frames) {
   frame.regexAllowed = frame.statementAllowed;
 }
 
+function advanceJavaScriptIdentifier(identifier, frame) {
+  const canDeclare = frame.statementAllowed || frame.functionPrefix;
+  frame.functionPrefix = canDeclare && JAVASCRIPT_FUNCTION_PREFIXES.has(identifier);
+  if (identifier === 'function' && canDeclare) {
+    frame.functionHead = 'name';
+  } else {
+    frame.functionHead = frame.functionHead === 'name' ? 'parameters' : undefined;
+  }
+  frame.statementAllowed = JAVASCRIPT_BLOCK_WORDS.has(identifier);
+  frame.regexAllowed = frame.statementAllowed || REGEX_PREFIX_WORDS.has(identifier);
+  frame.control = JAVASCRIPT_CONTROL_WORDS.has(identifier);
+}
+
 function advanceJavaScriptToken(content, index, frame, frames) {
   const char = content[index];
   if (isWhitespace(char)) return index + 1;
   const identifier = matchAt(SOURCE_IDENTIFIER, content, index)?.[0];
   if (identifier !== undefined) {
-    frame.statementAllowed = JAVASCRIPT_BLOCK_WORDS.has(identifier);
-    frame.regexAllowed = frame.statementAllowed || REGEX_PREFIX_WORDS.has(identifier);
-    frame.control = JAVASCRIPT_CONTROL_WORDS.has(identifier);
+    advanceJavaScriptIdentifier(identifier, frame);
     return index + identifier.length;
   }
+  const functionDeclaration = frame.functionHead !== undefined;
+  frame.functionPrefix = false;
+  if (char !== '*' || frame.functionHead !== 'name') frame.functionHead = undefined;
   if (char === '{' || char === '}') {
     advanceJavaScriptBrace(char, frame, frames);
     return index + 1;
   }
   if (char === '(') {
-    frame.parentheses.push(frame.control);
+    frame.parentheses.push(frame.control || functionDeclaration);
   } else if (char === ')') {
     frame.statementAllowed = frame.parentheses.pop() === true;
     frame.regexAllowed = frame.statementAllowed;
