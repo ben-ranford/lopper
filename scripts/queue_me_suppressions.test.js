@@ -205,6 +205,16 @@ test('comment apostrophes and JavaScript regex quotes cannot hide later directiv
   ]) assert.ok(scan('script.js', content).length, content);
 });
 
+async function trackedFixtureLines(tracker, file, lines) {
+  const source = lines.join('\n') + '\n';
+  const records = new Map();
+  const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n');
+  const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+  const github = { rest: { repos: { getContent: async () => ({ data }) } } };
+  await tracker.scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
+  return [...records.values()].map(({ line }) => line);
+}
+
 test('trusted tracker and tree verifier distinguish language comments from literal data', async () => {
   const tracker = require('./inline_suppression_tracker.js').testables;
   const metadata = ' rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
@@ -293,18 +303,196 @@ test('trusted tracker and tree verifier distinguish language comments from liter
   ];
   for (const { file, lines, found, hold } of fixtures) {
     const source = lines.join('\n') + '\n';
-    const records = new Map();
-    const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n');
-    const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
-    const github = { rest: { repos: { getContent: async () => ({ data }) } } };
-    await tracker.scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
-    assert.deepEqual([...records.values()].map(({ line }) => line), found, file);
+    assert.deepEqual(await trackedFixtureLines(tracker, file, lines), found, file);
     if (hold) {
       assert.throws(() => scan(file, source), (error) =>
         error.message.includes(`${file}:${found[0]}`) && error.message.includes('interpolation'));
     } else {
       assert.deepEqual(scan(file, source).map(({ line }) => line).sort((left, right) => left - right), found, file);
     }
+  }
+});
+
+test('Ruby pattern binding across conditions, arguments and scopes', async (t) => {
+  const tracker = require('./inline_suppression_tracker.js').testables;
+  const metadata = ' rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const hash = '# ' + 'no' + 'qa' + metadata;
+  const fixtures = [
+    { file: 'ruby-pattern-bindings.rb', lines: [
+      'q = 3;',
+      'case {key: [4, 2], pinned: 3, captured: 8}',
+      'in {key: [value, *tail], pinned: ^q, captured:} => whole if value %q == 1',
+      '  ratio = value %q; ' + hash,
+      '  ratio = captured %q; ' + hash,
+      'end',
+      'ratio = value %q; ' + hash,
+      '{result: [4, 2], extra: 5} => {result: [number, *remaining], **rest}',
+      'ratio = number %q; ' + hash,
+      'other = ([7] in [predicate]);',
+      'ratio = predicate %q; ' + hash,
+    ], found: [4, 5, 7, 9, 11] },
+    { file: 'ruby-pattern-key-and-rocket.rb', lines: [
+      'def decoy(input = nil); input; end',
+      'def key(input = nil); input; end',
+      'def accept(input); input; end; q = 3',
+      'case {key: 7}',
+      'in {key: bound};',
+      '  ratio = bound %q; ' + hash,
+      'end',
+      'data = {:name => decoy, :message => (decoy %q!',
+      hash,
+      '!)}; ' + hash,
+      'accept(:name => decoy);',
+      'accept :name => decoy; accept [4] => [decoy];',
+      'result = self.accept :name => decoy;',
+      'text = decoy %q!',
+      hash,
+      '!; ' + hash,
+      'text = key %q!',
+      hash,
+      '!; ' + hash,
+    ], found: [6, 10, 16, 19] },
+    { file: 'ruby-command-hash-conditions.rb', lines: [
+      'def decoy(text = nil); text; end',
+      'def accept(input); input; end',
+      'if accept :name => decoy; end',
+      'unless accept :name => decoy; end',
+      'if false; elsif accept :name => decoy; end',
+      'while accept :name => decoy; break; end',
+      'until accept :name => decoy; break; end',
+      'case accept :name => decoy; when 0; end',
+      'nil if not accept :name => decoy;',
+      'if true then accept :name => decoy end',
+      'if false; else accept :name => decoy; end',
+      'if \\',
+      '  accept :name => decoy; end',
+      'text = decoy %q!',
+      hash,
+      '!; ' + hash,
+      'if accept :name => decoy then 4 end => bound',
+      'q = 3; ratio = bound %q; ' + hash,
+    ], found: [16, 18] },
+    { file: 'ruby-pattern-branch-newline.rb', lines: [
+      'def decoy(text = nil); text; end; q = 3',
+      'case {foo: 7}',
+      'in foo: # branch starts after this comment',
+      '  text = decoy %q!',
+      hash,
+      '!; ' + hash,
+      '  ratio = foo %q; ' + hash,
+      'end',
+      'case {foo: 4}',
+      'in {foo: # the pattern continues inside braces',
+      '  4}',
+      '  text = decoy %q!',
+      hash,
+      '!; ' + hash,
+      'end',
+      'case {foo: 4}',
+      'in foo: \\',
+      '  4',
+      '  text = decoy %q!',
+      hash,
+      '!; ' + hash,
+      'end',
+    ], found: [6, 7, 14, 21] },
+    { file: 'ruby-pattern-boolean-operators.rb', lines: [
+      'def decoy(text = nil); text; end; q = 3',
+      '[4] in [left] and decoy %q!',
+      hash,
+      '!; ' + hash,
+      '[5] in [right] or decoy %q!',
+      hash,
+      '!; ' + hash,
+      'ratio = left %q; ' + hash,
+      'ratio = right %q; ' + hash,
+    ], found: [4, 7, 8, 9] },
+    { file: 'ruby-pattern-values.rb', lines: [
+      'def known(value = nil); value; end; q = 3',
+      'case [4, 7, {foo: 8}]',
+      'in [^(known(4)), *middle, {"foo": # pattern is continued',
+      '}] => entire',
+      '  middle.define_singleton_method("%") { |d| length % d }',
+      '  entire.define_singleton_method("%") { |d| length % d }',
+      '  ratio = middle %q; ' + hash,
+      '  ratio = entire %q; ' + hash,
+      '  ratio = foo %q; ' + hash,
+      'end',
+      '{one: 1, two: 2} => {one:, **rest};',
+      'rest.define_singleton_method("%") { |d| length % d }',
+      'ratio = rest %q; ' + hash,
+      'text = known %q!',
+      hash,
+      '!; ' + hash,
+    ], found: [7, 8, 9, 13, 16] },
+    { file: 'ruby-pattern-scope.rb', lines: [
+      'def local(input = nil); input; end',
+      'def probe',
+      '  [4] => [local];',
+      '  q = 3; ratio = local %q; ' + hash,
+      'end',
+      '[4].each { |item|',
+      '  [item] => [local];',
+      '  q = 3; ratio = local %q; ' + hash,
+      '}',
+      'text = local %q!',
+      hash,
+      '!; ' + hash,
+    ], found: [4, 8, 12] },
+    { file: 'ruby-continued-hash-arguments.rb', lines: [
+      'def accept(*items); items; end',
+      'def text_of(value = nil); value; end',
+      'accept 1, # continue the same command',
+      '  :name => text_of',
+      'payload = text_of %q!',
+      hash,
+      '!; ' + hash,
+      'accept \\',
+      '  :name => text_of',
+      'payload = text_of %q!',
+      hash,
+      '!; ' + hash,
+      'accept 1,',
+      '  "done"',
+      '[4] => [n]',
+      'q = 3; ratio = n %q; ' + hash,
+      'raise unless ratio == 1 && payload.include?("noqa")',
+    ], found: [7, 12, 16] },
+    { file: 'ruby-keyword-hash-arguments.rb', lines: [
+      'def text_of(value = nil); value; end',
+      'def produce',
+      '  yield :name => text_of',
+      '  text = text_of %q!',
+      hash,
+      '  !; ' + hash,
+      'end',
+      'def choose(early)',
+      '  if early',
+      '    return :name => text_of',
+      '  end',
+      '  text = text_of %q!',
+      hash,
+      '  !; ' + hash,
+      'end',
+      'produce { |item| raise unless item.key?(:name) }',
+      'raise unless choose(true).key?(:name) && choose(false).include?("noqa")',
+      '2.times do |i|',
+      '  next :name => text_of if i == 0',
+      '  text = text_of %q!',
+      hash,
+      '  !; ' + hash,
+      'end',
+    ], found: [6, 14, 22] },
+  ];
+  for (const { file, lines, found } of fixtures) {
+    await t.test(file, async () => {
+      const source = lines.join('\n') + '\n';
+      const actual = {
+        tracker: await trackedFixtureLines(tracker, file, lines),
+        queue: scan(file, source).map(({ line }) => line).sort((left, right) => left - right),
+      };
+      assert.deepEqual(actual, { tracker: found, queue: found });
+    });
   }
 });
 
