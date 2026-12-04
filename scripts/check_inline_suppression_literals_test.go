@@ -49,6 +49,8 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 			"const char *t = u8R\"tag(quoted \" /* explanation " + sonar + " */ )tag\";\n" +
 			"int real; /* explanation " + sonar + " */\n", []int{3}},
 		{"c-header.h", "#define R\nconst char *s = R\"(prefix \" /* " + clang + metadata + "; */ \"suffix)\";\n", []int{2}},
+		{"c-prose-header.h", "#define R\nconst char *s = R\"(prefix \" /* explanation \" // " + clang + metadata + "; */ \"suffix)\";\n", []int{2}},
+		{"dual-header.h", "#define R\nconst char *s = R\"(prefix \" // " + clang + metadata + "; )\";\n;\n", []int{2}},
 		{"raw.rs", "const S: &str = r##\"quote \" " + slash + " \"# still raw\"##;\nconst T: &str = r#\"ordinary\"#; " + slash + "\n", []int{2}},
 		{"carry.js", "class Example {\n #value = 1;\n display() {\n this.#value; const text = `\n " + js + "\n`; " + js + "\n return text;\n }\n}\n", []int{6}},
 		{"metadata.js", "const text = 'literal //" + "no" + "lint rationale=example text; owner=@sample; remove-when=example ends'; " + js + "\n", []int{1}},

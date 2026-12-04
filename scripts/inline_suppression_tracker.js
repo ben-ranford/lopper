@@ -921,13 +921,44 @@ function sourceTokenBoundary(content, index) {
   return index === 0 || !/[$_\p{ID_Continue}]/u.test(content[index - 1]);
 }
 
+function headerRequiresRawString(content, start, rawEnd) {
+  // A shared header can use R as a C macro before ordinary string literals.
+  // Only mask the span when ordinary C would leave a string unterminated.
+  const newline = content.indexOf('\n', rawEnd);
+  const physicalLines = content.slice(start, newline < 0 ? content.length : newline + 1);
+  if (/(?:\\|\?\?\/)\r?\n/.test(physicalLines)) return false;
+  let cursor = start;
+  while (cursor < rawEnd) {
+    if (content.startsWith('/*', cursor)) {
+      cursor = blockCommentEnd(content, cursor, false) ?? content.length;
+    } else if (content.startsWith('//', cursor)) {
+      const end = content.indexOf('\n', cursor + 2);
+      cursor = end < 0 ? content.length : end + 1;
+    } else if (content[cursor] === '"') {
+      const end = escapedLiteralEnd(content, cursor, false, true);
+      if (end === undefined) return true;
+      cursor = end;
+    } else if (content[cursor] === "'") {
+      // A character literal or digit separator needs more C lexical context.
+      return false;
+    } else {
+      cursor += 1;
+    }
+  }
+  return false;
+}
+
 function rawLiteralEnd(content, index, extension) {
   if (extension === 'go' && content[index] === '`') {
     return delimiterEnd(content, index + 1, '`');
   }
   if (!sourceTokenBoundary(content, index)) return undefined;
   const cpp = CPP_RAW_EXTENSIONS.has(extension) ? matchAt(CPP_RAW_START, content, index) : null;
-  if (cpp) return delimiterEnd(content, index + cpp[0].length, `)${cpp[1]}"`);
+  if (cpp) {
+    const end = delimiterEnd(content, index + cpp[0].length, `)${cpp[1]}"`);
+    if (end !== undefined && extension === 'h' && !headerRequiresRawString(content, index, end)) return undefined;
+    return end;
+  }
   const rust = extension === 'rs' ? matchAt(RUST_RAW_START, content, index) : null;
   if (rust) return delimiterEnd(content, index + rust[0].length, `"${rust[1]}`);
   return undefined;
@@ -985,7 +1016,7 @@ function escapedLiteralEnd(content, index, multiline, requireClose = false) {
   for (let cursor = index + 1; cursor < content.length; cursor += 1) {
     const char = content[cursor];
     if (char === quote) return cursor + 1;
-    if (char === '\n' && !multiline) return cursor;
+    if (char === '\n' && !multiline) return requireClose ? undefined : cursor;
     if (char === '\\') cursor += 1;
   }
   return requireClose ? undefined : content.length;
@@ -1251,9 +1282,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
   if (rubyNext !== undefined) return rubyNext;
   const rawEnd = rawLiteralEnd(content, index, extension);
   if (rawEnd !== undefined) {
-    // A .h file can also be C. Skip speculative C++ findings but retain any
-    // comment that the existing scanner found inside the ambiguous span.
-    if (extension !== 'h') onData(index, rawEnd);
+    onData(index, rawEnd);
     return rawEnd;
   }
   const literalEnd = sourceLiteralEnd(content, position, extension, frame);
