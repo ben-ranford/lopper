@@ -262,7 +262,7 @@ function makeShellWordIneligible(state) {
   if (frame) frame.wordEligible = false;
 }
 
-const SHELL_COMPOUND_LIST_PREFIXES = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{']);
+const SHELL_COMPOUND_LIST_PREFIXES = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', '!', '{']);
 
 function shellInCasePattern(frame) {
   return frame.caseMode === 'pattern' || frame.caseMode === 'pattern-data';
@@ -275,7 +275,8 @@ function shellWordClosesCase(frame) {
 
 function shellWordStartsCommand(frame) {
   return frame.commandStart && frame.wordEligible && frame.caseMode !== 'word' &&
-    !shellInCasePattern(frame) && SHELL_COMPOUND_LIST_PREFIXES.has(frame.word);
+    !shellInCasePattern(frame) && (SHELL_COMPOUND_LIST_PREFIXES.has(frame.word) ||
+      (frame.timeOption && frame.word === '-p'));
 }
 
 function finishShellWord(state) {
@@ -285,6 +286,7 @@ function finishShellWord(state) {
   else if (frame.word === 'in' && frame.caseMode === 'word') frame.caseMode = 'pattern';
   else if (shellWordClosesCase(frame)) frame.caseMode = undefined;
   frame.commandStart = shellWordStartsCommand(frame);
+  frame.timeOption = state.allowTimeOption && frame.commandStart && frame.word === 'time';
   frame.word = '';
   frame.wordEligible = true;
 }
@@ -340,8 +342,10 @@ function advanceShellCommandWord(content, index, frame) {
     return;
   }
   if (content.startsWith(';;', index) && frame.caseMode === 'body') frame.caseMode = 'pattern';
-  if (';|&'.includes(char)) frame.commandStart = true;
-  else if (!shellWordBoundary(char)) frame.word += char;
+  if (';|&'.includes(char)) {
+    frame.commandStart = true;
+    frame.timeOption = false;
+  } else if (!shellWordBoundary(char)) frame.word += char;
 }
 
 function openShellGroup(state) {
@@ -383,7 +387,10 @@ function finishShellLine(state, lineContinues) {
   if (state.quote || lineContinues) return;
   finishShellWord(state);
   const frame = shellCurrentCommandFrame(state);
-  if (frame) frame.commandStart = true;
+  if (frame) {
+    frame.commandStart = true;
+    frame.timeOption = false;
+  }
 }
 
 function isShellCommentStart(content, index, state, expansionClosers, literalHashIndices) {
@@ -395,8 +402,9 @@ function isShellCommentStart(content, index, state, expansionClosers, literalHas
   return isShellHashBoundary(content, index, expansionClosers);
 }
 
-function scanShellLine(content, initialState = {}) {
+function scanShellLine(content, file, initialState = {}) {
   const state = {
+    allowTimeOption: typeof file === 'string' && /\.(?:bash|sh)$/i.test(file),
     quote: initialState.quote,
     frames: (initialState.frames ?? []).map((frame) => ({ ...frame })),
   };
@@ -775,7 +783,7 @@ function scanStateSeedFromLines(lines, hunkStartLine, file) {
   const priorLineCount = Math.min(hunkStartLine - 1, lines.length);
   for (let index = 0; index < priorLineCount; index += 1) {
     const goScan = scanGoLine(lines[index], file, goState);
-    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(lines[index], shellState) : undefined;
+    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(lines[index], file, shellState) : undefined;
     goState = goScan.state;
     quoteState = goScan.hasColonLineComment ? undefined : carryQuoteState(lines[index], file, quoteState, shellScan);
     if (shellScan) shellState = shellScan.state;
@@ -908,7 +916,7 @@ function markerStartAfterPrefix(content, index, prefix) {
 
 function commentPrefixIndexForMarker(content, file, initialQuote, goScan, shellScan) {
   const prefixes = commentPrefixesFor(file);
-  const activeShellScan = typeof file === 'string' && SHELL_EXTENSIONS.has(fileExtension(file)) ? (shellScan ?? scanShellLine(content)) : undefined;
+  const activeShellScan = typeof file === 'string' && SHELL_EXTENSIONS.has(fileExtension(file)) ? (shellScan ?? scanShellLine(content, file)) : undefined;
   for (let index = 0; index < content.length; index += 1) {
     // The boundary rule for "#" depends on which language this file is, so
     // the candidate prefix must be known before it can be checked.
@@ -930,7 +938,7 @@ function commentPrefixIndexForMarker(content, file, initialQuote, goScan, shellS
 }
 
 function hasInlineSuppressionMarker(content, file, initialQuote, initialGoState, initialShellState) {
-  return commentPrefixIndexForMarker(content, file, initialQuote, scanGoLine(content, file, initialGoState), scanShellLine(content, initialShellState)) !== -1;
+  return commentPrefixIndexForMarker(content, file, initialQuote, scanGoLine(content, file, initialGoState), scanShellLine(content, file, initialShellState)) !== -1;
 }
 
 function parseHunkHeader(rawLine, file) {
@@ -1062,7 +1070,7 @@ function scanFullFileMarkers(content, file) {
   for (const [index, rawLine] of content.split('\n').entries()) {
     const line = stripTrailingCR(rawLine);
     const goScan = scanGoLine(line, file, state.goState);
-    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(line, state.shellState) : undefined;
+    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(line, file, state.shellState) : undefined;
     if (commentPrefixIndexForMarker(line, file, state.quoteState, goScan, shellScan) !== -1) {
       lines.push(index + 1);
     }
@@ -1089,7 +1097,7 @@ function scanPatchLines(records, { file, patch, context, headSHA, headLines }) {
     }
     const content = stripTrailingCR(rawLine.slice(1));
     const goScan = scanGoLine(content, file, state.goState);
-    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(content, state.shellState) : undefined;
+    const shellScan = SHELL_EXTENSIONS.has(fileExtension(file)) ? scanShellLine(content, file, state.shellState) : undefined;
     if (rawLine.startsWith('+')) {
       recordPatchSuppression(records, { file, line, content, context, headSHA, headLines, state, goScan, shellScan });
     }
