@@ -1,0 +1,82 @@
+name: Ruby staged regression qualification
+
+on:
+  push:
+    branches:
+      - bug/2088-hosted-ruby-f40edb2c
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      BASE_REVISION: 22330f70dfa7d41c25be4ef53957fdeb51fa2165
+      HEAD_REVISION: f40edb2cd16592ad1e401d2509210bb70dda6cbf
+      TEST_PATH: scripts/check_inline_suppression_literals_test.go
+      TEST_BLOB: f5878c35851de1f14ee863126ce14f600b1df727
+    steps:
+      - name: Check out the qualification branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Set up Go for the proof
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Set up Node for the staged checker
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Run the repository regression proof
+        shell: bash
+        env:
+          GOENV: "off"
+          GOWORK: "off"
+          GOTOOLCHAIN: local
+          GOAUTH: "off"
+        run: |
+          set -o pipefail
+          git merge-base --is-ancestor "$HEAD_REVISION" HEAD
+          test "$(git rev-parse "$HEAD_REVISION:$TEST_PATH")" = "$TEST_BLOB"
+          git merge-base --is-ancestor "$BASE_REVISION" "$HEAD_REVISION"
+          test "$(git rev-parse "$BASE_REVISION:scripts/inline_suppression_tracker.js")" = 6732cbced9c2cfcad548fff48b5edb2218d13b0f
+          test "$(git rev-parse "$HEAD_REVISION:scripts/inline_suppression_tracker.js")" = db51ed7e4ec2b8c7d2861a24f7cbb8f540f6ae2a
+
+          proof="$(mktemp -d "$RUNNER_TEMP/ruby-staged-proof.XXXXXX")"
+          cp -a "$(go env GOROOT)" "$proof/go"
+          install -m 0755 "$(command -v node)" "$proof/go/bin/node"
+          export GOROOT="$proof/go"
+
+          git worktree add --detach "$proof/candidate" "$HEAD_REVISION"
+          printf '%s\n' 'Regression-Test: ./scripts::TestInlineSuppressionCheckPreservesRubyPatternRemainders' > "$proof/body.txt"
+          cd "$proof/candidate"
+          {
+            printf 'Base %s\nHead %s\nTest file blob %s\n' "$BASE_REVISION" "$HEAD_REVISION" "$TEST_BLOB"
+            "$GOROOT/bin/go" version
+            "$GOROOT/bin/node" --version
+            "$GOROOT/bin/go" run -buildvcs=false ./tools/regressionproof --repo . \
+              --body-file "$proof/body.txt" --title 'fix(ci): retain Ruby pattern bindings in suppression checks' \
+              --base-sha "$BASE_REVISION" --regression-exempt-label false --target-os linux
+          } 2>&1 | tee "$RUNNER_TEMP/ruby-staged-proof.log"
+          grep -F 'command.rb annotation lines = [5 7 9], want [5 9]' "$RUNNER_TEMP/ruby-staged-proof.log"
+          printf '%s\n' 'Regression-Test: ./scripts::TestInlineSuppressionCheckKeepsRubySafeNavigationBindingsLocal' > "$proof/body.txt"
+          "$GOROOT/bin/go" run -buildvcs=false ./tools/regressionproof --repo . \
+            --body-file "$proof/body.txt" --title 'fix(ci): keep Ruby safe-navigation binding local' \
+            --base-sha "584b1135a25ca0b814b64270b9d0e5188e02c3ce" --regression-exempt-label false --target-os linux \
+            2>&1 | tee -a "$RUNNER_TEMP/ruby-staged-proof.log"
+          grep -F 'safe-navigation.rb annotation lines = [], want [6]' "$RUNNER_TEMP/ruby-staged-proof.log"
+          grep -F 'Regression proof verified:'  "$RUNNER_TEMP/ruby-staged-proof.log"
+      - name: Upload regression proof log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ruby-staged-proof
+          path: ${{ runner.temp }}/ruby-staged-proof.log
+          if-no-files-found: error
