@@ -655,19 +655,16 @@ func assertInterruptedRollbackOnce(t *testing.T, fixture preflightTimeoutFixture
 	}
 	rollbackWriter := installer.waitForFIFOReader(t, fixture.configPath, rollbackDeadline, "blocked rollback Git read")
 	defer closeRollbackFixtureFIFO(t, rollbackWriter)
+	t.Logf("rollback FIFO reader ready with %s before deadline", time.Until(rollbackDeadline).Round(time.Millisecond))
 	for _, signal := range []os.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
 		if err := command.Process.Signal(signal); err != nil {
 			t.Fatalf("signal during rollback: %v", err)
 		}
 	}
-	select {
-	case <-installer.done:
-		var exitError *exec.ExitError
-		if !errors.As(installer.err, &exitError) || exitError.ExitCode() != 143 {
-			t.Fatalf("interrupted installer = %v, want status 143", installer.err)
-		}
-	case <-time.After(time.Until(rollbackDeadline)):
-		t.Fatal("interrupted installer exceeded bounded rollback")
+	installer.waitForRollback(t, rollbackDeadline, tmpDir)
+	var exitError *exec.ExitError
+	if !errors.As(installer.err, &exitError) || exitError.ExitCode() != 143 {
+		t.Fatalf("interrupted installer = %v, want status 143", installer.err)
 	}
 	if got := string(readPreflightFile(t, attempts)); got != "attempt\n" {
 		t.Fatalf("rollback attempts = %q, want one attempt", got)

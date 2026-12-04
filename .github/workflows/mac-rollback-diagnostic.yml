@@ -1,0 +1,67 @@
+name: macOS hook rollback diagnostic
+
+on:
+  push:
+    branches:
+      - bug/1905-hosted-rollback-diagnostic
+
+permissions: {}
+
+jobs:
+  smoke:
+    name: macOS rollback (${{ matrix.subject }})
+    runs-on: macos-26
+    permissions:
+      contents: read
+    timeout-minutes: 27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - subject: protected main
+            revision: eea41e66eabd413bd1280fa95a560cc625a314f6
+          - subject: preflight custody PR 2075
+            revision: 5b902d0d7e85a24b35e0004f396fa0bf122e5ac0
+    steps:
+      - name: Check out the diagnostic
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Apply only the diagnostic tests to the exact subject
+        shell: bash
+        env:
+          SUBJECT_REVISION: ${{ matrix.revision }}
+        run: |
+          patch_file="$RUNNER_TEMP/mac-rollback-diagnostic.patch"
+          git diff --binary "$GITHUB_SHA^" "$GITHUB_SHA" -- \
+            scripts/hook_rollback_sampling_unix_test.go \
+            scripts/pre_commit_hook_preflight_timeout_test.go >"$patch_file"
+          test -s "$patch_file"
+          git fetch --no-tags origin "$SUBJECT_REVISION"
+          git switch --detach "$SUBJECT_REVISION"
+          test "$(git rev-parse HEAD)" = "$SUBJECT_REVISION"
+          git apply --index "$patch_file"
+          printf 'Subject revision and tree: '
+          git show --no-patch --format='%H %T'
+          shasum -a 256 "$patch_file"
+          git diff --cached --name-status
+          sw_vers
+          git --version
+          /bin/sh -c 'printf "Installer shell: %s\n" "${BASH_VERSION:-unknown}"'
+          bash --version
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            Makefile
+            .github/workflows/ci.yml
+            scripts/bench_fixture_cache_main_test.go
+
+      - name: Run stock macOS smoke checks
+        run: make smoke
