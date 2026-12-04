@@ -458,7 +458,9 @@ test('shared header extension preserves C comments around possible C++ raw liter
   const spliced = c.replace('suffix', 'su\\\r\nffix').replace(')";', ')" "extra";');
   const multiline = `const char *s = R"tag(first\n/* explanation ${sonar} */\n)tag";\nint real; /* explanation ${sonar} */`;
   assert.deepEqual(scan('fixture.h', multiline).map(({ line }) => line), [4]);
-  for (const header of [embedded, dual, spliced]) {
+  const trigraph = `#define R\nconst char *s = R"(prefix " /* explanation ${marker} */ "escaped ??/" still text)";`;
+  const gnuSplice = embedded.replace('suffix', 'su\\ \t\nffix');
+  for (const header of [embedded, dual, spliced, trigraph, gnuSplice]) {
     assert.deepEqual(scan('fixture.h', header).map(({ line }) => line), [2]);
   }
 });
