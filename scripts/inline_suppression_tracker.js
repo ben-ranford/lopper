@@ -1199,6 +1199,19 @@ function rubyForHeader(content, index, before, position) {
     rubyPreviousCodeIndex(content, index, position) !== position.rubyReceiver;
 }
 
+function rubyEndlessReceiverContinuation(content, index) {
+  if (content[index] !== '\n') return false;
+  const limit = Math.min(index + 1024, content.length);
+  let next = index + 1;
+  while (next < limit) {
+    const trivia = matchAt(RUBY_BINDING_TRIVIA, content, next)?.[0];
+    if (!trivia) break;
+    next += trivia.length;
+  }
+  if (next >= limit) return false;
+  return content.startsWith('&.', next) || (content[next] === '.' && content[next + 1] !== '.');
+}
+
 function observeRubyStatementBoundary(content, position, state) {
   const { index } = position;
   const char = content[index];
@@ -1206,7 +1219,7 @@ function observeRubyStatementBoundary(content, position, state) {
   if (char === ';') state.forHeaderDepth = undefined;
   state.continues = rubyContinuesLine(content, position, state.continues);
   if (state.continues) return true;
-  if (state.endlessDepth === state.containers.length) {
+  if (state.endlessDepth === state.containers.length && !rubyEndlessReceiverContinuation(content, index)) {
     state.locals.clear();
     state.endlessDepth = undefined;
   }
