@@ -23,6 +23,20 @@ MAX_CERTIFICATE_BYTES = 16 * 1024
 COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 SNAPSHOT_DIGEST = re.compile(r"[0-9a-f]{64}")
 CERTIFICATE_FIELDS = {"version", "base_snapshot_sha256", "head_snapshot_sha256"}
+REPORT_PACKAGE = "github.com/ben-ranford/lopper/internal/report"
+REPORT_SELECTION = "^(BenchmarkFormatLargeTable)$"
+REPORT_INPUT_PATHS = ("go.mod", "go.sum", "internal/report/format_bench_test.go")
+REPORT_GO_PROFILE = {
+    "GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64",
+    "GOHOSTOS": "linux", "GOHOSTARCH": "amd64", "GOAMD64": "v1",
+    "CGO_ENABLED": "1", "GOENV": "off", "GOWORK": "off", "GOEXPERIMENT": "",
+    "GOFLAGS": "-buildvcs=false", "GOTOOLCHAIN": "go1.27.4",
+}
+REPORT_LINKER_FLAGS = {
+    f"-X github.com/ben-ranford/lopper/internal/version.buildChannel={channel}"
+    for channel in ("dev", "rolling")
+}
+HARNESS_FINGERPRINT = re.compile(r"git-hash-object:[0-9a-f]{40}")
 
 
 class TransitionError(ValueError):
@@ -140,6 +154,48 @@ def verify_transition(repo, protected_base, candidate):
     }
 
 
+def committed_file(repo, revision, path):
+    entry = git_output(repo, "ls-tree", "-z", "--full-tree", revision, "--", path)
+    match = re.fullmatch(rb"100644 blob ([0-9a-f]{40})\t" + re.escape(path.encode("ascii")) + rb"\0", entry)
+    if match is None:
+        raise TransitionError(f"missing regular committed report input {path}")
+    return match[1].decode("ascii")
+
+
+def verify_report_inputs(repo, args):
+    if (args.package, args.selection, args.count, args.duration) != (REPORT_PACKAGE, REPORT_SELECTION, "3", "200ms"):
+        raise TransitionError("unsupported report benchmark invocation")
+    if args.linker_flags not in REPORT_LINKER_FLAGS:
+        raise TransitionError("unsupported report benchmark linker flags")
+    if not all(HARNESS_FINGERPRINT.fullmatch(item) for item in (args.base_harness, args.head_harness)):
+        raise TransitionError("invalid report benchmark harness fingerprint")
+    receipt = verify_transition(repo, args.protected_base, args.candidate)
+    inputs = {}
+    for path in REPORT_INPUT_PATHS:
+        oid = committed_file(repo, args.protected_base, path)
+        if committed_file(repo, args.candidate, path) != oid:
+            raise TransitionError(f"reviewed report input changed: {path}")
+        inputs[path] = oid
+    if args.base_godebug != args.head_godebug or not re.fullmatch(r"[A-Za-z0-9_,=.-]*", args.base_godebug):
+        raise TransitionError("report test binary GODEBUG defaults differ or are invalid")
+    for profile in (args.base_go_profile, args.head_go_profile):
+        if json.loads(profile, object_pairs_hook=unique_fields) != REPORT_GO_PROFILE:
+            raise TransitionError("unsupported report benchmark Go profile")
+    return {
+        **receipt,
+        "report_inputs": inputs,
+        "benchmark_package": args.package,
+        "benchmark_selection": args.selection,
+        "benchmark_count": args.count,
+        "benchmark_duration": args.duration,
+        "base_harness": args.base_harness,
+        "head_harness": args.head_harness,
+        "linker_flags": args.linker_flags,
+        "default_godebug": args.base_godebug,
+        "go_profile": REPORT_GO_PROFILE,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -150,13 +206,30 @@ def main(argv=None):
     verify.add_argument("--repo", type=Path, default=Path("."))
     verify.add_argument("protected_base")
     verify.add_argument("candidate")
+    report = commands.add_parser("report-inputs", help="bind the report workload and Go configuration for review")
+    report.add_argument("--repo", type=Path, default=Path("."))
+    report.add_argument("protected_base")
+    report.add_argument("candidate")
+    report.add_argument("--package", required=True)
+    report.add_argument("--selection", required=True)
+    report.add_argument("--count", required=True)
+    report.add_argument("--duration", required=True)
+    report.add_argument("--base-harness", required=True)
+    report.add_argument("--head-harness", required=True)
+    report.add_argument("--linker-flags", required=True)
+    report.add_argument("--base-godebug", required=True)
+    report.add_argument("--head-godebug", required=True)
+    report.add_argument("--base-go-profile", required=True)
+    report.add_argument("--head-go-profile", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "snapshot":
             print(read_snapshot(args.repo, args.revision).sha256)
+        elif args.command == "report-inputs":
+            print(json.dumps(verify_report_inputs(args.repo, args), sort_keys=True))
         else:
             print(json.dumps(verify_transition(args.repo, args.protected_base, args.candidate), sort_keys=True))
-    except (TransitionError, OSError) as error:
+    except (TransitionError, OSError, json.JSONDecodeError, RecursionError) as error:
         print(f"Benchmark transition: {error}", file=sys.stderr)
         return 2
     return 0
