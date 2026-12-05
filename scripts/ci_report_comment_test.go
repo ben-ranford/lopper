@@ -32,14 +32,10 @@ func TestCoverageCommentDistinguishesMissingPassingAndFailingReports(t *testing.
 				t.Fatal(err)
 			}
 			if tt.status != "" {
-				if err := os.WriteFile(filepath.Join(reports, "coverage-status.txt"), []byte(tt.status), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				writeFixtureFileMode(t, reports, "coverage-status.txt", tt.status, 0o600)
 			}
 			if tt.enabled == "true" {
-				if err := os.WriteFile(filepath.Join(reports, "coverage-total.txt"), []byte("97.50\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				writeFixtureFileMode(t, reports, "coverage-total.txt", "97.50\n", 0o600)
 			}
 			script := "const core = {setOutput(key, value) { if (key !== 'enabled') throw Error(key); process.stdout.write(value); }};\n" +
 				"(async () => {\n" + render.With["script"] + "\n})().catch(err => { console.error(err); process.exitCode = 1; });"
@@ -51,11 +47,8 @@ func TestCoverageCommentDistinguishesMissingPassingAndFailingReports(t *testing.
 				t.Fatalf("publication enabled = %q, want %q: %v", out, tt.enabled, err)
 			}
 			if tt.enabled == "true" {
-				body, err := os.ReadFile(filepath.Join(root, "coverage-pr-comment.md"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(string(body), "Actual total: 97.50%") {
+				body := readFile(t, filepath.Join(root, "coverage-pr-comment.md"))
+				if !strings.Contains(body, "Actual total: 97.50%") {
 					t.Fatal("rendered report is missing the coverage total")
 				}
 				assertRenderedMarkedPRCommentPublishes(t, publish, root)
