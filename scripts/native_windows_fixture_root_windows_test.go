@@ -36,7 +36,7 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 
 	for _, scenario := range []struct {
 		name, runnerFormat, userFormat, chosen, override, failure string
-		explicitEmpty                                             bool
+		explicitEmpty, identityUnavailable                        bool
 	}{
 		{name: "eligible runner", runnerFormat: "NTFS", userFormat: "NTFS", chosen: "runner"},
 		{name: "ReFS runner", runnerFormat: "ReFS", userFormat: "NTFS", chosen: "user"},
@@ -44,6 +44,8 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 		{name: "neither eligible", runnerFormat: "ReFS", userFormat: "FAT32", failure: "No eligible native NTFS fixture working parent (runner temp: drive is not NTFS, local user temp: drive is not NTFS)"},
 		{name: "explicit eligible", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("user", rootName)},
 		{name: "explicit ineligible", runnerFormat: "NTFS", userFormat: "FAT32", override: filepath.Join("user", rootName), failure: "Explicit fixture root rejected (drive is not NTFS)"},
+		{name: "explicit occupied root", runnerFormat: "NTFS", userFormat: "NTFS", override: "user", failure: "Explicit fixture root rejected (fixture root already exists)"},
+		{name: "unavailable parent identity", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("user", rootName), identityUnavailable: true, failure: "Explicit fixture root rejected (unable to establish directory identity)"},
 		{name: "explicit empty", runnerFormat: "NTFS", userFormat: "NTFS", explicitEmpty: true, failure: "Explicit fixture root rejected (empty path)"},
 		{name: "explicit evidence root", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("runner", evidenceName), failure: overlap},
 		{name: "explicit fixture inside evidence", runnerFormat: "NTFS", userFormat: "NTFS", override: filepath.Join("runner", evidenceName, rootName), failure: overlap},
@@ -67,6 +69,9 @@ func TestNativeWindowsFixtureRootSelection(t *testing.T) {
 				"GITHUB_EVENT_NAME=pull_request", "GITHUB_SHA=" + strings.Repeat("a", 40), "GITHUB_REF=refs/pull/1994/merge",
 				"LOPPER_FIXTURE_TEST_USER_TEMP=" + userTemp, "LOPPER_FIXTURE_TEST_RUNNER_FORMAT=" + scenario.runnerFormat,
 				"LOPPER_FIXTURE_TEST_USER_FORMAT=" + scenario.userFormat,
+			}
+			if scenario.identityUnavailable {
+				env = append(env, "LOPPER_FIXTURE_TEST_UNAVAILABLE_ID="+userTemp)
 			}
 			if output, err := runNativeFixturePowerShell(t, pwsh, env, wrapper, "-Mode", "bootstrap"); err != nil {
 				t.Fatalf("bootstrap evidence under runner temp %q: %v\n%s", runner, err, output)
@@ -185,6 +190,10 @@ function Invoke-Owner {
 '@
 }
 foreach ($definition in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst]},$false)) {
+  if ($definition.Name -ceq 'Get-NativeDirectoryIdentity') {
+    $original = $definition.Extent.Text
+    $body=$body.Replace($original,$original.Insert($original.IndexOf('{')+1,' if ($Path -ceq $env:LOPPER_FIXTURE_TEST_UNAVAILABLE_ID) { throw "Unavailable test identity" } '))
+  }
   if ($replacements.ContainsKey($definition.Name)) { $body=$body.Replace($definition.Extent.Text,$replacements[$definition.Name]) }
 }
 [IO.File]::WriteAllText($Destination,$body)
