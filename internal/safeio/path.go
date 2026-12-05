@@ -119,13 +119,32 @@ func resolveAbsolutePath(kind, path string) (string, error) {
 	return absPath, nil
 }
 
+// LexicallyWithinRoot compares path components and allows the root itself.
+func LexicallyWithinRoot(root, candidate string) (bool, error) {
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false, err
+	}
+	return !startsWithParentComponent(rel), nil
+}
+
+// IsRelativeDescendant reports whether the cleaned path names a relative child.
+func IsRelativeDescendant(path string) bool {
+	clean := filepath.Clean(path)
+	return !filepath.IsAbs(path) && clean != "." && !startsWithParentComponent(clean)
+}
+
+func startsWithParentComponent(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func normalizeRootedTarget(targetPath, rel string, policy rootedTargetPolicy) (string, error) {
 	switch {
 	case rel == ".":
 		if policy == rejectRootTarget {
 			return "", fmt.Errorf("target path resolves to root directory: %s", targetPath)
 		}
-	case rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)):
+	case startsWithParentComponent(rel):
 		return "", newPathEscapesRootError(targetPath)
 	}
 
