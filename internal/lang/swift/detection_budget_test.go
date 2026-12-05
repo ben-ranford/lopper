@@ -519,7 +519,7 @@ func TestSwiftCarthageProbeIgnoresOnlyPureEMFILE(t *testing.T) {
 	if isIgnorableNestedCarthageProbeError(syscall.ENFILE) || isIgnorableCarthageProbeResourceError(syscall.ENFILE) {
 		t.Fatal("ENFILE must remain operational")
 	}
-	if found, entries, err := probeSwiftSourceWithinTrustedRoot(context.Background(), &swiftEMFILEProbeRoot{}, "nested", 1); err != nil || found || entries != 0 {
+	if found, entries, err := probeSwiftSourceWithinTrustedRoot(context.Background(), &swiftEMFILEProbeRoot{}, "nested", 1); !swiftProbeIncomplete(err) || found || entries != 0 {
 		t.Fatalf("EMFILE discovery probe = found=%v entries=%d err=%v", found, entries, err)
 	}
 }
@@ -708,7 +708,7 @@ func TestSwiftOptionalProbeIgnoresNestedSourceOpenEMFILE(t *testing.T) {
 	root := &swiftEMFILEProbeRoot{info: directoryInfo, directories: []safeio.File{rootDirectory}, openErr: syscall.EMFILE}
 
 	found, entries, probeErr := probeSwiftSourceWithinTrustedRoot(context.Background(), root, ".", 2)
-	if found || entries != 1 || probeErr != nil || !rootDirectory.closed {
+	if found || entries != 1 || !swiftProbeIncomplete(probeErr) || !rootDirectory.closed {
 		t.Fatalf("nested source open result found=%v entries=%d closed=%v err=%v", found, entries, rootDirectory.closed, probeErr)
 	}
 }
@@ -740,7 +740,8 @@ func TestSwiftOptionalProbeClassifiesDirectoryEntryInfoEMFILE(t *testing.T) {
 			}
 			root := &swiftEMFILEProbeRoot{info: directoryInfo, directory: directory}
 			found, entries, probeErr := probeSwiftSourceWithinTrustedRoot(context.Background(), root, ".", 1)
-			if found || entries != 1 || !errors.Is(probeErr, test.wantErr) {
+			wantIncomplete := test.wantErr == nil
+			if found || entries != 1 || (wantIncomplete && !swiftProbeIncomplete(probeErr)) || (!wantIncomplete && !errors.Is(probeErr, test.wantErr)) {
 				t.Fatalf("probe result found=%v entries=%d err=%v", found, entries, probeErr)
 			}
 			if !directory.closed {
@@ -1147,11 +1148,19 @@ func TestSwiftCarthageProbeReportsActualEntries(t *testing.T) {
 			writeSwiftProbeFiles(t, repo, test.files, false)
 
 			found, entries, err := probeSwiftSourceWithinRoot(context.Background(), repo, test.budget)
-			if err != nil || found || entries != test.wantEntries {
+			wantIncomplete := test.files > test.budget
+			validError := (err == nil && !wantIncomplete) || (swiftProbeIncomplete(err) && wantIncomplete)
+			if !validError || found || entries != test.wantEntries {
 				t.Fatalf("probe budget %d = found=%v entries=%d err=%v, want found=false entries=%d", test.budget, found, entries, err, test.wantEntries)
 			}
 		})
 	}
+}
+
+// Keep these assertions compilable when regressionproof copies the tests onto
+// the base revision, which did not expose an incomplete-source sentinel.
+func swiftProbeIncomplete(err error) bool {
+	return err != nil && err.Error() == "swift Carthage source discovery incomplete"
 }
 
 func writeSwiftProbeFiles(t *testing.T, root string, filesBeforeSource int, includeSource bool) {

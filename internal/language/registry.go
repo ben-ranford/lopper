@@ -109,6 +109,7 @@ func (r *Registry) ResolveWithFilter(ctx context.Context, repoPath, languageID s
 		detection = normalizeDetection(repoPath, Detection{
 			Matched:    true,
 			Confidence: 100,
+			Incomplete: detection.Incomplete,
 		})
 	}
 	return []Candidate{{Adapter: adapter, Detection: detection}}, nil
@@ -184,6 +185,7 @@ func (r *Registry) detectMatches(ctx context.Context, repoPath string, filter Ad
 
 	matches := make([]Candidate, 0, len(r.adapters))
 	seen := make(map[string]struct{})
+	var incomplete []string
 	for _, adapter := range r.adapters {
 		adapterID := adapter.ID()
 		if _, ok := seen[adapterID]; ok {
@@ -203,7 +205,13 @@ func (r *Registry) detectMatches(ctx context.Context, repoPath string, filter Ad
 				Adapter:   adapter,
 				Detection: detection,
 			})
+		} else if detection.Incomplete {
+			incomplete = append(incomplete, adapterID)
 		}
+	}
+	if len(matches) == 0 && len(incomplete) > 0 {
+		sort.Strings(incomplete)
+		return nil, fmt.Errorf("%w (incomplete source discovery: %s)", ErrNoMatch, strings.Join(incomplete, ", "))
 	}
 
 	sort.Slice(matches, func(i, j int) bool {

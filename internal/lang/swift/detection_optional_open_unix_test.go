@@ -41,7 +41,7 @@ func runSwiftOptionalProbeOpenEMFILEChild(t *testing.T) {
 	}
 
 	found, entries, err := probeSwiftSourceWithinRoot(context.Background(), repo, 1)
-	if err != nil || found || entries != 0 {
+	if !swiftProbeIncomplete(err) || found || entries != 0 {
 		t.Errorf("root open EMFILE result found=%v entries=%d err=%v", found, entries, err)
 	}
 }
