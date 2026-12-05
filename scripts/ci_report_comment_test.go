@@ -26,33 +26,39 @@ func TestCoverageCommentDistinguishesMissingPassingAndFailingReports(t *testing.
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			reports := filepath.Join(root, "pr-report-inputs")
-			if err := os.Mkdir(reports, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if tt.status != "" {
-				writeFixtureFileMode(t, reports, "coverage-status.txt", tt.status, 0o600)
-			}
-			if tt.enabled == "true" {
-				writeFixtureFileMode(t, reports, "coverage-total.txt", "97.50\n", 0o600)
-			}
-			script := "const core = {setOutput(key, value) { if (key !== 'enabled') throw Error(key); process.stdout.write(value); }};\n" +
-				"(async () => {\n" + render.With["script"] + "\n})().catch(err => { console.error(err); process.exitCode = 1; });"
-			cmd := exec.CommandContext(t.Context(), "node", "-e", script)
-			cmd.Dir = root
-			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+root, "COVERAGE_MIN=98", "COVERAGE_PACKAGE_MIN=98")
-			out, err := cmd.CombinedOutput()
-			if err != nil || string(out) != tt.enabled {
-				t.Fatalf("publication enabled = %q, want %q: %v", out, tt.enabled, err)
-			}
-			if tt.enabled == "true" {
-				body := readFile(t, filepath.Join(root, "coverage-pr-comment.md"))
-				if !strings.Contains(body, "Actual total: 97.50%") {
-					t.Fatal("rendered report is missing the coverage total")
-				}
-				assertRenderedMarkedPRCommentPublishes(t, publish, root)
-			}
+			checkCoverageComment(t, render, publish, tt.status, tt.enabled)
 		})
 	}
+}
+
+func checkCoverageComment(t *testing.T, render, publish workflowStepConfig, status, enabled string) {
+	t.Helper()
+	root := t.TempDir()
+	reports := filepath.Join(root, "pr-report-inputs")
+	if err := os.Mkdir(reports, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if status != "" {
+		writeFixtureFileMode(t, reports, "coverage-status.txt", status, 0o600)
+	}
+	if enabled == "true" {
+		writeFixtureFileMode(t, reports, "coverage-total.txt", "97.50\n", 0o600)
+	}
+	script := "const core = {setOutput(key, value) { if (key !== 'enabled') throw Error(key); process.stdout.write(value); }};\n" +
+		"(async () => {\n" + render.With["script"] + "\n})().catch(err => { console.error(err); process.exitCode = 1; });"
+	cmd := exec.CommandContext(t.Context(), "node", "-e", script)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "RUNNER_TEMP="+root, "COVERAGE_MIN=98", "COVERAGE_PACKAGE_MIN=98")
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != enabled {
+		t.Fatalf("publication enabled = %q, want %q: %v", out, enabled, err)
+	}
+	if enabled != "true" {
+		return
+	}
+	body := readFile(t, filepath.Join(root, "coverage-pr-comment.md"))
+	if !strings.Contains(body, "Actual total: 97.50%") {
+		t.Fatal("rendered report is missing the coverage total")
+	}
+	assertRenderedMarkedPRCommentPublishes(t, publish, root)
 }
