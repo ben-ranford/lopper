@@ -467,18 +467,28 @@ Memory benchmark approval:
 - Regressions are still blocked unless a maintainer applies the `memory-approved` label.
 - Newly added benchmarks are reported but not gated until the same benchmark name exists on both the base and head refs, which keeps first-rollout noise manageable.
 
-For the reviewed report-package move, a separate policy PR must install
-`.github/benchmark-transition.json` on protected `main` before the gate can
-compare different report harnesses. Review the full source pair and the real
-startup and allocation observations from both hosted channels in that policy
-PR. Retain the Git objects for both qualified revisions. Record the normalized
-tree identities, qualification run, artifact IDs and SHA-256 digests, Go
-toolchain digests, tracked benchmark inputs, harness fingerprints and effective
-`GODEBUG` defaults. The gate checks the live default-base identity and requires
-the same certificate and exact reviewed source trees. It runs the benchmarks
-again under the checked profile and applies the usual thresholds. Expired
-approval for a different tree or a missing receipt leaves the existing
-unmatched-harness result in place.
+For the reviewed report-package move, use two policy PRs to authorize the
+comparison:
+
+1. Review both source snapshots and install `.github/benchmark-transition.json`
+   version 1 on protected `main`. Record the normalized tree identities and
+   retain the Git objects for both revisions.
+2. Dispatch **Protected report benchmark qualification** from protected `main`
+   with the full report candidate commit SHA. The stable and rolling Linux
+   jobs collect startup and allocation evidence. A fresh job verifies the
+   artifacts and recomputes the results.
+3. Review the results from both profiles in a separate policy PR and update
+   the certificate to version 2. Record the qualification run, artifact IDs and
+   SHA-256 digests, Go toolchain digests, tracked benchmark inputs, harness
+   fingerprints, and effective `GODEBUG` defaults.
+4. Update the report PR to retain the version 2 certificate from protected
+   `main`. The ordinary PR gate checks the live default-base identity, the
+   certificate, and both reviewed source snapshots. It reruns the benchmarks
+   under the checked profile and applies the usual thresholds. A different
+   source snapshot or a missing receipt leaves the comparison invalid.
+
+See the [report startup qualification guide](../scripts/testdata/report_startup/README.md)
+for the hosted measurement and verification details.
 
 On pull requests, if the coverage gate fails, CI posts/updates a PR comment with total coverage and any packages that fell below the per-package minimum.
 The 98% minimum is intentionally enforced in both `Makefile` and CI workflow config for the combined gate and the per-package gate to keep local and CI behavior aligned.
