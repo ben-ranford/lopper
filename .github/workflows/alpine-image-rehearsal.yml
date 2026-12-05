@@ -2,7 +2,7 @@ name: Verify Alpine 3.25 runtime image
 on:
   push:
     branches:
-      - bug/2116-hosted-alpine-image
+      - bug/2116-hosted-alpine-image-d0fe78b3
 permissions:
   contents: read
 jobs:
@@ -23,16 +23,18 @@ jobs:
             machine: aarch64
             digest: sha256:ca854714302d4ae20c984954864dd1e314230ddbf2164d78300429d975f9c306
     env:
-      SUBJECT: 3086b07daf527df09d3a15f42575609d5f2c2a00
+      SUBJECT: d0fe78b3c61fa4af4bf2b9340c2d4a3c314110ba
+      BASE: 72cc88b1a3bf8c44250d603cafbc310cb3f42a4e
       ARCH: ${{ matrix.arch }}
       MACHINE: ${{ matrix.machine }}
       BASE_DIGEST: ${{ matrix.digest }}
-      INDEX_DIGEST: sha256:c0842bd71f735671dfed8716632d34c9774e108e836aaae37b7109f30ad238e1
+      INDEX_DIGEST: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
       IMAGE: lopper-alpine-2116:qualification
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 3086b07daf527df09d3a15f42575609d5f2c2a00
+          ref: d0fe78b3c61fa4af4bf2b9340c2d4a3c314110ba
+          fetch-depth: 2
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - name: Verify source and pull the official Alpine platform manifest
@@ -43,7 +45,9 @@ jobs:
           mkdir -p "$EVIDENCE"
           test "$(uname -m)" = "$MACHINE"
           test "$(git rev-parse HEAD)" = "$SUBJECT"
+          test "$(git rev-parse HEAD^)" = "$BASE"
           test -z "$(git status --porcelain)"
+          git rev-parse HEAD^ > "$EVIDENCE/base.txt"
           git show -s --format='%H %T' > "$EVIDENCE/source.txt"
           git rev-parse HEAD:Dockerfile >> "$EVIDENCE/source.txt"
           alpine=docker.io/library/alpine
@@ -61,7 +65,7 @@ jobs:
         run: |
           docker buildx build --platform "linux/$ARCH" --load --pull --progress plain --file Dockerfile \
             --metadata-file "$EVIDENCE/build-metadata.json" --build-arg VERSION=v1.8.14 \
-            --build-arg "GIT_COMMIT=$SUBJECT" --build-arg BUILD_DATE=2026-12-04T00:00:00Z \
+            --build-arg "GIT_COMMIT=$SUBJECT" --build-arg BUILD_DATE=2026-12-05T00:00:00Z \
             --build-arg BUILD_CHANNEL=release --tag "$IMAGE" . 2>&1 | tee "$EVIDENCE/build.log"
           docker image inspect "$IMAGE" > "$EVIDENCE/image.json"
           jq -e --arg arch "$ARCH" --slurpfile base "$EVIDENCE/alpine-layers.json" '
@@ -95,7 +99,7 @@ jobs:
             test -s /etc/ssl/certs/ca-certificates.crt
           ' > "$EVIDENCE/runtime.txt"
           image_run "$IMAGE" --version > "$EVIDENCE/version.txt"
-          grep -Fx "lopper 1.8.14 (commit $SUBJECT, built 2026-12-04T00:00:00Z, channel release)" "$EVIDENCE/version.txt"
+          grep -Fx "lopper 1.8.14 (commit $SUBJECT, built 2026-12-05T00:00:00Z, channel release)" "$EVIDENCE/version.txt"
           image_run "$IMAGE" --help > "$EVIDENCE/help.txt"
           grep -Fi 'analyse' "$EVIDENCE/help.txt"
           readonly mount="type=bind,source=$fixture,destination=/repo,readonly"
