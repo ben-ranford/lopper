@@ -488,9 +488,9 @@ head_output_tmp=$(mktemp);
 bench_packages_tmp=$(mktemp);
 bench_definitions_tmp=$(mktemp);
 base_definitions_tmp="$bench_dir/base-definitions.tsv";
-cleanup_benchmark() {
-	bench_status=$?;
-	bench_cleanup_failed=0;
+bench_cleanup_failed=0;
+trap '
+	set -- "$?";
 	trap - EXIT INT TERM;
 	(unset GIT_INDEX_FILE; git worktree remove --force "$base_tree" >/dev/null 2>&1 || true; git worktree remove --force "$bench_dir/head" >/dev/null 2>&1 || true);
 	# Go makes downloaded module directories read-only. Only reopen directories
@@ -500,10 +500,9 @@ cleanup_benchmark() {
 	fi;
 	rm -rf "$bench_dir" || bench_cleanup_failed=1;
 	rm -f "$base_output_tmp" "$head_output_tmp" "$bench_packages_tmp" "$bench_definitions_tmp" || bench_cleanup_failed=1;
-	if [ "$bench_status" -ne 0 ]; then exit "$bench_status"; fi;
+	if [ "$1" -ne 0 ]; then exit "$1"; fi;
 	exit "$bench_cleanup_failed";
-};
-trap cleanup_benchmark EXIT;
+' EXIT;
 trap 'exit 130' INT;
 trap 'exit 143' TERM;
 head_tree="$PWD";
