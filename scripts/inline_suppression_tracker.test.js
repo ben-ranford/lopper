@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
@@ -723,10 +723,12 @@ const nestedCaseSubstitution = '$(\ncase b in\na)\ncase b in\nb) :;;\nesac\n;;\n
 
 test('here-document classification follows ordinary Bash data and command substitution', () => {
   const marker = '#no' + 'lint';
+  // Paired case arms also parse inside command substitutions in macOS Bash 3.2.
+  const pairedCase = nestedCaseSubstitution.replace(/^(?=[ab]\))/gm, '(');
   const cases = [
-    [`cat <<END\n${nestedCaseSubstitution}END\n`, 'hello\n', [9]],
-    [`cat <<END\n$(\nchoose() { case b in\na) :;;\nb) printf hello; ${marker}\n;;\nesac; }\nchoose\n)\nEND\n`, 'hello\n', [5]],
-    [`cat <<'END'\n${nestedCaseSubstitution}END\n`, nestedCaseSubstitution, []],
+    [`cat <<END\n${pairedCase}END\n`, 'hello\n', [9]],
+    [`cat <<END\n$(\nchoose() { case b in\n(a) :;;\n(b) printf hello; ${marker}\n;;\nesac; }\nchoose\n)\nEND\n`, 'hello\n', [5]],
+    [`cat <<'END'\n${pairedCase}END\n`, pairedCase, []],
     [`cat <<'DOC'\ntext;${marker}\nraw ' "\nDOC\n:${' '}${marker}\n`, `text;${marker}\nraw ' "\n`, [5]],
     [`cat <<DOC\ntext;${marker}\n$(\nprintf sub; ${marker}\n)\nDOC\n`, `text;${marker}\nsub\n`, [4]],
     [`cat <<DOC\n$(\nprintf sub; # explanation ${marker}\n)\nDOC\n`, "sub\n", [3]],
@@ -772,7 +774,7 @@ test('keyword function heredocs keep evidence and ordinary data controls', () =>
     input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
   });
   const marker = '#no' + 'lint';
-  const render = '$(\nfunction render { case b in\na) :;;\nb) printf ready; # ordinary comment\n;;\nesac; }; render\n)\n';
+  const render = '$(\nfunction render { case b in\n(a) :;;\n(b) printf ready; # ordinary comment\n;;\nesac; }; render\n)\n';
   const literal = 'function render { :; } # ordinary comment\n';
   for (const [source, stdout, rows] of [
     ['cat <<END\n' + render + 'END\n', 'ready\n', [5]],
@@ -873,20 +875,27 @@ test('here-document bodies begin at the newline of their owning command', () => 
 
 test('case terminators and extended patterns retain physical comments in a here-document', () => {
   const marker = '#no' + 'lint';
-  const laterArm = `b) printf hello; ${marker}\n;;\nesac\n)\nEND\n`;
+  const laterArm = `(b) printf hello; ${marker}\n;;\nesac\n)\nEND\n`;
+  const env = { ...process.env, BASH_ENV: '', ENV: '', LC_ALL: 'C' };
+  const bashMajor = Number(execFileSync('bash', ['--noprofile', '--norc', '-c', 'echo "${BASH_VERSINFO[0]}"'], { env }));
   const examples = [
-    [`cat <<END\n$(\ncase a in\na) : ;&\n${laterArm}`, 5, false],
-    [`cat <<END\n$(\ncase b in\nb) : ;;&\n${laterArm}`, 5, false],
-    [`shopt -s extglob\ncat <<END\n$(\ncase b in\n@(a|c)) :;;\n${laterArm}`, 6, true],
-    [`cat <<END\n$(\ntime case b in\na) :;;\n${laterArm}`, 5, true],
-    [`cat <<END\n$(\ntime -p case b in\na) :;;\n${laterArm}`, 5, true],
-    ['cat <<END\n$(\ntime ' + '\\' + `\n -p case b in\na) :;;\n${laterArm}`, 6, true],
+    [`cat <<END\n$(\ncase a in\n(a) : ;&\n${laterArm}`, 5, false, true],
+    [`cat <<END\n$(\ncase b in\n(b) : ;;&\n${laterArm}`, 5, false, true],
+    [`shopt -s extglob\ncat <<END\n$(\ncase b in\n(@(a|c)) :;;\n${laterArm}`, 6, true],
+    [`cat <<END\n$(\ntime case b in\n(a) :;;\n${laterArm}`, 5, true],
+    [`cat <<END\n$(\ntime -p case b in\n(a) :;;\n${laterArm}`, 5, true],
+    ['cat <<END\n$(\ntime ' + '\\' + `\n -p case b in\n(a) :;;\n${laterArm}`, 6, true],
     [`cat <<END\n$(\ntime printf hello; ${marker}\n)\nEND\n`, 3, false],
   ];
-  for (const [source, line, incomplete] of examples) {
-    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
-      input: source, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, BASH_ENV: '', ENV: '' },
-    }), 'hello\n');
+  for (const [source, line, incomplete, needsFallthrough] of examples) {
+    const native = spawnSync('bash', ['--noprofile', '--norc'], { input: source, encoding: 'utf8', env });
+    assert.equal(native.status, 0, native.stderr);
+    if (needsFallthrough && bashMajor < 4) {
+      assert.match(native.stderr, /syntax error near unexpected token .&/);
+      assert.equal(native.stdout, '\n');
+    } else {
+      assert.equal(native.stdout, 'hello\n', native.stderr);
+    }
     assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), [line]);
     assert.equal(testables.scanShellHereDocuments(testables.splitPhysicalLines(source)).incomplete, incomplete);
     assert.deepEqual(testables.scanFullFileMarkers(source.replace('cat <<END', "cat <<'END'"), 'build.sh'), []);
@@ -896,12 +905,12 @@ test('case terminators and extended patterns retain physical comments in a here-
 test('process substitutions cannot authorize heredoc masking, unlike known subshell groups', () => {
   const marker = '#no' + 'lint';
   const start = 'cat <<END\n$(\n';
-  const pattern = 'case b in\na) :;;\n';
+  const pattern = 'case b in\n(a) :;;\n';
   const close = '\n;;\nesac\n)\n';
   const cases = [
-    [start + 'cat <(\n' + pattern + `b) printf hello; ${marker}` + close + ')\nEND\n', true],
-    [start + 'printf hello > >(\n' + pattern + `b) cat; ${marker}` + close + 'wait\n)\nEND\n', true],
-    [start + '(\n' + pattern + `b) printf hello; ${marker}` + close + ')\nEND\n', false],
+    [start + 'cat <(\n' + pattern + `(b) printf hello; ${marker}` + close + ')\nEND\n', true],
+    [start + 'printf hello > >(\n' + pattern + `(b) cat; ${marker}` + close + 'wait\n)\nEND\n', true],
+    [start + '(\n' + pattern + `(b) printf hello; ${marker}` + close + ')\nEND\n', false],
   ];
   for (const [source, incomplete] of cases) {
     assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
