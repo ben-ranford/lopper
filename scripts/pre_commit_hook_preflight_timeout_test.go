@@ -443,8 +443,12 @@ func withoutHardLinksEnv(t *testing.T) []string {
 
 func TestHooksInstallFallbackActivationFailureRetainsHook(t *testing.T) {
 	fixture := newPreflightTimeoutFixture(t, "hooks-install")
-	writeFile(t, fixture.configPath+".lock", "")
-	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-install", withoutHardLinksEnv(t)...)
+	// Let initial preflight finish. Git becomes busy when the filesystem declines
+	// the hard link, so activation fails after the fallback publishes the copy.
+	shimDir := t.TempDir()
+	writeFileMode(t, filepath.Join(shimDir, "ln"), "#!/bin/sh\n: > .git/config.lock\nexit 1\n", 0o755)
+	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-install",
+		"PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err == nil {
 		t.Fatalf("activation unexpectedly succeeded: %s", output)
 	}

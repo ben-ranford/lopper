@@ -64,6 +64,32 @@ func TestHooksConcurrentRefreshKeepsCompleteGenerations(t *testing.T) {
 	}
 }
 
+func TestInitialHookCleanupRetainsPublishedGeneration(t *testing.T) {
+	repo := newHookFixture(t)
+	originalDir := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+	original := filepath.Join(originalDir, "pre-commit")
+	originalContents := readFile(t, original)
+	temporary := filepath.Join(originalDir, "pre-commit.fixture")
+	if err := os.Link(original, temporary); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(repo, ".githooks", "pre-commit"), "#!/bin/sh\necho refreshed\n", 0o755)
+	runCommand(t, repo, "make", "hooks-install")
+	current := testutil.GitOutput(t, repo, "config", "--get", "core.hooksPath")
+	if current == originalDir {
+		t.Fatal("expected a new hook generation")
+	}
+
+	runCommand(t, repo, "sh", "-c",
+		`. ./scripts/hook-config-preflight.sh && rollback_initial_hook "$1" "$2"`, "sh", original, temporary)
+	if got := readFile(t, original); got != originalContents {
+		t.Fatal("initial hook changed during cleanup")
+	}
+	if got := strings.TrimSpace(runCommand(t, repo, "git", "hook", "run", "pre-commit")); got != "refreshed" {
+		t.Fatalf("current hook output = %q, want refreshed", got)
+	}
+}
+
 func TestHooksRefreshAfterRelativeConfigInclude(t *testing.T) {
 	t.Parallel()
 	repo := newHookFixture(t)
