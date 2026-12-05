@@ -205,6 +205,14 @@ def cleanup_legacy(managed, expected):
             pass
 
 
+def guard_legacy_cleanup(expected):
+    managed = common_directory() / "lopper-hooks"
+    if expected is None:
+        print(legacy_cleanup_token(managed))
+    else:
+        cleanup_legacy(managed, expected)
+
+
 def stage_activation(candidate, selected):
     scoped = git("config", "--null", "--show-scope", "--get", KEY, missing_ok=True)
     if scoped is not None and scoped.partition(b"\0")[0] in (b"worktree", b"command"):
@@ -329,7 +337,6 @@ def main():
     remove = actions.add_parser("uninstall")
     remove.add_argument("--local", required=True)
     cleanup = actions.add_parser("cleanup-legacy")
-    cleanup.add_argument("--managed-dir", required=True, type=Path)
     cleanup.add_argument("--expected")
     args = parser.parse_args()
     for name in ("SIGHUP", "SIGINT", "SIGTERM"):
@@ -340,10 +347,8 @@ def main():
             print(refresh(args.local, args.effective))
         elif args.action == "uninstall":
             uninstall(args.local)
-        elif args.expected is None:
-            print(legacy_cleanup_token(args.managed_dir))
         else:
-            cleanup_legacy(args.managed_dir, args.expected)
+            guard_legacy_cleanup(args.expected)
     except (RefreshError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"Unable to {args.action} managed hook: {exc}", file=sys.stderr)
         return 128 + CANCELLED if CANCELLED else 1

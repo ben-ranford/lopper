@@ -226,12 +226,13 @@ else
 	managed_dir=$common_dir/lopper-hooks
 fi
 [ -d "$managed_dir" ] && [ ! -L "$managed_dir" ] || exit 0
-if [ "$guard_legacy" -eq 1 ]; then
-	legacy_helper=${script%/*}/refresh-hook-snapshot.py
-	legacy_token=$(run_preflight_git python3 -B "$legacy_helper" cleanup-legacy --managed-dir "$managed_dir") || exit 0
-fi
 source_common_dir=$(run_preflight_git git rev-parse --path-format=absolute --git-common-dir && printf x) || exit 0
 source_common_dir=${source_common_dir%x}; source_common_dir=${source_common_dir%?}
+if [ "$guard_legacy" -eq 1 ]; then
+	[ "$managed_dir" = "$source_common_dir/lopper-hooks" ] || exit 0
+	legacy_helper=${script%/*}/refresh-hook-snapshot.py
+	legacy_token=$(run_preflight_git python3 -B "$legacy_helper" cleanup-legacy) || exit 0
+fi
 LOPPER_CLEANUP_SOURCE_COMMON_DIR=$source_common_dir
 export LOPPER_CLEANUP_SOURCE_COMMON_DIR
 inventory=$(mktemp) || exit 0
@@ -258,7 +259,7 @@ if [ -n "$requested_common_dir" ] && [ -n "$requested_git_dir" ] && [ "$(file_id
 	[ -n "$alternate_inspected" ] || exit 0
 fi
 if [ "$guard_legacy" -eq 1 ]; then
-	run_preflight_git python3 -B "$legacy_helper" cleanup-legacy --managed-dir "$managed_dir" --expected "$legacy_token" || :
+	run_preflight_git python3 -B "$legacy_helper" cleanup-legacy --expected "$legacy_token" || :
 	exit 0
 fi
 # Never recursively delete the directory or remove unexpected user-owned files.
