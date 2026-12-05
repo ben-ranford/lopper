@@ -1,5 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
 const { test } = require('node:test');
 const { join } = require('node:path');
 const { syncComment } = require('../../../.github/actions/sync-pr-comment/sync.cjs');
@@ -61,6 +63,56 @@ test('disabled reports remove all matches without reading a body file', async ()
   const f = fixture([[bot(3)], [bot(4)]]);
   await f.run({ COMMENT_ENABLED: 'false', COMMENT_BODY_FILE: '' });
   assert.deepEqual(f.calls, [['delete', { ...repo, comment_id: 3 }], ['delete', { ...repo, comment_id: 4 }]]);
+});
+
+test('matches only bot comments with the exact marker on their first line', async () => {
+  const otherReports = [
+    { ...bot(1), body: '<!-- other report -->\n`' + marker + '`' },
+    { ...bot(2), body: '<!-- other report -->\n' + marker },
+    { ...bot(3), body: marker + ' suffix\nOther report.' },
+    { ...bot(4), body: ' ' + marker },
+    { ...bot(5), body: marker + '\rOther report.' },
+  ];
+  const marked = [{ ...bot(6), body: marker }, { ...bot(7), body: marker + '\r\nReport.' }, bot(8)];
+  const enabled = fixture([otherReports, marked]);
+  await enabled.run();
+  assert.deepEqual(enabled.calls, [
+    ['update', { ...repo, comment_id: 6, body }],
+    ['delete', { ...repo, comment_id: 7 }],
+    ['delete', { ...repo, comment_id: 8 }],
+  ]);
+
+  const disabled = fixture([otherReports, marked]);
+  await disabled.run({ COMMENT_ENABLED: 'false' });
+  assert.deepEqual(disabled.calls, marked.map(({ id }) => ['delete', { ...repo, comment_id: id }]));
+});
+
+test('requires the outgoing marker to fill the first line', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'marked-comment-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'body.md');
+  for (const outgoing of ['`' + marker + '`', 'Heading\n' + marker, marker + ' suffix\nReport.', marker + '\rReport.']) {
+    await writeFile(file, outgoing);
+    const f = fixture([[bot(1)]]);
+    await assert.rejects(f.run({ COMMENT_BODY_FILE: file }), { message: 'The comment body must start with its marker on a line of its own' });
+    assert.deepEqual(f.calls, []);
+  }
+  for (const outgoing of [marker, marker + '\nReport.', marker + '\r\nReport.']) {
+    await writeFile(file, outgoing);
+    const f = fixture([[bot(1)]]);
+    await f.run({ COMMENT_BODY_FILE: file });
+    assert.deepEqual(f.calls, [['update', { ...repo, comment_id: 1, body: outgoing }]]);
+  }
+});
+
+test('rejects multiline markers even when publishing is disabled', async () => {
+  for (const invalid of [marker + '\nReport.', marker + '\rReport.', marker + '\r\nReport.']) {
+    const f = fixture([[bot(1)]]);
+    await assert.rejects(f.run({ COMMENT_MARKER: invalid, COMMENT_ENABLED: 'false' }), {
+      message: 'The comment marker must be a single line',
+    });
+    assert.deepEqual(f.calls, []);
+  }
 });
 
 test('checks current pull state immediately before create, update and each deletion', async () => {

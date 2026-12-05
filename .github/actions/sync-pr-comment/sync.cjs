@@ -8,17 +8,24 @@ function booleanInput(value, name) {
   throw new Error(`Invalid ${name} input`);
 }
 
+function hasMarkerOnFirstLine(body, marker) {
+  return body === marker || body.startsWith(marker + '\n') || body.startsWith(marker + '\r\n');
+}
+
 async function readInputs(inputs) {
   const pullNumber = Number(inputs.COMMENT_PULL_NUMBER);
   if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) {
     throw new Error('Invalid pull request number');
   }
   const marker = inputs.COMMENT_MARKER;
-  if (!marker?.trim()) throw new Error('A comment marker is required');
+  if (typeof marker !== 'string' || !marker.trim()) throw new Error('A comment marker is required');
+  if (/[\r\n]/.test(marker)) throw new Error('The comment marker must be a single line');
   const enabled = booleanInput(inputs.COMMENT_ENABLED, 'enabled');
   const checkOpen = booleanInput(inputs.COMMENT_CHECK_OPEN, 'check-open');
   const body = enabled ? await readFile(inputs.COMMENT_BODY_FILE, 'utf8') : '';
-  if (enabled && !body.includes(marker)) throw new Error('The comment body is missing its marker');
+  if (enabled && !hasMarkerOnFirstLine(body, marker)) {
+    throw new Error('The comment body must start with its marker on a line of its own');
+  }
 
   return { pullNumber, marker, enabled, checkOpen, body };
 }
@@ -34,7 +41,7 @@ async function isPullOpen(github, repo, pullNumber, info) {
 async function matchingComments(github, issue, marker) {
   const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
   return comments.filter(comment =>
-    comment.user?.type === 'Bot' && typeof comment.body === 'string' && comment.body.includes(marker)
+    comment.user?.type === 'Bot' && typeof comment.body === 'string' && hasMarkerOnFirstLine(comment.body, marker)
   );
 }
 
