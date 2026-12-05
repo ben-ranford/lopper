@@ -35,7 +35,8 @@ REPORT_INPUT_PATHS = ("go.mod", "go.sum", "internal/report/format_bench_test.go"
 REPORT_GO_PROFILE = {
     "GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64",
     "GOHOSTOS": "linux", "GOHOSTARCH": "amd64", "GOAMD64": "v1",
-    "CGO_ENABLED": "1", "GOENV": "off", "GOWORK": "off", "GOEXPERIMENT": "",
+    # With GOENV=off, go env reports an empty configuration-file path.
+    "CGO_ENABLED": "1", "GOENV": "", "GOWORK": "off", "GOEXPERIMENT": "",
     "GOFLAGS": "-buildvcs=false -mod=readonly", "GOTOOLCHAIN": "local",
 }
 REPORT_LINKER_FLAGS = {

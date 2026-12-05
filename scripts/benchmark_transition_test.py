@@ -216,6 +216,20 @@ class BenchmarkTransitionTest(unittest.TestCase):
         self.assertEqual(set(receipt["report_inputs"]), set(transition.REPORT_INPUT_PATHS))
         self.assertNotIn("approved", receipt)
 
+    def test_report_profile_checks_the_disabled_go_configuration_file(self):
+        base, head, _ = self.install_certificate()
+        for configured, allowed in (("off", True), (str(self.repo / "goenv"), False)):
+            with self.subTest(configured=configured):
+                observed = json.loads(subprocess.check_output(
+                    ["go", "env", "-json", "GOENV"], cwd=self.repo,
+                    env=dict(self.environment, GOENV=configured, GOTOOLCHAIN="local"), text=True,
+                ))
+                profile = json.dumps({**transition.REPORT_GO_PROFILE, **observed})
+                result = self.report_inputs(base, head, **{"base-go-profile": profile, "head-go-profile": profile})
+                self.assertEqual(result.returncode, 0 if allowed else 2, result.stderr)
+                if not allowed:
+                    self.assertIn("unsupported report benchmark Go profile", result.stderr)
+
     def test_report_inputs_rejects_profile_and_workload_mismatches(self):
         base, head, _ = self.install_certificate()
         for key, value, diagnostic in (
