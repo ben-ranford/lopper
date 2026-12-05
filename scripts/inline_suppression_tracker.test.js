@@ -648,6 +648,7 @@ test('distinguishes shell expansion closers from comment boundaries across diff 
     ["value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true, "build.ksh"],
     ["value=$(:; time -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true, "build.bash"],
     ["value=$(time \\\n -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true, "build.sh"],
+    ["", "value=$(time -p case x in literal)#", "", false, "build.zsh"],
     ["", "value=$(command time printf %s case)#", "", false, "build.bash"],
     ["", "value=$(\"time\" printf %s case)#", "", false, "build.sh"],
     ["", "value=$(time case x in x) :;; esac)#", "", false, "build.zsh"],

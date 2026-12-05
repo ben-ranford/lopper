@@ -10,6 +10,7 @@ const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_BATCH_BLOBS = 50;
 const MAX_BATCH_BYTES = 4 * 1024 * 1024;
 const SHA = /^[a-f0-9]{40}$/;
+const SHELL_FILENAME = /\.(?:ba|k|z)?sh$/i;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 // Ordinary Markdown/legal documents are treated as documentation. Arbitrary
 // text/golden/testdata paths do not establish inert fixture provenance.
@@ -200,7 +201,7 @@ async function fetchBlobs({ github, owner, repo, entries }) {
 }
 
 function shellFile(path, content) {
-  return /\.(?:ba|k|z)?sh$/i.test(path) || path.startsWith('.githooks/') || /^#![^\n]*\b(?:ba|k|z)?sh\b/.test(content);
+  return SHELL_FILENAME.test(path) || path.startsWith('.githooks/') || /^#![^\n]*\b(?:ba|k|z)?sh\b/.test(content);
 }
 
 // Even well-formed shell input may be executable in the program that consumes
@@ -518,9 +519,9 @@ function supportedBinaryData(path, body) {
 }
 
 function sourceMarkerLines(content, path, shell) {
-  const { prepared, ambiguous } = shell ? auditShellHereDocuments(content, path) : { prepared: content, ambiguous: [] };
+  const scannerPath = shell && !SHELL_FILENAME.test(path) ? `${path}.sh` : path;
+  const { prepared, ambiguous } = shell ? auditShellHereDocuments(content, scannerPath) : { prepared: content, ambiguous: [] };
   const normalized = normalizeMarkers(prepared, path);
-  const scannerPath = shell ? `${path}.sh` : path;
   if (shell || !tracker.usesLexicalCommentScan(path)) {
     return new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell), ...ambiguous]);
   }

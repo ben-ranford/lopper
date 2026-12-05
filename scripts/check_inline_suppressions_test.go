@@ -1370,6 +1370,7 @@ func shellFileBoundaryCases() []namedShellBoundary {
 		namedShellBoundary{"build.ksh", shellBoundaryCase{"timed group", "value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true}},
 		namedShellBoundary{"build.bash", shellBoundaryCase{"timed pipeline", "value=$(:; time -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true}},
 		namedShellBoundary{"build.sh", shellBoundaryCase{"continued timing option", "value=$(time \\\n -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"unrecognized timing option", "", "value=$(time -p case x in literal)#", "", false}},
 		namedShellBoundary{"build.bash", shellBoundaryCase{"external time", "", "value=$(command time printf %s case)#", "", false}},
 		namedShellBoundary{"build.sh", shellBoundaryCase{"quoted time", "", "value=$(\"time\" printf %s case)#", "", false}},
 		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed command suffix", "", "value=$(time case x in x) :;; esac)#", "", false}},
