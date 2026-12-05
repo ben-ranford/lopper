@@ -642,7 +642,7 @@ jobs:
 
   publish-pr-reports:
     needs: verify
-    if: ${{ always() && github.event_name == 'pull_request' && needs.verify.outputs.pr_report_artifact_id != '' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.verify.outputs.pr_report_artifact_id != '' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -1652,7 +1652,7 @@ jobs:
           "${LOPPER_PROOF_GO}" run ./tools/regressionproof --repo . --body-file "$PR_BODY_FILE" --title "$PR_TITLE" --base-sha "$PR_BASE_SHA" --regression-exempt-label "$PR_REGRESSION_EXEMPT_LABEL" --target-os darwin
 
   verify:
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     needs: [verify-checks, verify-tests, regression-proof-windows, regression-proof-darwin, native-windows-hook-cleanup, action-windows-provider-proof]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -2711,7 +2711,7 @@ jobs:
 
   verify-rolling:
     name: verify (rolling)
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     needs: [verify-rolling-checks, verify-rolling-tests, native-windows-hook-cleanup]
     runs-on: ubuntu-latest
     permissions: {}

@@ -170,7 +170,7 @@ func TestCIWorkflowIsolatesPRPublicationCredentials(t *testing.T) {
 		"pull-requests": "write",
 	})
 	assertWorkflowStringValues(t, []workflowStringValue{
-		{label: "PR report publication guard", got: publication.If, want: "${{ always() && github.event_name == 'pull_request' && needs.verify.outputs.pr_report_artifact_id != '' }}"},
+		{label: "PR report publication guard", got: publication.If, want: "${{ !cancelled() && github.event_name == 'pull_request' && needs.verify.outputs.pr_report_artifact_id != '' }}"},
 	})
 	assertWorkflowJobEnvEmpty(t, publication, "PR report publication")
 	assertWorkflowJobOmitsCheckout(t, publication, "PR report publication")
