@@ -467,25 +467,26 @@ Memory benchmark approval:
 - Regressions are still blocked unless a maintainer applies the `memory-approved` label.
 - Newly added benchmarks are reported but not gated until the same benchmark name exists on both the base and head refs, which keeps first-rollout noise manageable.
 
-For the reviewed report-package move, use two policy PRs to authorize the
-comparison:
+The report-package move needs two policy PRs.
 
-1. Review both source snapshots and install `.github/benchmark-transition.json`
-   version 1 on protected `main`. Record the normalized tree identities and
-   retain the Git objects for both revisions.
-2. Dispatch **Protected report benchmark qualification** from protected `main`
-   with the full report candidate commit SHA. The stable and rolling Linux
-   jobs collect startup and allocation evidence. A fresh job verifies the
-   artifacts and recomputes the results.
-3. Review the results from both profiles in a separate policy PR and update
-   the certificate to version 2. Record the qualification run, artifact IDs and
-   SHA-256 digests, Go toolchain digests, tracked benchmark inputs, harness
-   fingerprints, and effective `GODEBUG` defaults.
-4. Update the report PR to retain the version 2 certificate from protected
-   `main`. The ordinary PR gate checks the live default-base identity, the
-   certificate, and both reviewed source snapshots. It reruns the benchmarks
-   under the checked profile and applies the usual thresholds. A different
-   source snapshot or a missing receipt leaves the comparison invalid.
+1. Review both source snapshots. In the first policy PR, record their normalized
+   tree identities in `.github/benchmark-transition.json` version 1 and merge it
+   into protected `main`.
+2. Rebase the report PR onto that merge. Verify that it retains the version 1
+   certificate and the reviewed report tree. Keep this commit on a separate
+   branch so it remains reachable when the report PR moves again. Dispatch
+   **Protected report benchmark qualification** from that `main` revision with
+   the full report commit SHA.
+3. Review the authenticated stable and rolling artifacts and the results from
+   the independent verifier. In the second policy PR, update the certificate to
+   version 2. Keep both normalized tree identities. Record the measured commit
+   SHAs, run and artifact IDs, artifact and toolchain digests, runner profiles,
+   tracked workload inputs, harness fingerprints and effective `GODEBUG` defaults.
+4. Rebase the report PR onto the merged version 2 certificate. Keep the branch
+   from step 2. Check that ordinary PR CI reports the protected qualification
+   on both channels and passes the usual allocation thresholds. A change to
+   either tracked tree outside the certificate requires fresh source review and
+   qualification. A changed runner profile requires fresh measurements.
 
 See the [report startup qualification guide](../scripts/testdata/report_startup/README.md)
 for the hosted measurement and verification details.
