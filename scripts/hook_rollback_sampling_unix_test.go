@@ -62,13 +62,18 @@ func rollbackSnapshot(ctx context.Context, pid int, tmpDir, attempts string) str
 	} else {
 		result.WriteString("rollback attempts: unavailable\n")
 	}
+	appendRollbackWatchdogState(&result, tmpDir)
+	return result.String()
+}
+
+func appendRollbackWatchdogState(result *strings.Builder, tmpDir string) {
 	dirs, _ := filepath.Glob(filepath.Join(tmpDir, "lopper-hooks-preflight.*"))
 	for i, dir := range dirs[:min(len(dirs), 5)] {
 		info, err := os.Lstat(dir)
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		fmt.Fprintf(&result, "preflight directory %d:\n", i+1)
+		fmt.Fprintf(result, "preflight directory %d:\n", i+1)
 		for _, marker := range []string{
 			"active", "ready", "start", "watchdog-ready", "cancelled", "expired", "pending", "result",
 			"runner-pid", "expected-job", "running-jobs", "supervisor-jobs", "launch-error",
@@ -78,18 +83,17 @@ func rollbackSnapshot(ctx context.Context, pid int, tmpDir, attempts string) str
 			if err != nil {
 				continue
 			}
-			fmt.Fprintf(&result, "  %s age=%s", marker, time.Since(info.ModTime()).Round(time.Millisecond))
+			fmt.Fprintf(result, "  %s age=%s", marker, time.Since(info.ModTime()).Round(time.Millisecond))
 			switch marker {
 			case "runner-pid", "expected-job", "running-jobs":
 				values := strings.Fields(readRollbackMarker(path))
 				if len(values) != 0 && strings.Trim(strings.Join(values, ""), "0123456789") == "" {
-					fmt.Fprintf(&result, " pids=%s", strings.Join(values, " "))
+					fmt.Fprintf(result, " pids=%s", strings.Join(values, " "))
 				}
 			}
 			result.WriteByte('\n')
 		}
 	}
-	return result.String()
 }
 
 func appendRollbackProcessTree(result *strings.Builder, output string, pid int) {
