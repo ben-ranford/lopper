@@ -405,8 +405,7 @@ jobs:
                   "_Untrusted pull-request output is sanitized before Markdown rendering._",
                   "",
                   sanitized,
-                  "",
-              ])
+              ]).rstrip()
               destination = rendered_dir / destination_name
               with destination.open("x", encoding="utf-8", newline="\n") as handle:
                   handle.write(body)

@@ -491,6 +491,9 @@ func assertTrustedCommentBody(t *testing.T, renderedDir string, tt trustedCommen
 		t.Fatalf("read rendered %s: %v", tt.source, err)
 	}
 	body := string(bodyBytes)
+	if body != strings.TrimSpace(body) {
+		t.Fatalf("rendered %s would publish trailing whitespace", tt.source)
+	}
 	assertTrustedCommentIdentity(t, body, tt)
 	assertTrustedCommentSanitization(t, body, tt.source)
 	if len(bodyBytes) > 60_000 {
