@@ -75,6 +75,8 @@ interface ExtensionApi {
 export type RefreshTrigger = "command" | "auto-save" | "workspace-trust" | "initial" | "config-change" | "api";
 type AnalysisSource = "fresh" | "cache";
 
+const unavailableWorkspaceMessage = "The selected workspace folder is unavailable for Lopper.";
+
 export interface RefreshWorkspaceOptions {
   folder?: vscode.WorkspaceFolder;
   revealErrors?: boolean;
@@ -359,18 +361,24 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     const forceFresh = options.forceFresh ?? false;
     const trigger = options.trigger ?? "command";
     if (!folder) {
-      if ((vscode.workspace.workspaceFolders ?? []).length === 0) {
+      const folders = vscode.workspace.workspaceFolders ?? [];
+      if (folders.length === 0) {
         this.updateStatus("Lopper: no workspace", "Open a folder to analyse with Lopper.");
         if (revealErrors) {
           await vscode.window.showInformationMessage("Open a folder before running Lopper diagnostics.");
+        }
+      } else if (trigger === "command" && folders.every((listed) => !this.isWorkspaceFolderPresent(listed))) {
+        for (const listed of folders) {
+          this.clearUnavailableWorkspace(listed);
+        }
+        if (revealErrors) {
+          await vscode.window.showInformationMessage(unavailableWorkspaceMessage);
         }
       }
       return;
     }
     if (!this.isWorkspaceFolderPresent(folder)) {
-      this.output.appendLine(`[refresh:skipped] ${folder.name} no longer exists in the workspace`);
-      this.invalidateWorkspaceSession(folder, "workspace folder unavailable");
-      this.clearWorkspaceDiagnostics(folder);
+      this.clearUnavailableWorkspace(folder);
       return;
     }
 
@@ -628,6 +636,16 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     this.refreshSessions.bumpInputVersion(workspaceKey);
     this.abortWorkspaceRefreshes(workspaceKey, reason);
     this.output.appendLine(`[refresh:invalidate] ${folder.name}: ${reason}`);
+  }
+
+  private clearUnavailableWorkspace(folder: vscode.WorkspaceFolder): void {
+    const workspaceKey = folder.uri.toString();
+    this.clearRefreshTimer(workspaceKey);
+    this.invalidateWorkspaceSession(folder, "workspace folder unavailable");
+    this.clearWorkspaceDiagnostics(folder);
+    this.analysisByWorkspace.delete(workspaceKey);
+    this.successfulStatusByWorkspace.delete(workspaceKey);
+    this.explorer.refresh();
   }
 
   private isCurrentRefresh(workspaceKey: string, runId: number, inputVersion: number): boolean {
@@ -1172,10 +1190,16 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
       await this.refreshWorkspace({ ...options, trigger: "command" });
       return;
     }
-    const folder = await this.resolveDependencyWorkspaceFolder(folderPath);
+    const folder = findWorkspaceFolder(folderPath);
     if (folder) {
       await this.refreshWorkspace({ ...options, folder, trigger: "command" });
+      return;
     }
+    const listed = vscode.workspace.workspaceFolders?.find((item) => path.relative(item.uri.fsPath, folderPath) === "");
+    if (listed) {
+      this.clearUnavailableWorkspace(listed);
+    }
+    await vscode.window.showInformationMessage(unavailableWorkspaceMessage);
   }
 
   private async resolveDependencyWorkspaceFolder(
@@ -1184,7 +1208,7 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
   ): Promise<vscode.WorkspaceFolder | undefined> {
     const folder = folderPath === undefined ? await this.resolveWorkspaceFolder() : findWorkspaceFolder(folderPath);
     if (!folder) {
-      const message = folderPath === undefined ? missingFolderMessage : "The selected workspace folder is unavailable for Lopper.";
+      const message = folderPath === undefined ? missingFolderMessage : unavailableWorkspaceMessage;
       if (message) {
         await vscode.window.showInformationMessage(message);
       }
