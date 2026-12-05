@@ -1366,6 +1366,18 @@ func shellFileBoundaryCases() []namedShellBoundary {
 		cases = append(cases, namedShellBoundary{"build.sh", tc})
 	}
 	return append(cases,
+		namedShellBoundary{"build.bash", shellBoundaryCase{"input process result", "", "value=<(printf selected)#", "", false}},
+		namedShellBoundary{"build.ksh", shellBoundaryCase{"output process result", "", "value=>(cat)#", "", false}},
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"nested process result", "value=$(printf \"%s\" <(\nprintf selected\n", "))#", "", false}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"comment inside process", "value=<(\n", "printf selected;#", ")\n", true}},
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"quoted syntax", "", "printf \"%s\" \"<(data)\" ;#", "", true}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"escaped syntax", "", "printf \"%s\" \\<\\(data\\) ;#", "", true}},
+		namedShellBoundary{"build.sh", shellBoundaryCase{"shell with Bash shebang", "#!/usr/bin/env bash\n", "value=<(printf selected)#", "", false}},
+		namedShellBoundary{"build.sh", shellBoundaryCase{"plain sh grouping", "#!/bin/sh\n", "(printf selected)#", "", true}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"bash case retry", "value=$(case x in other) :;;&\n", "(x)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh case fallthrough", "value=$(case x in other) :;&\n", "(x)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"zsh case retry", "value=$(case x in other) :;|\n", "x)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"bash case suffix", "", "value=$(case x in (other) :;;& (x) printf selected;; esac)#", "", false}},
 		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed case", "value=$(time case choice in\n", "choice)#", "printf selected;; esac)\n", true}},
 		namedShellBoundary{"build.ksh", shellBoundaryCase{"timed group", "value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true}},
 		namedShellBoundary{"build.bash", shellBoundaryCase{"timed pipeline", "value=$(:; time -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true}},
