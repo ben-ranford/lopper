@@ -630,6 +630,7 @@ func TestInstallScriptRejectsUnsafeVersion(t *testing.T) {
 func TestActionScriptsAvoidEval(t *testing.T) {
 	root := repoRoot(t)
 	for _, rel := range []string{
+		filepath.Join("scripts", "github-action", "common.sh"),
 		filepath.Join("scripts", "github-action", "install-lopper.sh"),
 		filepath.Join("scripts", "github-action", "run-lopper.sh"),
 	} {
