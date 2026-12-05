@@ -1,5 +1,14 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
+
+export function canonicalizeWorkspaceDirectory(workspaceRoot: string): string | undefined {
+  try {
+    const canonicalRoot = realpathSync.native(path.resolve(workspaceRoot));
+    return statSync(canonicalRoot, { throwIfNoEntry: false })?.isDirectory() ? canonicalRoot : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function canonicalizeExistingPath(targetPath: string): string | undefined {
   const pendingSegments: string[] = [];
@@ -9,7 +18,10 @@ export function canonicalizeExistingPath(targetPath: string): string | undefined
     try {
       const canonicalBasePath = realpathSync.native(currentPath);
       return pendingSegments.length === 0 ? canonicalBasePath : path.join(canonicalBasePath, ...pendingSegments);
-    } catch {
+    } catch (error) {
+      if (!canResolveThroughParent(currentPath, error)) {
+        return undefined;
+      }
       const parentPath = path.dirname(currentPath);
       if (parentPath === currentPath) {
         return undefined;
@@ -20,14 +32,25 @@ export function canonicalizeExistingPath(targetPath: string): string | undefined
   }
 }
 
+function canResolveThroughParent(currentPath: string, error: unknown): boolean {
+  if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+    return false;
+  }
+  try {
+    // A dangling link has no real path, but its own directory entry still exists.
+    return lstatSync(currentPath, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+}
+
 export function isPathInsideWorkspace(candidatePath: string, workspaceRoot: string): boolean {
-  const canonicalWorkspaceRoot = canonicalizeExistingPath(workspaceRoot);
+  const canonicalWorkspaceRoot = canonicalizeWorkspaceDirectory(workspaceRoot);
+  if (canonicalWorkspaceRoot === undefined) {
+    return false;
+  }
   const canonicalCandidatePath = canonicalizeExistingPath(candidatePath);
-  return Boolean(
-    canonicalWorkspaceRoot
-      && canonicalCandidatePath
-      && isPathInside(canonicalCandidatePath, canonicalWorkspaceRoot),
-  );
+  return canonicalCandidatePath !== undefined && isPathInside(canonicalCandidatePath, canonicalWorkspaceRoot);
 }
 
 export function isResolvedPathInsideWorkspace(candidatePath: string, workspaceRoot: string): boolean {
@@ -42,12 +65,8 @@ export function resolveWorkspaceFilePath(workspaceRoot: string, relativePath: st
 }
 
 export function isSameWorkspacePath(leftPath: string, rightPath: string): boolean {
-  const canonicalLeftPath = canonicalizeExistingPath(leftPath);
-  const canonicalRightPath = canonicalizeExistingPath(rightPath);
-  if (canonicalLeftPath && canonicalRightPath) {
-    return canonicalLeftPath === canonicalRightPath;
-  }
-  return path.resolve(leftPath) === path.resolve(rightPath);
+  const canonicalLeftPath = canonicalizeWorkspaceDirectory(leftPath);
+  return canonicalLeftPath !== undefined && canonicalLeftPath === canonicalizeWorkspaceDirectory(rightPath);
 }
 
 export function workspaceRelativeAncestorDirectories(
