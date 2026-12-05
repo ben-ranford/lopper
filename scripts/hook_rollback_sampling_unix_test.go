@@ -68,7 +68,11 @@ func rollbackSnapshot(ctx context.Context, pid int, tmpDir, attempts string) str
 }
 
 func appendRollbackWatchdogState(result *strings.Builder, tmpDir string) {
-	dirs, _ := filepath.Glob(filepath.Join(tmpDir, "lopper-hooks-preflight.*"))
+	dirs, err := filepath.Glob(filepath.Join(tmpDir, "lopper-hooks-preflight.*"))
+	if err != nil {
+		result.WriteString("preflight directory inventory unavailable\n")
+		return
+	}
 	for i, dir := range dirs[:min(len(dirs), 5)] {
 		info, err := os.Lstat(dir)
 		if err != nil || !info.IsDir() {
@@ -163,10 +167,7 @@ func TestHookRollbackSnapshotReportsOnlyOwnedState(t *testing.T) {
 	if err := command.Start(); err != nil {
 		t.Fatal(errors.Join(err, writer.Close()))
 	}
-	t.Cleanup(func() {
-		killPreflightTestProcessGroup(t, command.Process.Pid, syscall.SIGKILL)
-		_ = command.Wait()
-	})
+	t.Cleanup(func() { cleanupRollbackSnapshotChild(t, command) })
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -215,4 +216,20 @@ func TestHookRollbackSnapshotReportsOnlyOwnedState(t *testing.T) {
 			t.Fatalf("snapshot contains unrelated data %q:\n%s", unexpected, got)
 		}
 	}
+}
+
+func cleanupRollbackSnapshotChild(t *testing.T, command *exec.Cmd) {
+	t.Helper()
+	killPreflightTestProcessGroup(t, command.Process.Pid, syscall.SIGKILL)
+	err := command.Wait()
+	if err == nil {
+		return
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signal() == syscall.SIGKILL {
+			return
+		}
+	}
+	t.Errorf("reap controlled child: %v", err)
 }
