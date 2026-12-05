@@ -1,0 +1,108 @@
+name: Protected report benchmark qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      report_head:
+        description: Full commit SHA for the report snapshot in the reviewed version 1 certificate
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  measure:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.workflow_sha == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, rolling]
+    env:
+      BASE: ${{ github.sha }}
+      REPORT_HEAD: ${{ inputs.report_head }}
+      CHANNEL: ${{ matrix.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check protected revisions
+        shell: bash
+        run: |
+          [[ "$REPORT_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" == "$BASE" ]]
+          python3 -B scripts/benchmark_transition.py verify "$BASE" "$REPORT_HEAD"
+          test "$(git show "$BASE:.github/benchmark-transition.json" | jq -er '.version')" = 1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Provision Linux measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y strace
+      - name: Measure both report revisions
+        run: scripts/run-report-qualification.sh "$BASE" "$REPORT_HEAD" "$CHANNEL" "$RUNNER_TEMP/report-output"
+      - name: Upload startup evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: report-startup-${{ matrix.channel }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report-output/report-startup-${{ matrix.channel }}/
+          if-no-files-found: error
+      - name: Upload allocation evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: report-allocations-${{ matrix.channel }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report-output/report-allocations-${{ matrix.channel }}/
+          if-no-files-found: error
+
+  verify:
+    needs: measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BASE: ${{ github.sha }}
+      REPORT_HEAD: ${{ inputs.report_head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Authenticate measurement archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          inventory="$RUNNER_TEMP/measurement-inventory.json"
+          archives="$RUNNER_TEMP/measurement-archives"
+          mkdir "$archives"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" > "$inventory"
+          args=(--run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --base "$BASE")
+          python3 -B scripts/download_report_qualification.py "${args[@]}" > "$RUNNER_TEMP/archive-identities.json"
+          while IFS= read -r id; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$archives/$id.zip"
+          done < <(jq -r '.[].artifact_id' "$RUNNER_TEMP/archive-identities.json")
+          python3 -B scripts/download_report_qualification.py "${args[@]}" --extract
+      - name: Recompute allocation results on the protected checkout
+        run: |
+          python3 -B scripts/verify_report_qualification.py --repo . --base "$BASE" --head "$REPORT_HEAD" \
+            --run-id "$GITHUB_RUN_ID" --workflow-sha "$GITHUB_WORKFLOW_SHA" --artifacts "$RUNNER_TEMP/receipts" \
+            > "$RUNNER_TEMP/verified-channels.json"
+          jq -n --arg base "$BASE" --arg head "$REPORT_HEAD" \
+            --slurpfile archives "$RUNNER_TEMP/archive-identities.json" --slurpfile channels "$RUNNER_TEMP/verified-channels.json" \
+            '{base: $base, head: $head, archives: $archives[0], channels: $channels[0]}' >> "$GITHUB_STEP_SUMMARY"

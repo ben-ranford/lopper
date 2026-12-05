@@ -192,7 +192,12 @@ class PolicyPathTests(unittest.TestCase):
 
     def test_report_benchmark_transition_paths_require_review(self):
         for path in (".github/benchmark-transition.json", "scripts/bench-gate.sh",
-                     "scripts/bench-gate-pr-base.sh", "scripts/benchmark_transition.py"):
+                     "scripts/bench-gate-pr-base.sh", "scripts/benchmark_transition.py",
+                     ".github/workflows/protected-report-qualification.yml", "scripts/report-qualification-go",
+                     "scripts/run-report-qualification.sh", "scripts/report_qualification_sandbox.py",
+                     "scripts/report_reference_allocations.py", "scripts/report_startup_inputs.py",
+                     "scripts/report_startup_qualification.py", "scripts/testdata/report_startup/report_test.go.txt",
+                     "scripts/verify_report_qualification.py", "scripts/download_report_qualification.py"):
             with self.subTest(path=path):
                 self.assertTrue(policy.is_policy_path(path))
 

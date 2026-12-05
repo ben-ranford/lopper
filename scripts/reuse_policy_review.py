@@ -23,6 +23,9 @@ POLICY_SCRIPT_PREFIXES = (
     "scripts/duplication_", "scripts/reuse_suppression", "scripts/suppression_provenance",
     "scripts/inline_suppression_tracker", "scripts/check-inline-suppressions.sh",
     "scripts/queue_me_", "scripts/bench-gate", "scripts/benchmark_transition",
+    "scripts/report-qualification-go", "scripts/run-report-qualification.sh", "scripts/report_qualification_",
+    "scripts/report_reference_allocations", "scripts/report_startup_", "scripts/testdata/report_startup/",
+    "scripts/verify_report_qualification", "scripts/download_report_qualification",
 )
 SIGNOFF_HEADER = "agent-reviewed\n"
 SIGNOFF_KEYS = frozenset(("version", "repository", "pull_request", "base", "head", "decision"))
