@@ -331,7 +331,7 @@ jobs:
 
       - name: Sync Lopper PR comment
         if: ${{ always() && steps.render_comment.outcome == 'success' }}
-        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@4415765d8311a8fae0ffe7edcc0866b9e32523b1
+        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@faf433277e6a360cdf3cedb240e7b18f4acfa114
         with:
           pull-number: ${{ github.event.pull_request.number }}
           marker: '<!-- lopper-pr-report -->'

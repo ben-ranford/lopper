@@ -766,7 +766,7 @@ jobs:
       - name: Comment memory benchmark report on PR
         if: ${{ !env.ACT && steps.render_memory.outcome == 'success' }}
         continue-on-error: true
-        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@4415765d8311a8fae0ffe7edcc0866b9e32523b1
+        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@faf433277e6a360cdf3cedb240e7b18f4acfa114
         with:
           pull-number: ${{ github.event.pull_request.number }}
           marker: '<!-- lopper-memory-bench -->'
@@ -809,7 +809,7 @@ jobs:
       - name: Comment lopper report on PR
         if: ${{ !env.ACT && steps.render_delta.outcome == 'success' }}
         continue-on-error: true
-        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@4415765d8311a8fae0ffe7edcc0866b9e32523b1
+        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@faf433277e6a360cdf3cedb240e7b18f4acfa114
         with:
           pull-number: ${{ github.event.pull_request.number }}
           marker: '<!-- lopper-pr-report -->'
@@ -861,7 +861,7 @@ jobs:
       - name: Comment on coverage failure
         if: ${{ !env.ACT && steps.render_coverage.outcome == 'success' && steps.render_coverage.outputs.enabled != '' }}
         continue-on-error: true
-        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@4415765d8311a8fae0ffe7edcc0866b9e32523b1
+        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@faf433277e6a360cdf3cedb240e7b18f4acfa114
         with:
           pull-number: ${{ github.event.pull_request.number }}
           marker: '<!-- lopper-coverage-failure -->'
