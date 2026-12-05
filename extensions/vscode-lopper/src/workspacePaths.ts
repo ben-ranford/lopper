@@ -1,5 +1,14 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
+
+export function canonicalizeWorkspaceDirectory(workspaceRoot: string): string | undefined {
+  try {
+    const canonicalRoot = realpathSync.native(path.resolve(workspaceRoot));
+    return statSync(canonicalRoot, { throwIfNoEntry: false })?.isDirectory() ? canonicalRoot : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function canonicalizeExistingPath(targetPath: string): string | undefined {
   const pendingSegments: string[] = [];
@@ -36,13 +45,12 @@ function canResolveThroughParent(currentPath: string, error: unknown): boolean {
 }
 
 export function isPathInsideWorkspace(candidatePath: string, workspaceRoot: string): boolean {
-  const canonicalWorkspaceRoot = canonicalizeExistingPath(workspaceRoot);
+  const canonicalWorkspaceRoot = canonicalizeWorkspaceDirectory(workspaceRoot);
+  if (canonicalWorkspaceRoot === undefined) {
+    return false;
+  }
   const canonicalCandidatePath = canonicalizeExistingPath(candidatePath);
-  return Boolean(
-    canonicalWorkspaceRoot
-      && canonicalCandidatePath
-      && isPathInside(canonicalCandidatePath, canonicalWorkspaceRoot),
-  );
+  return canonicalCandidatePath !== undefined && isPathInside(canonicalCandidatePath, canonicalWorkspaceRoot);
 }
 
 export function isResolvedPathInsideWorkspace(candidatePath: string, workspaceRoot: string): boolean {
@@ -57,9 +65,8 @@ export function resolveWorkspaceFilePath(workspaceRoot: string, relativePath: st
 }
 
 export function isSameWorkspacePath(leftPath: string, rightPath: string): boolean {
-  const canonicalLeftPath = canonicalizeExistingPath(leftPath);
-  const canonicalRightPath = canonicalizeExistingPath(rightPath);
-  return canonicalLeftPath !== undefined && canonicalLeftPath === canonicalRightPath;
+  const canonicalLeftPath = canonicalizeWorkspaceDirectory(leftPath);
+  return canonicalLeftPath !== undefined && canonicalLeftPath === canonicalizeWorkspaceDirectory(rightPath);
 }
 
 export function workspaceRelativeAncestorDirectories(

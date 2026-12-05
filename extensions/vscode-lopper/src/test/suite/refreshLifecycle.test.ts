@@ -1,6 +1,6 @@
 import * as assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
-import { chmod, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rename, rm, rmdir, utimes, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { mock } from "node:test";
@@ -92,6 +92,72 @@ suite("refresh lifecycle", () => {
           stub.mock.restore();
         }
         controller.dispose();
+      }
+    });
+  });
+
+  test("rejects a listed root after removal or replacement with a file", async function () {
+    this.timeout(30_000);
+
+    await withHarness(async (harness) => {
+      const folder = vscode.workspace.workspaceFolders?.[1];
+      assert.ok(folder, "expected a second workspace folder");
+      const document = await workspaceDocument(folder);
+      await vscode.window.showTextDocument(document);
+      const range = new vscode.Range(0, 0, 0, 10);
+      const codeActions = () => vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+        "vscode.executeCodeActionProvider", document.uri, range,
+      );
+      const lopperActions = async () => (await codeActions() ?? []).filter(
+        (action) => action.title.includes("scope-lib/chunk") || action.title.includes("Apply Lopper codemod"),
+      );
+      const root = folder.uri.fsPath;
+      const holdingDirectory = await mkdtemp(path.join(path.dirname(root), "lopper-offline-"));
+      const parkedRoot = path.join(holdingDirectory, "workspace");
+      const analyses: vscode.WorkspaceFolder[] = [];
+      const controller = __testing.createController({
+        analyseWorkspace: async (selected) => {
+          analyses.push(selected);
+          const analysis = makeAnalysis({ ...harness, folder: selected }, { dependencyCount: 1, usedPercent: 50 });
+          attachScopeLibCodemod(analysis);
+          return analysis;
+        },
+        exportWorkspace: async () => assert.fail("unexpected export"),
+        applyCodemod: async () => assert.fail("unexpected codemod"),
+      }, { registerWithVSCode: true, resolveLanguage: async () => "js-ts" });
+      const messages: string[] = [];
+      const information = mock.method(vscode.window, "showInformationMessage", async (message: string) => {
+        messages.push(message);
+        return undefined;
+      });
+      try {
+        await controller.refreshWorkspace({ folder, document });
+        assert.ok((await lopperActions()).length > 0, "expected a cached codemod action");
+        await rename(root, parkedRoot);
+        try {
+          for (const replace of [false, true]) {
+            if (replace) {
+              await writeFile(root, "workspace replaced by a regular file", "utf8");
+            }
+            assert.ok(vscode.workspace.workspaceFolders?.some((listed) => listed.uri.toString() === folder.uri.toString()));
+            assert.deepEqual(await lopperActions(), []);
+            await vscode.commands.executeCommand("lopper.refreshWorkspace.force", root);
+            assert.deepEqual(analyses, [folder]);
+          }
+          assert.deepEqual(messages, Array(2).fill("The selected workspace folder is unavailable for Lopper."));
+          await controller.refreshWorkspace({ folder, document, forceFresh: true, trigger: "initial" });
+          assert.deepEqual(analyses, [folder]);
+          assert.equal(vscode.languages.getDiagnostics(document.uri).some((item) => item.source === "lopper"), false);
+          await vscode.commands.executeCommand("lopper.refreshWorkspace");
+          assert.deepEqual(analyses, [folder, harness.folder]);
+        } finally {
+          await rm(root, { force: true });
+          await rename(parkedRoot, root);
+        }
+      } finally {
+        information.mock.restore();
+        controller.dispose();
+        await rmdir(holdingDirectory);
       }
     });
   });
