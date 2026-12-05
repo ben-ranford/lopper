@@ -82,7 +82,7 @@ func TestInitialHookCleanupRetainsPublishedGeneration(t *testing.T) {
 
 	runCommand(t, repo, "sh", "-c",
 		`. ./scripts/hook-config-preflight.sh && rollback_initial_hook "$1" "$2"`, "sh", original, temporary)
-	if got := readFile(t, original); got != originalContents {
+	if readFile(t, original) != originalContents {
 		t.Fatal("initial hook changed during cleanup")
 	}
 	if got := strings.TrimSpace(runCommand(t, repo, "git", "hook", "run", "pre-commit")); got != "refreshed" {

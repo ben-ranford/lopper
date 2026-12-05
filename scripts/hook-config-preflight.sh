@@ -12,9 +12,11 @@ preflight_wait_pid=
 # Rollback can remove only the initial copy that this installer still owns.
 # The cleanup helper checks for retained generations under Git's config lock.
 rollback_initial_hook() {
-	[ -n "$2" ] && [ "$1" -ef "$2" ] || return 0
+	initial_cleanup_hook=$1
+	initial_cleanup_temporary=$2
+	[ -n "$initial_cleanup_temporary" ] && [ "$initial_cleanup_hook" -ef "$initial_cleanup_temporary" ] || return 0
 	initial_cleanup_token=$(run_preflight_git python3 -B scripts/refresh-hook-snapshot.py cleanup-legacy) || return 1
-	[ "$1" -ef "$2" ] || return 0
+	[ "$initial_cleanup_hook" -ef "$initial_cleanup_temporary" ] || return 0
 	run_preflight_git python3 -B scripts/refresh-hook-snapshot.py cleanup-legacy --expected "$initial_cleanup_token"
 }
 
