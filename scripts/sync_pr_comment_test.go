@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -19,9 +20,24 @@ func TestMarkedPRCommentLifecycle(t *testing.T) {
 }
 
 func TestMarkedPRCommentActionEntrypoint(t *testing.T) {
+	assertMarkedPRCommentPublishes(t, repoPath(t, "scripts/testdata/pr_comment/body.md"), "<!-- sample -->", "false")
+}
+
+func assertRenderedMarkedPRCommentPublishes(t *testing.T, caller workflowStepConfig, runnerTemp string) {
+	t.Helper()
+	bodyPath, ok := strings.CutPrefix(caller.With["body-file"], "${{ runner.temp }}/")
+	if !ok || bodyPath == "" {
+		t.Fatalf("unexpected body-file for %s: %q", caller.Name, caller.With["body-file"])
+	}
+	assertMarkedPRCommentPublishes(t, filepath.Join(runnerTemp, filepath.FromSlash(bodyPath)), caller.With["marker"], caller.With["check-open"])
+}
+
+func assertMarkedPRCommentPublishes(t *testing.T, bodyPath, marker, checkOpen string) {
+	t.Helper()
 	const actionDir = ".github/actions/sync-pr-comment"
 	var action struct {
-		Runs struct {
+		Inputs map[string]struct{ Default string }
+		Runs   struct {
 			Using string
 			Steps []workflowStepConfig
 		}
@@ -41,15 +57,18 @@ func TestMarkedPRCommentActionEntrypoint(t *testing.T) {
 	if err := os.WriteFile(wrapper, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if checkOpen == "" {
+		checkOpen = action.Inputs["check-open"].Default
+	}
 	values := map[string]string{
 		"${{ github.action_path }}": repoPath(t, actionDir),
 		"${{ inputs.pull-number }}": "7",
-		"${{ inputs.marker }}":      "<!-- sample -->",
-		"${{ inputs.body-file }}":   repoPath(t, "scripts/testdata/pr_comment/body.md"),
+		"${{ inputs.marker }}":      marker,
+		"${{ inputs.body-file }}":   bodyPath,
 		"${{ inputs.enabled }}":     "true",
-		"${{ inputs.check-open }}":  "false",
+		"${{ inputs.check-open }}":  checkOpen,
 	}
-	command := exec.CommandContext(t.Context(), "node", repoPath(t, "scripts/testdata/pr_comment/action.cjs"), wrapper)
+	command := exec.CommandContext(t.Context(), "node", repoPath(t, "scripts/testdata/pr_comment/action.cjs"), wrapper, bodyPath, checkOpen)
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot")}
 	for key, expression := range step.Env {
 		value, ok := values[expression]
