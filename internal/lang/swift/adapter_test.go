@@ -332,6 +332,8 @@ func TestSwiftRegexAfterBlockComment(t *testing.T) {
 	for _, source := range []string{
 		`let p = /* comment */ /x; import NIO; y/`,
 		`let p = /* outer /* nested */ tail */ /* again */ /x; import NIO; y/`,
+		"let n = 1 /* note\n */ /x; import NIO; y/",
+		"let n = 1 /* outer /* nested\r\n */ tail */ /* again */ /x; import NIO; y/",
 		`func f() -> Regex<Substring> { return /* inside */ /x; import NIO; y/ }`,
 	} {
 		got := analyseSwiftDependencyUsage(t, dependencies, "import Alamofire\n"+source+"\nlet session = Session.default")

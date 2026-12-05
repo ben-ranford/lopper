@@ -311,8 +311,9 @@ func consumeSwiftBlockCommentContent(content []byte, index int, builder *strings
 		builder.WriteString("  ")
 		return index + 2
 	}
-	if content[index] == '\n' {
-		builder.WriteByte('\n')
+	if ch := content[index]; ch == '\n' || ch == '\r' {
+		state.lastCodeEnd = index + 1
+		builder.WriteByte(ch)
 		return index + 1
 	}
 	builder.WriteByte(' ')
