@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	charm.land/bubbletea/v2 v2.2.0
 	github.com/ben-ranford/stave v1.0.0-rc.2
-	github.com/charmbracelet/ultraviolet v0.0.0-20261203123114-9eea7fdaf975
+	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/charmbracelet/x/windows v0.2.2
