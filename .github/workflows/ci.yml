@@ -446,6 +446,9 @@ jobs:
         run: |
           "${LOPPER_PROOF_GO}" run ./tools/regressionproof --repo . --body-file "$PR_BODY_FILE" --title "$PR_TITLE" --base-sha "$PR_BASE_SHA" --regression-exempt-label "$PR_REGRESSION_EXEMPT_LABEL" --target-os linux
 
+      - name: Test report benchmark qualification receipts
+        run: python3 -B -m unittest scripts/verify_report_qualification_test.py
+
       - name: Fail on unapproved memory regression
         if: ${{ github.event_name == 'pull_request' && !env.ACT && always() && !contains(github.event.pull_request.labels.*.name, 'memory-approved') }}
         run: |
