@@ -11,6 +11,27 @@ try {
   const missing = path.join("not-created", "file.ts");
   assert.equal(workspacePaths.resolveWorkspaceFilePath(root, missing), path.join(root, missing));
 
+  const workspace = path.join(root, "workspace");
+  const child = path.join(workspace, missing);
+  fs.mkdirSync(workspace);
+  assert.equal(workspacePaths.isSameWorkspacePath(workspace, workspace), true);
+  assert.equal(workspacePaths.resolveWorkspaceFilePath(workspace, missing), child);
+  fs.rmdirSync(workspace);
+  for (const state of ["missing", "regular file"]) {
+    if (state === "regular file") {
+      fs.writeFileSync(workspace, "fixture");
+    }
+    assert.equal(workspacePaths.isSameWorkspacePath(workspace, workspace), false, state);
+    assert.equal(workspacePaths.isPathInsideWorkspace(child, workspace), false, state);
+    assert.equal(workspacePaths.resolveWorkspaceFilePath(workspace, missing), undefined, state);
+  }
+
+  const rootLink = path.join(root, "workspace-link");
+  fs.mkdirSync(path.join(root, "available"));
+  fs.symlinkSync(path.join(root, "available"), rootLink, process.platform === "win32" ? "junction" : "dir");
+  assert.equal(workspacePaths.isSameWorkspacePath(rootLink, path.join(root, "available")), true);
+  assert.equal(workspacePaths.resolveWorkspaceFilePath(rootLink, missing), path.join(rootLink, missing));
+
   const brokenLink = path.join(root, "broken-link");
   fs.symlinkSync(path.join(root, "missing-target"), brokenLink, process.platform === "win32" ? "junction" : "dir");
   for (const relativePath of ["broken-link", path.join("broken-link", "missing", "file.ts")]) {

@@ -28,6 +28,7 @@ import {
 import { RefreshSessionStore } from "./refreshSession";
 import { lopperScopeModeValues } from "./types";
 import {
+  canonicalizeWorkspaceDirectory,
   isPathInsideWorkspace,
   isSameWorkspacePath,
   resolveWorkspaceFilePath,
@@ -368,6 +369,8 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     }
     if (!this.isWorkspaceFolderPresent(folder)) {
       this.output.appendLine(`[refresh:skipped] ${folder.name} no longer exists in the workspace`);
+      this.invalidateWorkspaceSession(folder, "workspace folder unavailable");
+      this.clearWorkspaceDiagnostics(folder);
       return;
     }
 
@@ -747,20 +750,18 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     this.disposable.dispose();
   }
 
-  private async resolveWorkspaceFolder(folder?: vscode.WorkspaceFolder): Promise<vscode.WorkspaceFolder | undefined> {
-    if (folder) {
-      return folder;
-    }
-
+  private async resolveWorkspaceFolder(): Promise<vscode.WorkspaceFolder | undefined> {
     const activeDocument = vscode.window.activeTextEditor?.document;
     if (activeDocument) {
       const activeFolder = vscode.workspace.getWorkspaceFolder(activeDocument.uri);
-      if (activeFolder) {
+      if (activeFolder && this.isWorkspaceFolderPresent(activeFolder)) {
         return activeFolder;
       }
     }
 
-    const folders = vscode.workspace.workspaceFolders ?? [];
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter(
+      (folder) => canonicalizeWorkspaceDirectory(folder.uri.fsPath) !== undefined,
+    );
     if (folders.length === 0) {
       return undefined;
     }
@@ -771,7 +772,7 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     const picked = await vscode.window.showWorkspaceFolderPick({
       placeHolder: "Choose a workspace folder for the Lopper analysis",
     });
-    return picked ?? undefined;
+    return picked && this.isWorkspaceFolderPresent(picked) ? picked : undefined;
   }
 
   private primaryWorkspaceFolder(): vscode.WorkspaceFolder | undefined {
@@ -1576,7 +1577,7 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
   private isWorkspaceFolderPresent(folder: vscode.WorkspaceFolder): boolean {
     return (vscode.workspace.workspaceFolders ?? []).some(
       (workspaceFolder) => workspaceFolder.uri.toString() === folder.uri.toString(),
-    );
+    ) && canonicalizeWorkspaceDirectory(folder.uri.fsPath) !== undefined;
   }
 
   private abortSupersededRefreshes(workspaceKey: string, latestRunId: number): void {
