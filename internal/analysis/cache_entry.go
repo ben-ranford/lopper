@@ -65,8 +65,11 @@ func (c *analysisCache) prepareEntryWithSchemaVersionAndIsolationRoots(req Reque
 		"runtimeProfile": req.RuntimeProfile,
 		"configPath":     strings.TrimSpace(req.ConfigPath),
 	}
-	if adapterID == "jvm" || adapterID == kotlinAndroidLanguageName {
+	switch adapterID {
+	case "jvm", kotlinAndroidLanguageName:
 		baseKey["gradleDiscoveryPolicy"] = "strict-v1-file32MiB-total256MiB"
+	case "swift":
+		baseKey["swiftUsagePolicy"] = "v1"
 	}
 	if command := strings.TrimSpace(req.RuntimeTestCommand); command != "" {
 		baseKey["runtimeTestCommand"] = command
