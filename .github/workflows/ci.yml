@@ -1852,10 +1852,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REPOSITORY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SUPPRESSIONS_FILE: ${{ runner.temp }}/pr-report-inputs/inline-suppressions.json
           JOB_START_MS: ${{ steps.verify_job_start.outputs.job-start-ms }}
         run: |
+          set -o pipefail
           # This read-only verifier is PR-controlled, like the rest of ci.yml.
           # Issue creation stays in the separate trusted pull_request_target
           # tracking workflow. Validate its published issues without executing
@@ -1876,6 +1879,7 @@ jobs:
           eslint_prefix="eslint"
           coverage_prefix="coverage"
           marker_names="(@?(${no_prefix}(sec|sonar|lint|qa)|${eslint_prefix}-disable(-next-line|-line)?|${ts_prefix}-(ignore|expect-error)|pragma:[[:space:]]*${no_prefix}[[:space:]]+cover|${coverage_prefix}:[[:space:]]*ignore))"
+          marker_words="(${no_prefix}(sec|sonar|lint|qa)|${eslint_prefix}-disable|${ts_prefix}-(ignore|expect-error)|${coverage_prefix}|pragma)"
           # A "//"/"/*" comment delimiter needs no preceding whitespace in
           # any of the covered languages -- a marker immediately following
           # code with no space in between is still a valid suppression --
@@ -1923,6 +1927,91 @@ jobs:
           yaml_file_pattern='\.(ya?ml)$'
           shell_file_pattern='\.(bash|ksh|sh|zsh)$'
           lenient_hash_file_pattern='\.(py|rb)$'
+          lexical_file_pattern='\.(c|cc|cjs|cpp|cxx|go|h|hh|hpp|js|jsx|mjs|rb|rs|ts|tsx)$'
+          use_protected_lexical=false
+          if [[ -n "${REPOSITORY_DEFAULT_BRANCH:-}" && "${PR_BASE_REF:-}" == "${REPOSITORY_DEFAULT_BRANCH}" ]]; then
+            use_protected_lexical=true
+          fi
+          detector_dir="$(mktemp -d)"
+          trap 'rm -r -- "${detector_dir}"' EXIT
+          detector_path="${detector_dir}/detector.cjs"
+          isolated_node() {
+            env -u NODE_OPTIONS -u NODE_PATH -u GH_TOKEN -u GITHUB_TOKEN node "$@"
+          }
+          load_base_lexical_detector() {
+            if [[ -f "${detector_path}" ]]; then
+              return
+            fi
+            if [[ ! "${PR_BASE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Suppression classifier requires the exact pull-request base SHA." >&2
+              return 1
+            fi
+            local source_json="${detector_dir}/source.json"
+            gh api "repos/${GITHUB_REPOSITORY}/contents/scripts/inline_suppression_tracker.js?ref=${PR_BASE_SHA}" > "${source_json}" || return 1
+            isolated_node - "${source_json}" "${detector_path}" <<'JS'
+          const assert = require('node:assert/strict');
+          const { createHash } = require('node:crypto');
+          const { readFileSync, statSync, writeFileSync } = require('node:fs');
+          const [response, destination] = process.argv.slice(2);
+          assert.ok(statSync(response).size <= 2 * 1024 * 1024);
+          const source = JSON.parse(readFileSync(response, 'utf8'));
+          assert.equal(source.type, 'file');
+          assert.equal(source.path, 'scripts/inline_suppression_tracker.js');
+          assert.equal(source.encoding, 'base64');
+          const encoded = source.content.replaceAll('\n', '');
+          assert.ok(encoded.length <= 2 * 1024 * 1024);
+          const decoded = Buffer.from(encoded, 'base64');
+          assert.ok(decoded.length > 0 && decoded.length <= 1024 * 1024);
+          assert.equal(decoded.toString('base64'), encoded);
+          assert.equal(decoded.length, source.size);
+          const oid = createHash('sha1').update(`blob ${decoded.length}\0`).update(decoded).digest('hex');
+          assert.equal(oid, source.sha);
+          writeFileSync(destination, decoded, { flag: 'wx', mode: 0o600 });
+          JS
+          }
+          scan_base_lexical_suspects() {
+            load_base_lexical_detector || return 1
+            isolated_node - "${detector_path}" "${content_tmp}" "${filename}" "${file_sha}" "${missing_patch}" "${marker_words}" 3<<<"${patch}" <<'JS'
+          const assert = require('node:assert/strict');
+          const { createHash } = require('node:crypto');
+          const { readFileSync, statSync } = require('node:fs');
+          const [detector, blob, file, fileSha, missingPatch, markerWords] = process.argv.slice(2);
+          assert.match(fileSha, /^[0-9a-f]{40}$/);
+          assert.ok(statSync(blob).size <= 2 * 1024 * 1024, 'Source exceeds the verification size limit.');
+          const bytes = readFileSync(blob);
+          const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+          assert.equal(oid, fileSha, 'Source does not match the pull-files blob ID.');
+          const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+          assert.ok(!source.includes('\0'), 'Verification requires complete text source.');
+          const { parseHunkStart, scanFullFileMarkerEvidence, scanFullFileMarkers } = require(detector).testables;
+          if (missingPatch === 'true') {
+            const evidence = scanFullFileMarkerEvidence?.(source, file);
+            assert.ok(evidence && Array.isArray(evidence.markers) && typeof evidence.unclassifiedSource === 'string',
+              'Missing patch requires a protected classifier with lexical support for this file.');
+            assert.equal(evidence.markers.length, 0, 'Missing patch contains a suppression marker.');
+            assert.ok(!new RegExp(markerWords, 'i').test(evidence.unclassifiedSource),
+              'Missing patch contains marker-like text beyond the protected lexical scan.');
+            process.exit(0);
+          }
+          const markers = new Set(scanFullFileMarkers(source, file));
+          const lines = source.split('\n');
+          const results = [];
+          let line = 0;
+          for (const row of readFileSync(3, 'utf8').split('\n')) {
+            if (row.startsWith('@@ ')) {
+              line = parseHunkStart(row, file);
+            } else if (row.startsWith('+') || row.startsWith(' ')) {
+              const content = row.slice(1).replace(/\r$/, '');
+              assert.equal(content, lines[line - 1]?.replace(/\r$/, ''), 'Pull-files patch differs from the verified blob.');
+              if (row.startsWith('+') && markers.has(line)) {
+                results.push([file, line, content].join('\x01') + '\n');
+              }
+              line += 1;
+            }
+          }
+          process.stdout.write(results.join(''));
+          JS
+          }
           slash_style_file_pattern='\.(c|cc|cjs|cpp|cs|cxx|go|h|hh|hpp|java|js|jsx|kt|kts|mjs|rs|swift|ts|tsx)$'
           # Scope to the same source-file extensions the detector itself
           # covers, so documentation/config prose mentioning marker syntax
@@ -1947,21 +2036,45 @@ jobs:
           # publish anything for an oversized diff. Fail closed above the
           # same boundary instead of silently under-scanning.
           changed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.changed_files')"
+          if [[ ! "${changed_files}" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+            echo "::error::GitHub returned an invalid changed-file count." >&2
+            exit 1
+          fi
           if [ "${changed_files:-0}" -gt 3000 ]; then
             echo "::error::This pull request changes ${changed_files} files, exceeding the 3000-file trusted diff limit; the independent suppression scan cannot retrieve all of them via GitHub's pull-files API. Refusing to trust an under-scanned diff." >&2
             exit 1
           fi
-          # `gh api --paginate` requests every page but concatenates their
-          # raw JSON bodies back to back -- e.g. two 100-item pages become
-          # the two-document stream "[...][...]", not one combined array.
-          # `jq 'length'` (and every `.[]`/`.[...]` filter below) would then
-          # silently apply to each page separately instead of the whole
-          # pull request, breaking the file-count comparison and any
-          # per-file SHA lookup for a suppression on a later page. `jq -s
-          # 'add'` slurps the whole multi-document stream into one array of
-          # arrays and concatenates them into a single flat array.
-          pr_files_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')"
-          pr_files_count="$(echo "${pr_files_json}" | jq 'length')"
+          # Read the REST bodies directly. The GitHub CLI can rewrite
+          # escaped control-character text in patches before jq sees it.
+          pull_files_pages() {
+            local pages="$1"
+            local page
+            for ((page = 1; page <= pages; page++)); do
+              curl --disable --fail --silent --show-error --proto '=https' \
+                --connect-timeout 10 --max-time 30 --max-filesize 16777216 \
+                --header 'Accept: application/vnd.github+json' \
+                --header 'X-GitHub-Api-Version: 2022-11-28' --header @- \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100&page=${page}" \
+                <<<"Authorization: Bearer ${GH_TOKEN}" || return 1
+              printf '\n'
+            done
+          }
+          fetch_pull_files() {
+            local pages=$(( (changed_files + 99) / 100 ))
+            if [[ ! "${GITHUB_REPOSITORY}" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+$ ||
+                  "${GITHUB_REPOSITORY##*/}" == . || "${GITHUB_REPOSITORY##*/}" == .. ||
+                  ! "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Cannot construct an exact GitHub pull-files request." >&2
+              return 1
+            fi
+            if [ "${pages}" -eq 0 ]; then
+              pages=1
+            fi
+            pull_files_pages "${pages}" |
+              jq -sce --argjson pages "${pages}" 'if length == $pages and all(.[]; type == "array") then add else error("Invalid pull-files response") end'
+          }
+          pr_files_json="$(fetch_pull_files)"
+          pr_files_count="$(printf '%s\n' "${pr_files_json}" | jq 'length')"
           if [ "${pr_files_count:-0}" -ne "${changed_files:-0}" ]; then
             echo "::error::GitHub's pull-files API returned ${pr_files_count} file(s) but this pull request reports ${changed_files} changed file(s); refusing to trust an incomplete diff." >&2
             exit 1
@@ -1969,7 +2082,7 @@ jobs:
 
           # Missing patches require bounded, complete head contents. Pure
           # renames retain their zero-change exemption.
-          patchless_count="$(echo "${pr_files_json}" | jq "[.[] | select(${source_file_test}) | select(.patch == null) | select(.status != \"renamed\" or .additions != 0 or .deletions != 0)] | length")"
+          patchless_count="$(printf '%s\n' "${pr_files_json}" | jq "[.[] | select(${source_file_test}) | select(.patch == null) | select(.status != \"renamed\" or .additions != 0 or .deletions != 0)] | length")"
           assert_patchless_snapshot() {
             local snapshot
             snapshot="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.base.sha, .head.sha, .changed_files] | @tsv')" || return 1
@@ -1985,11 +2098,36 @@ jobs:
             [ "${patchless_count}" -gt 16 ] ||
             [[ ! "${PR_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ || ! "${PR_HEAD_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
             ! assert_patchless_snapshot ||
-            ! refreshed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate | jq -s 'add')" ||
+            ! refreshed_files="$(fetch_pull_files)" ||
             [ "${refreshed_files}" != "${pr_files_json}" ] || ! assert_patchless_snapshot;
           }; then
             echo "::error::GitHub omitted source patches and the bounded exact pull request snapshot could not be verified." >&2
             exit 1
+          fi
+          assert_lexical_snapshot() {
+            local snapshot repository base_path policy
+            snapshot="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.state, .base.ref, .base.sha, .head.sha, .changed_files] | @tsv')" || return 1
+            [[ "${snapshot}" == open$'\t'"${PR_BASE_REF}"$'\t'"${PR_BASE_SHA}"$'\t'"${PR_HEAD_SHA}"$'\t'"${changed_files}" ]] || return 1
+            repository="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '[.full_name, .default_branch] | @tsv')" || return 1
+            [[ "${repository}" == "${GITHUB_REPOSITORY}"$'\t'"${PR_BASE_REF}" ]] || return 1
+            base_path="$(jq -nr --arg ref "${PR_BASE_REF}" '$ref | split("/") | map(@uri) | join("/")')" || return 1
+            policy="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${base_path}" --jq '[.ref, .object.type, .object.sha] | @tsv')" || return 1
+            [[ "${policy}" == "refs/heads/${PR_BASE_REF}"$'\t'commit$'\t'"${PR_BASE_SHA}" ]]
+          }
+          require_current_lexical_snapshot() {
+            if [ "${use_protected_lexical}" = true ] && ! assert_lexical_snapshot; then
+              echo "::error::Pull request revisions or the protected default branch changed during lexical verification." >&2
+              exit 1
+            fi
+          }
+          if [ "${use_protected_lexical}" = true ]; then
+            require_current_lexical_snapshot
+            refreshed_files="$(fetch_pull_files)"
+            if [ "${refreshed_files}" != "${pr_files_json}" ]; then
+              echo "::error::The pull-files snapshot changed before lexical verification." >&2
+              exit 1
+            fi
+            require_current_lexical_snapshot
           fi
           read_complete_patchless_source() {
             local filename="$1" sha="$2" destination="$3" encoded_path identity validate_source
@@ -2029,10 +2167,10 @@ jobs:
           # for a null patch.
           truncated_patch_count=0
           while IFS= read -r truncated_check_file_json; do
-            truncated_check_filename="$(echo "${truncated_check_file_json}" | jq -r '.filename')"
-            truncated_check_patch="$(echo "${truncated_check_file_json}" | jq -r '.patch')"
-            truncated_check_additions="$(echo "${truncated_check_file_json}" | jq -r '.additions')"
-            truncated_check_deletions="$(echo "${truncated_check_file_json}" | jq -r '.deletions')"
+            truncated_check_filename="$(printf '%s\n' "${truncated_check_file_json}" | jq -r '.filename')"
+            truncated_check_patch="$(printf '%s\n' "${truncated_check_file_json}" | jq -r '.patch')"
+            truncated_check_additions="$(printf '%s\n' "${truncated_check_file_json}" | jq -r '.additions')"
+            truncated_check_deletions="$(printf '%s\n' "${truncated_check_file_json}" | jq -r '.deletions')"
             if ! printf '%s\n' "${truncated_check_patch}" | awk -v want_add="${truncated_check_additions}" -v want_del="${truncated_check_deletions}" '
               function flush_hunk() {
                 if (in_hunk && (old_seen != old_lines || new_seen != new_lines)) {
@@ -2072,7 +2210,7 @@ jobs:
               truncated_patch_count=$((truncated_patch_count + 1))
               echo "::error::GitHub's pull-files API returned a truncated patch for ${truncated_check_filename} (its parsed hunks do not account for the file's reported ${truncated_check_additions} addition(s)/${truncated_check_deletions} deletion(s)); the independent suppression scan cannot make a safe determination for this file. Refusing to trust an under-scanned diff." >&2
             fi
-          done < <(echo "${pr_files_json}" | jq -c ".[] | select(${source_file_test}) | select(.patch != null)")
+          done < <(printf '%s\n' "${pr_files_json}" | jq -c ".[] | select(${source_file_test}) | select(.patch != null)")
           if [ "${truncated_patch_count}" -gt 0 ]; then
             exit 1
           fi
@@ -2084,8 +2222,8 @@ jobs:
           # content -- the same "Source line" text the trusted tracker
           # records -- ties the independent scan to what was actually added.
           suspect_pairs_file="$(mktemp)"
-          echo "${pr_files_json}" | jq -c ".[] | select(${source_file_test})" | while IFS= read -r file_json; do
-            filename="$(echo "${file_json}" | jq -r '.filename')"
+          printf '%s\n' "${pr_files_json}" | jq -c ".[] | select(${source_file_test})" | while IFS= read -r file_json; do
+            filename="$(printf '%s\n' "${file_json}" | jq -r '.filename')"
             lower_filename="$(echo "${filename}" | tr '[:upper:]' '[:lower:]')"
             if [[ "${lower_filename}" =~ ${yaml_file_pattern} ]]; then
               active_suspect_pattern="${suspect_pattern_hash_yaml}"
@@ -2098,9 +2236,9 @@ jobs:
             else
               active_suspect_pattern="${suspect_pattern_all}"
             fi
-            patch="$(echo "${file_json}" | jq -r '.patch // empty')"
-            missing_patch="$(echo "${file_json}" | jq -r '.patch == null')"
-            if [ "${missing_patch}" = true ] && echo "${file_json}" | jq -e '.status == "renamed" and .additions == 0 and .deletions == 0' > /dev/null; then
+            patch="$(printf '%s\n' "${file_json}" | jq -r '.patch // empty')"
+            missing_patch="$(printf '%s\n' "${file_json}" | jq -r '.patch == null')"
+            if [ "${missing_patch}" = true ] && printf '%s\n' "${file_json}" | jq -e '.status == "renamed" and .additions == 0 and .deletions == 0' > /dev/null; then
               continue
             fi
             content_tmp="$(mktemp)"
@@ -2113,14 +2251,32 @@ jobs:
             # required check. Mirrors patchCouldContainMarker/
             # MARKER_SUBSTRINGS in the trusted tracker.
             lower_patch="$(printf '%s' "${patch}" | tr '[:upper:]' '[:lower:]')"
+            marker_candidate=false
             if [ "${missing_patch}" = true ]; then
-              file_sha="$(echo "${file_json}" | jq -r '.sha // empty')"
+              file_sha="$(printf '%s\n' "${file_json}" | jq -r '.sha // empty')"
               if ! read_complete_patchless_source "${filename}" "${file_sha}" "${content_tmp}"; then
                 echo "::error::GitHub omitted a source patch and complete exact-head file content could not be verified." >&2
                 rm -f "${content_tmp}";
                 exit 1
               fi
+              if [[ "${lower_filename}" =~ ${lexical_file_pattern} ]]; then
+                if LC_ALL=C grep -Eiq -- "${marker_words}" "${content_tmp}"; then
+                  if [[ "${use_protected_lexical}" != true ]]; then
+                    echo "::error::Missing patch requires a protected classifier with lexical support for this file." >&2
+                    rm -f "${content_tmp}"
+                    exit 1
+                  fi
+                elif [[ "$?" == 1 ]]; then
+                  rm -f "${content_tmp}"
+                  continue
+                else
+                  echo "::error::Independent suppression scanning could not check complete source for marker names." >&2
+                  rm -f "${content_tmp}"
+                  exit 1
+                fi
+              fi
             elif [[ "${lower_patch}" == *nosec* || "${lower_patch}" == *nosonar* || "${lower_patch}" == *nolint* || "${lower_patch}" == *noqa* || "${lower_patch}" == *eslint-disable* || "${lower_patch}" == *ts-ignore* || "${lower_patch}" == *ts-expect-error* || "${lower_patch}" == *coverage* || "${lower_patch}" == *pragma* ]]; then
+              marker_candidate=true
               # GitHub's default 3-line patch context can hide a multi-line
               # construct (e.g. an open template literal) that begins
               # further above a hunk than that window reaches; seeding
@@ -2130,9 +2286,24 @@ jobs:
               # path-encoding needed, and no Contents API inline-size
               # limit) so the scan below can derive each hunk's starting
               # quote state from it instead.
-              file_sha="$(echo "${file_json}" | jq -r '.sha')"
+              file_sha="$(printf '%s\n' "${file_json}" | jq -r '.sha')"
+              if [[ "${use_protected_lexical}" == true && "${lower_filename}" =~ ${lexical_file_pattern} &&
+                    ! "${file_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::Independent suppression scanning requires an exact source blob ID." >&2
+                exit 1
+              fi
               gh api "repos/${GITHUB_REPOSITORY}/git/blobs/${file_sha}" --jq '.content' | base64 -d >"${content_tmp}"
             fi
+            # Use the protected classifier for both patch shapes. Without a
+            # patch, the complete blob must be free of suppression markers.
+            if [[ "${use_protected_lexical}" == true && "${lower_filename}" =~ ${lexical_file_pattern} &&
+                  ( "${marker_candidate}" == true || "${missing_patch}" == true ) ]]; then
+              if ! scan_base_lexical_suspects; then
+                echo "::error::Independent suppression scanning could not establish complete marker evidence." >&2
+                rm -f "${content_tmp}";
+                exit 1
+              fi
+            else
             scan_inputs=("${content_tmp}")
             if [ "${missing_patch}" != true ]; then
               scan_inputs+=(-)
@@ -2513,8 +2684,10 @@ jobs:
               rm -f "${content_tmp}";
               exit 1
             fi
+            fi
             rm -f "${content_tmp}"
           done > "${suspect_pairs_file}"
+          require_current_lexical_snapshot
           require_current_patchless_snapshot
           suspect_count="$(wc -l < "${suspect_pairs_file}" | tr -d ' ')"
 
@@ -2611,7 +2784,7 @@ jobs:
             occurrence_bundle_file="$(mktemp)"
             mapfile -t occurrence_bundle_files < <(jq -r '.suppressions[].file' "${SUPPRESSIONS_FILE}" | sort -u)
             for occurrence_bundle_file_name in "${occurrence_bundle_files[@]}"; do
-              occurrence_bundle_file_sha="$(echo "${pr_files_json}" | jq -r --arg f "${occurrence_bundle_file_name}" '[.[] | select(.filename == $f)][0].sha // empty')"
+              occurrence_bundle_file_sha="$(printf '%s\n' "${pr_files_json}" | jq -r --arg f "${occurrence_bundle_file_name}" '[.[] | select(.filename == $f)][0].sha // empty')"
               if [ -z "${occurrence_bundle_file_sha}" ]; then
                 echo "::error::This pull request's tracking output records a suppression in ${occurrence_bundle_file_name}, which is not among this pull request's changed files; refusing to trust a tampered artifact." >&2
                 exit 1
@@ -2718,6 +2891,7 @@ jobs:
           fi
 
           if [ "${recorded_count}" -eq 0 ]; then
+            require_current_lexical_snapshot
             require_current_patchless_snapshot
             echo "No inline suppressions were recorded in this pull request, and GitHub's diff independently confirms no suppression markers were added; nothing to verify."
             exit 0
@@ -2763,6 +2937,7 @@ jobs:
             echo "::error::No trusted inline suppression tracking issue was found for fingerprint(s): ${missing[*]}. The 'inline suppression tracking' workflow must publish a tracking issue for every new suppression before this required check can pass; re-run it or check its logs if this persists." >&2
             exit 1
           fi
+          require_current_lexical_snapshot
           require_current_patchless_snapshot
           echo "Verified a trusted tracking issue exists for every inline suppression in this pull request."
 

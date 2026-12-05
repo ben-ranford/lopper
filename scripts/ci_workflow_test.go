@@ -1037,7 +1037,7 @@ func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsB
 	t.Helper()
 
 	const varsStart = `no_prefix="no"`
-	const varsEnd = `slash_style_file_pattern='\.(c|cc|cjs|cpp|cs|cxx|go|h|hh|hpp|java|js|jsx|kt|kts|mjs|rs|swift|ts|tsx)$'` + "\n"
+	const varsEnd = "# GitHub's pull-files endpoint returns at most 3000 files"
 	varsStartIdx := strings.Index(gate.Run, varsStart)
 	if varsStartIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup")
@@ -1046,19 +1046,22 @@ func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsB
 	if varsEndRelIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup end marker")
 	}
-	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx+len(varsEnd)]
+	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx]
 
-	const loopBodyStart = `filename="$(echo "${file_json}" | jq -r '.filename')"`
-	const loopBodyEnd = `rm -f "${content_tmp}"` + "\n"
-	loopStartIdx := strings.Index(gate.Run, loopBodyStart)
+	const loopHeader = "while IFS= read -r file_json; do\n"
+	// The outer loop's output redirection identifies its end even when the
+	// scan removes the temporary blob early inside a conditional.
+	const loopBodyEnd = "\n" + `done > "${suspect_pairs_file}"`
+	loopStartIdx := strings.Index(gate.Run, loopHeader)
 	if loopStartIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the per-file suspect scan loop body")
 	}
+	loopStartIdx += len(loopHeader)
 	loopEndRelIdx := strings.Index(gate.Run[loopStartIdx:], loopBodyEnd)
 	if loopEndRelIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the per-file suspect scan loop body end marker")
 	}
-	loopBody = gate.Run[loopStartIdx : loopStartIdx+loopEndRelIdx+len(loopBodyEnd)]
+	loopBody = gate.Run[loopStartIdx : loopStartIdx+loopEndRelIdx+1]
 
 	return varsBlock, loopBody
 }
