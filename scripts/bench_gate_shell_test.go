@@ -60,7 +60,19 @@ func TestBenchGatePreservesPackageSplittingAndCleansFailedRun(t *testing.T) {
 	}
 	toolDir := t.TempDir()
 	tempLog := filepath.Join(repo, "temporary-paths")
-	writeExecutableFile(t, filepath.Join(toolDir, "mktemp"), "#!/bin/sh\nset -eu\ncreated=$("+shellQuote(mktempBin)+" \"$@\")\nprintf '%s\\0' \"$created\" >> "+shellQuote(tempLog)+"\nprintf '%s\\n' \"$created\"\n")
+	wrapper := `#!/bin/sh
+set -eu
+created=$(` + shellQuote(mktempBin) + ` "$@")
+if [ -d "$created" ] && [ ! -e ` + shellQuote(tempLog) + ` ]; then
+  module_dir="$created/module-cache/example.org/module@v1"
+  mkdir -p "$module_dir"
+  touch "$module_dir/go.mod"
+  chmod 0555 "$module_dir"
+fi
+printf '%s\0' "$created" >> ` + shellQuote(tempLog) + `
+printf '%s\n' "$created"
+`
+	writeExecutableFile(t, filepath.Join(toolDir, "mktemp"), wrapper)
 	benchVars["PATH"] = toolDir + string(os.PathListSeparator) + os.Getenv("PATH")
 
 	output, _ := runMakeTargetInDirExpectExitCode(t, repo, "bench-gate", benchVars, 2)
