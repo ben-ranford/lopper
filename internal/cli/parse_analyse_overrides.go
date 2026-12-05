@@ -36,37 +36,17 @@ func resolveAnalyseThresholds(values analyseFlagValues, visited map[string]bool)
 		return thresholds.Values{}, thresholds.PathScope{}, nil, nil, "", "", nil, thresholds.FeatureConfig{}, "", err
 	}
 
-	policySources := append([]string{}, loadResult.PolicySources...)
-	policyTrace := append([]report.PolicyMergeTrace{}, loadResult.PolicyTrace...)
+	updates := cliOverrides.PolicyTrace("cli")
 	advisorySourcePath := strings.TrimSpace(loadResult.AdvisorySourcePath)
 	root := strings.TrimSpace(loadResult.AdvisorySourceTrustRoot)
-	if hasThresholdOverrides(cliOverrides) {
-		policySources = prependUniquePolicySource("cli", policySources)
-		traceIndex := make(map[string]int, len(policyTrace))
-		for i, item := range policyTrace {
-			traceIndex[item.Field] = i
-		}
-		for _, item := range cliPolicyTrace(cliOverrides) {
-			if index, ok := traceIndex[item.Field]; ok {
-				policyTrace[index].Source = item.Source
-				continue
-			}
-			traceIndex[item.Field] = len(policyTrace)
-			policyTrace = append(policyTrace, item)
-		}
-	}
 	if visited["advisory-source"] {
 		advisorySourcePath = strings.TrimSpace(*values.advisorySourcePath)
 		root = ""
-		policySources = prependUniquePolicySource("cli", policySources)
-		policyTrace = mergePolicyTraceItems(policyTrace, report.PolicyMergeTrace{Field: "advisories.source", Source: "cli"})
+		updates = append(updates, report.PolicyMergeTrace{Field: "advisories.source", Source: "cli"})
 	}
 
+	policySources, policyTrace := loadResult.PolicyProvenance("cli", updates)
 	return resolvedThresholds, loadResult.Scope, policySources, policyTrace, advisorySourcePath, root, append([]report.VulnerabilityException{}, loadResult.VulnerabilityExceptions...), loadResult.Features, loadResult.ConfigPath, nil
-}
-
-func prependUniquePolicySource(source string, sources []string) []string {
-	return thresholds.PrependPolicySource(source, sources)
 }
 
 func resolveAnalyseFeatures(visited map[string]bool, values analyseFlagValues, configFeatures thresholds.FeatureConfig) (featureflags.Set, error) {
@@ -247,77 +227,4 @@ func cliNotificationOverrides(visited map[string]bool, values analyseFlagValues)
 	}
 
 	return overrides, nil
-}
-
-func hasThresholdOverrides(overrides thresholds.Overrides) bool {
-	return overrides.FailOnIncreasePercent != nil ||
-		overrides.LowConfidenceWarningPercent != nil ||
-		overrides.MinUsagePercentForRecommendations != nil ||
-		overrides.MaxUncertainImportCount != nil ||
-		overrides.RemovalCandidateWeightUsage != nil ||
-		overrides.RemovalCandidateWeightImpact != nil ||
-		overrides.RemovalCandidateWeightConfidence != nil ||
-		overrides.HasLicenseDenyListOverride() ||
-		overrides.LicenseFailOnDeny != nil ||
-		overrides.LicenseIncludeRegistryProvenance != nil ||
-		overrides.ReachableVulnerabilityPriority != nil ||
-		overrides.LockfileDriftPolicy != nil
-}
-
-func cliPolicyTrace(overrides thresholds.Overrides) []report.PolicyMergeTrace {
-	trace := make([]report.PolicyMergeTrace, 0, 12)
-	if overrides.FailOnIncreasePercent != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.fail_on_increase_percent", Source: "cli"})
-	}
-	if overrides.LowConfidenceWarningPercent != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.low_confidence_warning_percent", Source: "cli"})
-	}
-	if overrides.MinUsagePercentForRecommendations != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.min_usage_percent_for_recommendations", Source: "cli"})
-	}
-	if overrides.MaxUncertainImportCount != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.max_uncertain_import_count", Source: "cli"})
-	}
-	if overrides.ReachableVulnerabilityPriority != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.reachable_vulnerability_priority", Source: "cli"})
-	}
-	if overrides.LockfileDriftPolicy != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "thresholds.lockfile_drift_policy", Source: "cli"})
-	}
-	if overrides.RemovalCandidateWeightUsage != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "removal_candidate_weights.usage", Source: "cli"})
-	}
-	if overrides.RemovalCandidateWeightImpact != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "removal_candidate_weights.impact", Source: "cli"})
-	}
-	if overrides.RemovalCandidateWeightConfidence != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "removal_candidate_weights.confidence", Source: "cli"})
-	}
-	if overrides.HasLicenseDenyListOverride() {
-		trace = append(trace, report.PolicyMergeTrace{Field: "license.deny", Source: "cli"})
-	}
-	if overrides.LicenseFailOnDeny != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "license.fail_on_deny", Source: "cli"})
-	}
-	if overrides.LicenseIncludeRegistryProvenance != nil {
-		trace = append(trace, report.PolicyMergeTrace{Field: "license.include_registry_provenance", Source: "cli"})
-	}
-	return trace
-}
-
-func mergePolicyTraceItems(trace []report.PolicyMergeTrace, items ...report.PolicyMergeTrace) []report.PolicyMergeTrace {
-	out := append([]report.PolicyMergeTrace{}, trace...)
-	index := make(map[string]int, len(out))
-	for i, item := range out {
-		index[item.Field] = i
-	}
-	for _, item := range items {
-		if existing, ok := index[item.Field]; ok {
-			out[existing].Source = item.Source
-			continue
-		}
-		index[item.Field] = len(out)
-		out = append(out, item)
-	}
-	return out
 }
