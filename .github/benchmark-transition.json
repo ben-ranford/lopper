@@ -1,5 +1,66 @@
 {
-  "version": 1,
   "base_snapshot_sha256": "fba51c806a85b3ffcea43712e83c959d647cd3cf42ad84db4351834ec885b2b3",
-  "head_snapshot_sha256": "97236eae489f4b7a53e48d698dc6c624019dc3f10a384d184ab8424cdc13a769"
+  "head_snapshot_sha256": "97236eae489f4b7a53e48d698dc6c624019dc3f10a384d184ab8424cdc13a769",
+  "qualification": {
+    "channels": {
+      "rolling": {
+        "allocations": {
+          "artifact_id": 15922412276,
+          "sha256": "f234d7f7421f6670a5b9cdf5b6107ef09c36e4e1e294f842fa9f4f911685a52c"
+        },
+        "base_harness": "git-hash-object:c983e90efb8527f351007c937eadb19df41b07dd",
+        "default_godebug": "",
+        "head_harness": "git-hash-object:3816d2396415287d0bbcbbe1a8a8872af5358098",
+        "runner_image": "ubuntu26",
+        "runner_image_version": "20261129.15.1",
+        "startup": {
+          "artifact_id": 15923010985,
+          "sha256": "8e270f025210bfee50a388ed2119150b7af23a50cb4e2a1488b1a24300c72875"
+        },
+        "toolchain_sha256": {
+          "asm": "a67997d99985e3ef3ecd30f029685d67d778a0c8f78b852396ef7738426c04b5",
+          "cc": "864711037b900acdb7a449cf48d912cefa935b527fb60c767ccb956779e66136",
+          "cgo": "0ac696dfbbcdd912cb833d7190c7f91388bac2d89d4dc79c8915a4e43239b675",
+          "compile": "40307e5f5c65a4b4220bbf35dbe014348780589ea2964003f0bf318fa14640e1",
+          "cxx": "fd8730a05275b1f8a149b7df3e38ef67cf7a21ec817a706206955cd2929b900b",
+          "go": "de0ae3e082ce7599eae4fb69fa2ef1e43b8f31ffd3fce62cdf81930aa9005050",
+          "link": "e2248a29fbbf15dac1fe72c9d646776dbcd38c9813b78182fe01a4a47f3299c3"
+        }
+      },
+      "stable": {
+        "allocations": {
+          "artifact_id": 15922690887,
+          "sha256": "36422ef53ae595520ea20a0fa646130c10e387a8d78ea5acc063118b551b8732"
+        },
+        "base_harness": "git-hash-object:c983e90efb8527f351007c937eadb19df41b07dd",
+        "default_godebug": "",
+        "head_harness": "git-hash-object:3816d2396415287d0bbcbbe1a8a8872af5358098",
+        "runner_image": "ubuntu26",
+        "runner_image_version": "20261129.15.1",
+        "startup": {
+          "artifact_id": 15922735701,
+          "sha256": "82a8cada7f9371f1c0e1824bbde10343372b6d3702b359517668e64b5f6732dc"
+        },
+        "toolchain_sha256": {
+          "asm": "a67997d99985e3ef3ecd30f029685d67d778a0c8f78b852396ef7738426c04b5",
+          "cc": "864711037b900acdb7a449cf48d912cefa935b527fb60c767ccb956779e66136",
+          "cgo": "0ac696dfbbcdd912cb833d7190c7f91388bac2d89d4dc79c8915a4e43239b675",
+          "compile": "40307e5f5c65a4b4220bbf35dbe014348780589ea2964003f0bf318fa14640e1",
+          "cxx": "fd8730a05275b1f8a149b7df3e38ef67cf7a21ec817a706206955cd2929b900b",
+          "go": "de0ae3e082ce7599eae4fb69fa2ef1e43b8f31ffd3fce62cdf81930aa9005050",
+          "link": "e2248a29fbbf15dac1fe72c9d646776dbcd38c9813b78182fe01a4a47f3299c3"
+        }
+      }
+    },
+    "inputs": {
+      "go.mod": "998e51f0c6d59e3ec326ca867b0f99fa6fd2f1cf",
+      "go.sum": "341ffcdd4db3a56e3545bd607dedc9addc53f261",
+      "internal/report/format_bench_test.go": "8a2036a1ab486b8f7567b795ac6fbd91c1765c55"
+    },
+    "repository": "ben-ranford/lopper",
+    "run_id": 47495487739,
+    "source_base": "fbb6d0db3fd84d139ded1934ab957b5837117686",
+    "source_head": "6b0facf47a0b5e95e92dbd66e71b88b522af80fb"
+  },
+  "version": 2
 }
