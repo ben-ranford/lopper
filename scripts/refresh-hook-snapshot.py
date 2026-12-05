@@ -2,6 +2,8 @@
 """Manage an installed hook without replacing its active executable."""
 
 import argparse
+from contextlib import contextmanager
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -131,13 +133,9 @@ def edit_selected(config, local, effective, edit, check):
 
     # Reserve Git's canonical lock only for comparing and publishing a fully
     # rendered file. No Git subprocess runs with this lock held.
-    lock = config.with_name(config.name + ".lock")
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
     mode = stat.S_IMODE(previous[0].st_mode)
-    fd = os.open(lock, flags, mode)
-    identity = os.fstat(fd)
-    try:
-        with os.fdopen(fd, "wb") as output:
+    with config_lock(config, mode) as (output, publish, _):
+        with output:
             output.write(updated)
             output.flush()
             if os.name != "nt":
@@ -146,14 +144,64 @@ def edit_selected(config, local, effective, edit, check):
         check()
         verify_file(config, previous, "local Git config")
         verify_active()
+        publish()
+
+
+@contextmanager
+def config_lock(config, mode=0o600):
+    lock = config.with_name(config.name + ".lock")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    fd = os.open(lock, flags, mode)
+    identity = os.fstat(fd)
+    published = False
+
+    def verify():
         if not os.path.samestat(lock.lstat(), identity):
             raise RefreshError("local Git config lock changed")
+
+    def publish():
+        nonlocal published
+        verify()
         os.replace(lock, config)
+        published = True
+
+    try:
+        with os.fdopen(fd, "wb") as output:
+            yield output, publish, verify
     finally:
+        if not published:
+            try:
+                if os.path.samestat(lock.lstat(), identity):
+                    lock.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def legacy_cleanup_token(managed):
+    if managed.is_symlink() or not managed.is_dir():
+        raise RefreshError("expected a managed hook directory")
+    digest = hashlib.sha256()
+    for file in (managed.parent / "config", managed / "pre-commit"):
+        info, contents = regular_contents(file)
+        digest.update(repr(stamp(info)).encode("ascii"))
+        digest.update(hashlib.sha256(contents).digest())
+    return digest.hexdigest()
+
+
+def cleanup_legacy(managed, expected):
+    with config_lock(managed.parent / "config") as (output, _, verify_lock):
+        output.close()
+        if any(entry.name.startswith("snapshot-") for entry in managed.iterdir()):
+            return
+        if legacy_cleanup_token(managed) != expected:
+            raise RefreshError("managed hook or Git config changed during cleanup")
+        verify_active()
+        verify_lock()
+        (managed / "pre-commit").unlink()
         try:
-            if os.path.samestat(lock.lstat(), identity):
-                lock.unlink()
-        except FileNotFoundError:
+            managed.rmdir()
+        except OSError:
+            # Leave any unexpected files in place.
             pass
 
 
@@ -221,14 +269,21 @@ def refresh(local, effective):
             allow_generation_traversal(directory, managed)
         edit_selected(common / "config", local, effective, edit, check)
         committed = True
-        check()
-        verify_active()
-        if value() != selected:
-            raise RefreshError("effective core.hooksPath changed after refresh")
+        report_activation(selected)
         return selected
     finally:
         if not committed:
             discard_unpublished_hook(hook, identity)
+
+
+def report_activation(selected):
+    try:
+        verify_active()
+        effective = value()
+    except (RefreshError, OSError, subprocess.TimeoutExpired) as exc:
+        raise RefreshError(f"shared core.hooksPath was updated; cannot verify this worktree's selection: {exc}") from exc
+    if effective != selected:
+        print("Shared core.hooksPath was updated; this worktree selects a different hook", file=sys.stderr)
 
 
 def discard_unpublished_hook(hook, identity):
@@ -273,6 +328,9 @@ def main():
     update.add_argument("--effective")
     remove = actions.add_parser("uninstall")
     remove.add_argument("--local", required=True)
+    cleanup = actions.add_parser("cleanup-legacy")
+    cleanup.add_argument("--managed-dir", required=True, type=Path)
+    cleanup.add_argument("--expected")
     args = parser.parse_args()
     for name in ("SIGHUP", "SIGINT", "SIGTERM"):
         if hasattr(signal, name):
@@ -280,8 +338,12 @@ def main():
     try:
         if args.action == "refresh":
             print(refresh(args.local, args.effective))
-        else:
+        elif args.action == "uninstall":
             uninstall(args.local)
+        elif args.expected is None:
+            print(legacy_cleanup_token(args.managed_dir))
+        else:
+            cleanup_legacy(args.managed_dir, args.expected)
     except (RefreshError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"Unable to {args.action} managed hook: {exc}", file=sys.stderr)
         return 128 + CANCELLED if CANCELLED else 1

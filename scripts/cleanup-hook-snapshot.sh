@@ -4,8 +4,10 @@ set -eu
 requested_managed_dir=${LOPPER_CLEANUP_MANAGED_DIR-}
 requested_common_dir=${LOPPER_CLEANUP_COMMON_DIR-}
 requested_git_dir=${LOPPER_CLEANUP_GIT_DIR-}
+guard_legacy=0
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+		--guard-legacy) guard_legacy=1; shift ;;
 		--managed-dir) [ "$#" -ge 2 ] || exit 2; requested_managed_dir=$2; shift 2 ;;
 		--common-dir) [ "$#" -ge 2 ] || exit 2; requested_common_dir=$2; shift 2 ;;
 		--git-dir) [ "$#" -ge 2 ] || exit 2; requested_git_dir=$2; shift 2 ;;
@@ -224,6 +226,10 @@ else
 	managed_dir=$common_dir/lopper-hooks
 fi
 [ -d "$managed_dir" ] && [ ! -L "$managed_dir" ] || exit 0
+if [ "$guard_legacy" -eq 1 ]; then
+	legacy_helper=${script%/*}/refresh-hook-snapshot.py
+	legacy_token=$(run_preflight_git python3 -B "$legacy_helper" cleanup-legacy --managed-dir "$managed_dir") || exit 0
+fi
 source_common_dir=$(run_preflight_git git rev-parse --path-format=absolute --git-common-dir && printf x) || exit 0
 source_common_dir=${source_common_dir%x}; source_common_dir=${source_common_dir%?}
 LOPPER_CLEANUP_SOURCE_COMMON_DIR=$source_common_dir
@@ -250,6 +256,10 @@ if [ -n "$requested_common_dir" ] && [ -n "$requested_git_dir" ] && [ "$(file_id
 	alternate_inspected=$(xargs -0 -n 1 sh "$script" worktree "$managed_dir" "$references" <"$alternate_inventory") || exit 0
 	unset LOPPER_CLEANUP_ALT_INVENTORY
 	[ -n "$alternate_inspected" ] || exit 0
+fi
+if [ "$guard_legacy" -eq 1 ]; then
+	run_preflight_git python3 -B "$legacy_helper" cleanup-legacy --managed-dir "$managed_dir" --expected "$legacy_token" || :
+	exit 0
 fi
 # Never recursively delete the directory or remove unexpected user-owned files.
 [ -f "$managed_dir/pre-commit" ] && [ ! -L "$managed_dir/pre-commit" ] || exit 0

@@ -101,6 +101,29 @@ func TestHooksRefreshKeepsConfigWhenWorktreeSelectsPriorHook(t *testing.T) {
 	assertHookFixtureContents(t, config, before)
 }
 
+func TestHookGenerationPublicationRaces(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses POSIX shell executables")
+	}
+	for _, name := range []string{
+		"worktree-override", "stale-uninstall", "legacy-cleanup", "stale-refresh", "interrupted-refresh", "post-publication-error",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := newHookFixture(t)
+			dir, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture := filepath.Join(dir, "testdata", "hook-generation-races.py")
+			if output, err := hookCommand(repo, "python3", "-B", fixture, name); err != nil {
+				t.Fatalf("generation publication race: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
 func TestHooksRefreshPreservesSharedTraversal(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {

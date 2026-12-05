@@ -527,9 +527,9 @@ hooks-uninstall:
 			case "$$configured_path" in "$$managed_dir"|.githooks) run_preflight_git python3 -B scripts/refresh-hook-snapshot.py uninstall --local "$$configured_path";; esac; \
 			echo "Retained managed hook generations"; exit 0; \
 		done; \
-		case "$$configured_path" in "$$managed_dir"|.githooks) for managed_value in "$$managed_dir" .githooks; do run_preflight_git git config --local --fixed-value --unset-all core.hooksPath "$$managed_value" || { status=$$?; [ "$$status" -eq 5 ] || exit "$$status"; }; done ;; esac; \
+		case "$$configured_path" in "$$managed_dir"|.githooks) run_preflight_git python3 -B scripts/refresh-hook-snapshot.py uninstall --local "$$configured_path";; esac; \
 		echo "Removed managed core.hooksPath hook configuration"; \
-		sh scripts/cleanup-hook-snapshot.sh --managed-dir "$$managed_dir" --common-dir "$$common_dir" --git-dir "$$git_dir"
+		sh scripts/cleanup-hook-snapshot.sh --guard-legacy --managed-dir "$$managed_dir" --common-dir "$$common_dir" --git-dir "$$git_dir"
 
 vscode-extension-install:
 	cd $(VSCODE_EXTENSION_DIR) && npm ci
