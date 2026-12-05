@@ -14,6 +14,9 @@ func TestCoverageCommentDistinguishesMissingPassingAndFailingReports(t *testing.
 	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
 	render := workflowStepByName(t, workflow.Jobs, "publish-pr-reports", "Render coverage comment")
 	publish := workflowStepByName(t, workflow.Jobs, "publish-pr-reports", "Comment on coverage failure")
+	if publish.With["marker"] != "<!-- lopper-coverage-failure -->" {
+		t.Fatalf("unexpected coverage marker: %q", publish.With["marker"])
+	}
 	if !strings.Contains(publish.If, "steps.render_coverage.outputs.enabled != ''") || publish.With["enabled"] != "${{ steps.render_coverage.outputs.enabled }}" {
 		t.Fatal("coverage publication requires a known result")
 	}
@@ -33,6 +36,11 @@ func TestCoverageCommentDistinguishesMissingPassingAndFailingReports(t *testing.
 					t.Fatal(err)
 				}
 			}
+			if tt.enabled == "true" {
+				if err := os.WriteFile(filepath.Join(reports, "coverage-total.txt"), []byte("97.50\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			script := "const core = {setOutput(key, value) { if (key !== 'enabled') throw Error(key); process.stdout.write(value); }};\n" +
 				"(async () => {\n" + render.With["script"] + "\n})().catch(err => { console.error(err); process.exitCode = 1; });"
 			cmd := exec.CommandContext(t.Context(), "node", "-e", script)
@@ -43,10 +51,14 @@ func TestCoverageCommentDistinguishesMissingPassingAndFailingReports(t *testing.
 				t.Fatalf("publication enabled = %q, want %q: %v", out, tt.enabled, err)
 			}
 			if tt.enabled == "true" {
-				body, readErr := os.ReadFile(filepath.Join(root, "coverage-pr-comment.md"))
-				if readErr != nil || !strings.Contains(string(body), publish.With["marker"]) {
-					t.Fatalf("missing marked failure report: %v", readErr)
+				body, err := os.ReadFile(filepath.Join(root, "coverage-pr-comment.md"))
+				if err != nil {
+					t.Fatal(err)
 				}
+				if !strings.Contains(string(body), "Actual total: 97.50%") {
+					t.Fatal("rendered report is missing the coverage total")
+				}
+				assertRenderedMarkedPRCommentPublishes(t, publish, root)
 			}
 		})
 	}

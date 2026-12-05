@@ -347,17 +347,19 @@ func TestFeatureFlagTrustedCommentRenderingRendersSanitizedMarkdown(t *testing.T
 
 	root := t.TempDir()
 	commentDir := filepath.Join(root, "comments")
-	renderedDir := filepath.Join(root, "rendered")
+	renderedDir := filepath.Join(root, "feature-flag-comment-bodies")
 	tests := []trustedCommentRenderCase{
 		{
-			source: "feature-flag-enforcement.md",
-			marker: "<!-- lopper-feature-flag-enforcement -->",
-			title:  "Feature flag enforcement",
+			source:    "feature-flag-enforcement.md",
+			publisher: "Sync feature flag enforcement comment on PR",
+			marker:    "<!-- lopper-feature-flag-enforcement -->",
+			title:     "Feature flag enforcement",
 		},
 		{
-			source: "release-feature-flag-comment.md",
-			marker: "<!-- lopper-feature-flag-release-pr -->",
-			title:  "Release feature flags",
+			source:    "release-feature-flag-comment.md",
+			publisher: "Sync release feature guidance comment on PR",
+			marker:    "<!-- lopper-feature-flag-release-pr -->",
+			title:     "Release feature flags",
 		},
 	}
 	writeUntrustedCommentSources(t, commentDir, tests)
@@ -365,6 +367,8 @@ func TestFeatureFlagTrustedCommentRenderingRendersSanitizedMarkdown(t *testing.T
 
 	for _, tt := range tests {
 		assertTrustedCommentBody(t, renderedDir, tt)
+		caller := workflowStepByName(t, workflow.Jobs, "publish-comments", tt.publisher)
+		assertRenderedMarkedPRCommentPublishes(t, caller, root)
 	}
 }
 
@@ -572,9 +576,10 @@ type featureFlagArchiveCase struct {
 }
 
 type trustedCommentRenderCase struct {
-	source string
-	marker string
-	title  string
+	publisher string
+	source    string
+	marker    string
+	title     string
 }
 
 type featureFlagPublisherCase struct {
