@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.14 (2026-12-05)
+
+- Updated VS Code behavior: centralize analysis option policy
+- deps: clear VS Code development audit findings
+- deps: update dependency tar to v8
+- Updated the bundled `tar` dependency from 7.5.24 to 8.1.3.
+
 ## 1.8.13 (2026-12-02)
 
 - No user-visible VS Code extension changes.

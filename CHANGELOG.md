@@ -2,6 +2,55 @@
 
 Unreleased feature-flag migration guidance is maintained in the [v2 stable alias migration](docs/feature-flags.md#v2-stable-alias-migration) documentation so generated release entries remain chronological.
 
+## [1.8.14](https://github.com/ben-ranford/lopper/compare/v1.8.13...v1.8.14) (2026-12-05)
+
+
+### Preview Features
+
+* **dashboard:** align repository analysis policy ([#2084](https://github.com/ben-ranford/lopper/issues/2084)) ([eea41e6](https://github.com/ben-ranford/lopper/commit/eea41e66eabd413bd1280fa95a560cc625a314f6))
+
+
+### Bug Fixes
+
+* **ci:** admit the disabled Go configuration and clean private benchmark modules ([#2142](https://github.com/ben-ranford/lopper/issues/2142)) ([64817e0](https://github.com/ben-ranford/lopper/commit/64817e0ded9390c4d460e1d79e7b588a1b300a84))
+* **ci:** measure an independently reviewed report benchmark transition ([#2114](https://github.com/ben-ranford/lopper/issues/2114)) ([3acc971](https://github.com/ben-ranford/lopper/commit/3acc97118e0c85c9ecdab444f357db9ffbbf014e))
+* **ci:** verify marker-free files when suppression patches are missing ([#2096](https://github.com/ben-ranford/lopper/issues/2096)) ([737d3f7](https://github.com/ben-ranford/lopper/commit/737d3f7a7acb5e9169a2a3230c93d0139f0cbacb))
+* **deps:** clear VS Code development audit findings ([#2064](https://github.com/ben-ranford/lopper/issues/2064)) ([36fb61a](https://github.com/ben-ranford/lopper/commit/36fb61a8b7b2254e52cb815d24fa25aa8d5b05a3))
+* **deps:** update dependency tar to v8 ([#2018](https://github.com/ben-ranford/lopper/issues/2018)) ([445fe5f](https://github.com/ben-ranford/lopper/commit/445fe5f3fe8d879aa74cadbceaef50a693982b4a))
+* **deps:** update dependency tar to v8.1.1 ([#2100](https://github.com/ben-ranford/lopper/issues/2100)) ([5d3f8ba](https://github.com/ben-ranford/lopper/commit/5d3f8ba9f4428bfdd836787aee9d1aee6db29669))
+* **deps:** update dependency tar to v8.1.2 ([#2104](https://github.com/ben-ranford/lopper/issues/2104)) ([72cc88b](https://github.com/ben-ranford/lopper/commit/72cc88b1a3bf8c44250d603cafbc310cb3f42a4e))
+* **deps:** update dependency tar to v8.1.3 ([#2135](https://github.com/ben-ranford/lopper/issues/2135)) ([88808c1](https://github.com/ben-ranford/lopper/commit/88808c176a08e9d79db8e01e85d45213cba699dd))
+* **deps:** update github.com/charmbracelet/ultraviolet digest to 39a2990 ([#2132](https://github.com/ben-ranford/lopper/issues/2132)) ([e072e99](https://github.com/ben-ranford/lopper/commit/e072e99284a0848c91490bbb868c05f48a7bc391))
+* **deps:** update github.com/charmbracelet/ultraviolet digest to 8ed4998 ([#1832](https://github.com/ben-ranford/lopper/issues/1832)) ([60c7d1e](https://github.com/ben-ranford/lopper/commit/60c7d1e583343315ef5fcf99b0c4421d7c426d69))
+* **deps:** update github.com/charmbracelet/ultraviolet digest to 9eea7fd ([#2093](https://github.com/ben-ranford/lopper/issues/2093)) ([636d174](https://github.com/ben-ranford/lopper/commit/636d174f167dd87bf2302455a3303c25c41dd7a2))
+* **deps:** update module charm.land/bubbletea/v2 to v2.2.0 ([#1896](https://github.com/ben-ranford/lopper/issues/1896)) ([82ae745](https://github.com/ben-ranford/lopper/commit/82ae7454d06bcc94b87a03d5f6a00d786cb6c521))
+* **deps:** update module golang.org/x/mod to v0.43.0 ([#1852](https://github.com/ben-ranford/lopper/issues/1852)) ([010d20c](https://github.com/ben-ranford/lopper/commit/010d20c2c48cae6ac86a47ea83bf36550294f18e))
+* **deps:** update module golang.org/x/sys to v0.50.0 ([#2016](https://github.com/ben-ranford/lopper/issues/2016)) ([55a9502](https://github.com/ben-ranford/lopper/commit/55a9502068c05de1d8ff6f785af29c277438479b))
+* **hooks:** activate a complete generation when refreshing a managed hook ([#2099](https://github.com/ben-ranford/lopper/issues/2099)) ([8f18a01](https://github.com/ben-ranford/lopper/commit/8f18a013e91158dbbb8c620a7113c91ab0699418))
+* **js:** bound workspace catalog discovery ([#2055](https://github.com/ben-ranford/lopper/issues/2055)) ([f74b090](https://github.com/ben-ranford/lopper/commit/f74b090b1f5790c53d309524dc43acc94cd48158))
+* **js:** resolve usage against lexical import bindings ([#2074](https://github.com/ben-ranford/lopper/issues/2074)) ([9d77883](https://github.com/ben-ranford/lopper/commit/9d77883d2d72cd69209f3074b1a1ea0f0f9809fe))
+* **proof-python:** select the completed CPython 3.15.2 cache ([#2014](https://github.com/ben-ranford/lopper/issues/2014)) ([51afd4c](https://github.com/ben-ranford/lopper/commit/51afd4c7f96a3b07ea865517cb2fd63a94c71eaf))
+* **release:** encode the historical Sonar UTC bound ([#2019](https://github.com/ben-ranford/lopper/issues/2019)) ([82b0cd8](https://github.com/ben-ranford/lopper/commit/82b0cd8eba1ef9bdbdc8ff5ae9cd42413d50efbe))
+* **swift:** make bounded Carthage source detection deterministic ([#2066](https://github.com/ben-ranford/lopper/issues/2066)) ([bdffd1e](https://github.com/ben-ranford/lopper/commit/bdffd1ed57563d73c4c6487e9b8e78a4f23109bd))
+* **swift:** skip comments before bare regex literals ([#2021](https://github.com/ben-ranford/lopper/issues/2021)) ([ed7fe03](https://github.com/ben-ranford/lopper/commit/ed7fe03715117d2097633085e7afd0b1a24aa8a4))
+
+
+### Documentation
+
+* **contributing:** clarify local validation requirements ([#1982](https://github.com/ben-ranford/lopper/issues/1982)) ([e841852](https://github.com/ben-ranford/lopper/commit/e841852dae09f4e511d5a70ac6e0749bed0590cc))
+
+
+### Code Refactoring
+
+* **action:** share shell input and output helpers ([#2036](https://github.com/ben-ranford/lopper/issues/2036)) ([bc4b944](https://github.com/ben-ranford/lopper/commit/bc4b9442a7f580c1dceab22a6146e7e61a7c4d08))
+* **ci:** add shared marked comment action ([#2033](https://github.com/ben-ranford/lopper/issues/2033)) ([faf4332](https://github.com/ben-ranford/lopper/commit/faf433277e6a360cdf3cedb240e7b18f4acfa114))
+* **ci:** use the shared action for marked PR comments ([#2147](https://github.com/ben-ranford/lopper/issues/2147)) ([41854bd](https://github.com/ben-ranford/lopper/commit/41854bd0083f10088d09551300d3cfc4b7be8f7c))
+* **lang:** share adapter path containment checks ([#2071](https://github.com/ben-ranford/lopper/issues/2071)) ([a133d30](https://github.com/ben-ranford/lopper/commit/a133d301588d15d0003f17cbcf3fdc41dfda11ec))
+* **report:** split report implementation boundaries ([#2083](https://github.com/ben-ranford/lopper/issues/2083)) ([f39e036](https://github.com/ben-ranford/lopper/commit/f39e036ce7155d65ce26e637fbad31a246d5d898))
+* **safeio:** share lexical path containment ([#2047](https://github.com/ben-ranford/lopper/issues/2047)) ([5b26b88](https://github.com/ben-ranford/lopper/commit/5b26b88d570c0ae1e228d116d09d2c3449432ec0))
+* **thresholds:** share CLI and MCP policy provenance ([#2049](https://github.com/ben-ranford/lopper/issues/2049)) ([5eba37b](https://github.com/ben-ranford/lopper/commit/5eba37b5bb9ae67819241168cbffce6762370568))
+* **vscode:** centralize analysis option policy ([#2061](https://github.com/ben-ranford/lopper/issues/2061)) ([3f016f4](https://github.com/ben-ranford/lopper/commit/3f016f4ca95e4845956b9d6deaa0de16d853beb4))
+
 ## [1.8.13](https://github.com/ben-ranford/lopper/compare/v1.8.12...v1.8.13) (2026-12-02)
 
 
