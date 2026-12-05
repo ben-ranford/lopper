@@ -235,6 +235,65 @@ its original event, analyze that exact group pair, and require aggregate policy
 authorization. Candidate group YAML and constituent PR signoffs are not trusted
 substitutes. Live group proof remains an explicit future adoption prerequisite.
 
+## Scheduled status writer preparation
+
+Phase 1 of #2080 stages a scheduled job and a read-only proof producer. The
+event-driven controller remains active. The new jobs have no schedule trigger,
+the activation ID is blank, and both jobs have read-only status permissions.
+Phase 1 leaves #2080 open.
+
+### Read-only rehearsal
+
+On a reviewed protected revision, add the schedule while keeping the activation
+ID blank and both jobs read-only. The writer runs its seed step, uploads an empty
+manifest and a cursor at zero, and uploads a recovery copy of that exact manifest.
+The apply step is explicitly skipped. Record the scheduled run and attempt,
+the immutable workflow revision, the artifact IDs and expiry dates, and
+the terminal job metadata showing that apply was skipped and had no start time.
+Use the read-only `inspect-attempt` command for the selected attempt from protected
+source to verify the primary and recovery artifacts against provider evidence.
+Confirm a later protected attempt can read the retained evidence. Select the
+seed run to pin before enabling any status writes.
+
+### Journal custody
+
+The active writer records its exact batch before it can send a status. It keeps
+the primary manifest for two days and a recovery copy for 30 days, subject to
+repository retention policy. The copy keeps the original artifact ID so a
+retained receipt still binds to that write. An authenticated terminal writer
+receipt advances the cursor even when the separate proof job fails. Failure
+before sending leaves the item eligible for another attempt. An uncertain send
+holds its head until authenticated status history confirms the exact operation.
+
+Each plan checks a bounded, rotating set of held heads. Those heads do not use
+any slots in the unrelated pull request selection. An unavailable or inconclusive
+history keeps the affected head on hold. An exhausted journal bound or loss of
+all retained copies for an attempt that may have applied stops the writer. A
+missing artifact alone cannot prove that no request was sent.
+
+### Admission and writer cutover
+
+Review admission separately before granting the job write permission. The
+`queue-me` controller checks the live pair, review and suppression evidence
+through `scripts/queue_me_reuse.py` in its normal audit and again before the
+guarded merge. The current bridge does not read the scheduled status journal.
+It needs a read-only journal check for the exact head at both boundaries.
+Verify that unresolved writes and unavailable custody hold admission, and that
+unrelated heads can advance. Keep the required status context in force. The
+native status API has no conditional write using the previous status ID. Branch
+protection sees the latest commit status. Review any other allowed route to
+merge to ensure it also checks custody in the activated configuration.
+
+During cutover, pin the authenticated seed run ID in the protected workflow and
+move status write authority from the three event controller jobs
+(`invalidate-base`, `prepare`, and `publish`) to the serialized job. Existing
+runs keep their original permissions. Check that all older write-capable
+attempts are terminal before giving the new job write permission. Verify actual
+scheduled displacement, cursor advance after a terminal writer, and recovery
+from the retained copy in hosted evidence. If the provider does not give enough
+step evidence to prove that a displaced attempt never applied, hold pending
+review of the protected journal.
+
 ## Trusted suppression caller
 
 The controller also invokes the separate #1606 adapter from #1770 in a read-only
