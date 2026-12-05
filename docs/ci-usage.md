@@ -254,7 +254,7 @@ Preview action modes are explicitly gated:
 
 ### Pull request comment workflow
 
-The publisher updates the first bot comment with the report marker and deletes later matches in GitHub’s listing order. Setting `enabled` to `false` removes all matching comments. The repository uses this action for memory, dependency delta, coverage, and both feature flag reports.
+Put the report marker alone on the first line of the rendered body. The publisher updates the first bot comment that starts with that exact line and deletes later matches in GitHub’s listing order. A quotation of the marker elsewhere in a comment stays intact. Setting `enabled` to `false` removes all matching comments. The repository uses this action for memory, dependency delta, coverage, and both feature flag reports.
 
 ```yaml
 name: lopper-pr
