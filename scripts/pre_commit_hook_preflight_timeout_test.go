@@ -62,21 +62,24 @@ func assertHookMutationTimeout(t *testing.T, target string) {
 	marker := filepath.Join(t.TempDir(), "mutation-injected")
 	observePreflightFault(t, marker, "blocking configuration mutation")
 	mutationPattern := `"config --local core.hooksPath "*|"config --local --add core.hooksPath "*`
+	block := `mv .git/config .git/config.before-mutation || exit "$?"
+   mkfifo .git/config || exit "$?"`
 	if target == "hooks-uninstall" {
-		mutationPattern = `"config --local --unset core.hooksPath"|"config --local --fixed-value --unset-all core.hooksPath "*`
+		// Uninstall edits a private config copy. Delay just that Git command.
+		mutationPattern = `"config --file "*" --fixed-value --unset-all core.hooksPath "*`
+		block = "exec sleep 15"
 	}
 	writeFile(t, shimPath, fmt.Sprintf(`#!/bin/sh
 marker=%s
 case "$*" in
  %s)
   if [ ! -f "$marker" ]; then
-   mv .git/config .git/config.before-mutation || exit "$?"
-   mkfifo .git/config || exit "$?"
    printf '%%s\n' "$*" >"$marker" || exit "$?"
+   %s
   fi ;;
 esac
 exec %s "$@"
-`, shellQuote(marker), mutationPattern, shellQuote(realGit)))
+`, shellQuote(marker), mutationPattern, block, shellQuote(realGit)))
 	if err := os.Chmod(shimPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -85,11 +88,12 @@ exec %s "$@"
 	if err == nil || !strings.Contains(string(output), "Timed out while reading Git preflight configuration") {
 		t.Fatalf("%s mutation timeout = %v\n%s", target, err, output)
 	}
-	assertCommonConfigFIFO(t, fixture.configPath, false)
-	assertPreflightFileEquals(t, fixture.configPath+".before-mutation", fixture.configBefore)
 	if target == "hooks-uninstall" {
+		assertPreflightFileEquals(t, fixture.configPath, fixture.configBefore)
 		assertPreflightHookUnchanged(t, fixture, target)
 	} else {
+		assertCommonConfigFIFO(t, fixture.configPath, false)
+		assertPreflightFileEquals(t, fixture.configPath+".before-mutation", fixture.configBefore)
 		assertPreflightFileEquals(t, fixture.managedHook, readPreflightFile(t, filepath.Join(fixture.repoDir, ".githooks", "pre-commit")))
 	}
 	assertNoPreflightTimeoutTemps(t, tmpDir)
@@ -439,8 +443,12 @@ func withoutHardLinksEnv(t *testing.T) []string {
 
 func TestHooksInstallFallbackActivationFailureRetainsHook(t *testing.T) {
 	fixture := newPreflightTimeoutFixture(t, "hooks-install")
-	writeFile(t, fixture.configPath+".lock", "")
-	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-install", withoutHardLinksEnv(t)...)
+	// Let initial preflight finish. Git becomes busy when the filesystem declines
+	// the hard link, so activation fails after the fallback publishes the copy.
+	shimDir := t.TempDir()
+	writeFileMode(t, filepath.Join(shimDir, "ln"), "#!/bin/sh\n: > .git/config.lock\nexit 1\n", 0o755)
+	output, err := runMakeWithPreflightTimeout(t, fixture.repoDir, "hooks-install",
+		"PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err == nil {
 		t.Fatalf("activation unexpectedly succeeded: %s", output)
 	}

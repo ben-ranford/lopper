@@ -25,7 +25,7 @@ git config --get core.hooksPath
 test -x "$(git config --get core.hooksPath)/pre-commit"
 ```
 
-The Git configuration command must print a path ending in `lopper-hooks`. The final command checks that the hook at that path is executable.
+For a new installation, Git prints a path ending in `lopper-hooks`. After a refresh, Git can print a snapshot directory below that path. The final command checks that the selected hook is executable.
 
 If `origin` points to your fork, set the [fork validation base](#fork-validation-base) first. Run these checks before committing and rerun them if the revision changes before you push.
 
@@ -58,6 +58,30 @@ namespace and all lint checks; lock waiting has no fixed deadline, while the
 configured analysis timeout still applies after acquisition.
 
 `make hooks-install` installs or refreshes the managed hook in the repository's shared Git metadata, including upgrading an older installation. Every commit checks staged whitespace and Go formatting, then runs the full `make ci` target in a temporary worktree containing the exact staged snapshot; any failure blocks the commit. Install the CI prerequisites above before using the hook. This executes the staged Makefile and scripts, so install and commit only in a checkout you trust. Unstaged edits are excluded, HEAD-based gates see the staged snapshot as a new commit, and the temporary worktree is removed afterward. Your branch and index are not changed. The installed hook snapshot stays fixed between explicit installations. Installation is the trust decision for that snapshot. At runtime, the Bash hook inventories main and linked checkouts using system Git, rejects selected Git/gofmt/make paths (including every symlink hop) inside any checkout, and carries a PATH without checkout directories into staged CI. External Homebrew and version-manager installations remain supported. Inventory errors fail closed; stale foreign worktree registrations are excluded without pruning them. Hook-owned Git commands disable pagers, filesystem monitors, and repository hooks. These guarantees cover hook-selected tools, not sandboxing the staged Makefile or scripts. `make hooks-uninstall` removes only Lopper's managed `core.hooksPath` setting. It deletes the managed snapshot after confirming no live worktree references it; if inspection is ambiguous or fails, it retains the snapshot. Cleanup also retains the snapshot when `HOME` differs from the account home, that home cannot be determined, or `XDG_CONFIG_HOME` selects a custom root, since those environments can hide durable global hook references.
+A refresh with changed hook contents creates a complete executable in a new
+directory under the shared `lopper-hooks` directory. Python 3 is required.
+The installer changes the local Git configuration under Git's config lock
+after it verifies the previous selection. A Git process that already selected
+the previous directory can still run its hook. An unchanged refresh keeps the
+current path. Refresh writes its selection after any shared config includes.
+If a worktree setting overrides the shared selection before publication,
+refresh stops and preserves the shared config. If Git reports an override
+after publication, refresh reports that it updated the shared selection
+and that the worktree uses a different hook. The worktree setting and both
+executables remain intact. On POSIX, a completed generation
+preserves traversal for users of
+the shared hook directory and retains the previous hook's read and execute
+permissions.
+
+Uninstall removes managed entries from the shared repository-local config
+when that config selects a managed path. If the last local entry is a custom
+path, the earlier entries stay in place. Each worktree retains its own
+explicit settings. After a refresh, repeated uninstall keeps the previous
+generations available to processes that already selected them. Legacy cleanup
+checks for concurrent publication under Git's config lock before removing the
+old executable. It retains the executable if configuration or the audited
+hook changed during inspection.
+
 Cleanup audits every durable `core.hooksPath` value, including values hidden by higher-precedence overrides. It conservatively retains snapshots when system or global configuration contains relative hook paths or conditional includes, since other repositories may resolve those settings to the snapshot. Local and worktree conditional includes are evaluated in each owning worktree's context.
 Staged whitespace validation requires Git 2.41 or newer, using native `--attr-source` with the tree produced by `git write-tree`. Unsupported Git fails closed rather than falling back to checkout attributes. Repository `.gitattributes` files, including nested overrides, come only from that staged tree; HEAD and unstaged working-tree attributes do not override it. Git's usual precedence remains: `info/attributes` overrides repository attributes, which override global and system attributes; `core.whitespace` supplies the default when no whitespace attribute overrides it. Local configuration and non-repository attributes remain trusted policy. The hook freezes a private index from the staged tree and reuses it for whitespace, formatting, and CI, preserving alternate-index and linked-worktree inputs without changing the caller's index or working files. Do not concurrently modify the committing index or policy configuration: the hook validates one captured tree, and cannot lock external changes through Git's eventual commit operation.
 
