@@ -361,20 +361,7 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
     const forceFresh = options.forceFresh ?? false;
     const trigger = options.trigger ?? "command";
     if (!folder) {
-      const folders = vscode.workspace.workspaceFolders ?? [];
-      if (folders.length === 0) {
-        this.updateStatus("Lopper: no workspace", "Open a folder to analyse with Lopper.");
-        if (revealErrors) {
-          await vscode.window.showInformationMessage("Open a folder before running Lopper diagnostics.");
-        }
-      } else if (trigger === "command" && folders.every((listed) => !this.isWorkspaceFolderPresent(listed))) {
-        for (const listed of folders) {
-          this.clearUnavailableWorkspace(listed);
-        }
-        if (revealErrors) {
-          await vscode.window.showInformationMessage(unavailableWorkspaceMessage);
-        }
-      }
+      await this.handleMissingRefreshWorkspace(trigger, revealErrors);
       return;
     }
     if (!this.isWorkspaceFolderPresent(folder)) {
@@ -461,6 +448,26 @@ class LopperController implements LopperControllerContract, vscode.HoverProvider
       this.refreshSessions.setInFlight(workspaceKey, sessionKey, runId, refreshPromise);
     }
     await refreshPromise;
+  }
+
+  private async handleMissingRefreshWorkspace(trigger: RefreshTrigger, revealErrors: boolean): Promise<void> {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    if (folders.length === 0) {
+      this.updateStatus("Lopper: no workspace", "Open a folder to analyse with Lopper.");
+      if (revealErrors) {
+        await vscode.window.showInformationMessage("Open a folder before running Lopper diagnostics.");
+      }
+      return;
+    }
+    if (trigger !== "command" || folders.some((folder) => this.isWorkspaceFolderPresent(folder))) {
+      return;
+    }
+    for (const folder of folders) {
+      this.clearUnavailableWorkspace(folder);
+    }
+    if (revealErrors) {
+      await vscode.window.showInformationMessage(unavailableWorkspaceMessage);
+    }
   }
 
   private tryReuseAnalysis(options: {
