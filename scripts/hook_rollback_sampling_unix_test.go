@@ -5,6 +5,7 @@ package scripts
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -121,13 +122,17 @@ func appendRollbackProcessTree(result *strings.Builder, output string, pid int) 
 	}
 }
 
-func readRollbackMarker(path string) string {
+func readRollbackMarker(path string) (contents string) {
 	const limit = 128
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return ""
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			contents = ""
+		}
+	}()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
@@ -147,13 +152,16 @@ func TestHookRollbackSnapshotReportsOnlyOwnedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdout.Close()
-	defer writer.Close()
+	defer func() {
+		if err := stdout.Close(); err != nil {
+			t.Errorf("close controlled child output: %v", err)
+		}
+	}()
 	command := exec.Command("sh", "-c", "sleep 20 & child=$!; printf '%s\\n' \"$child\"; wait \"$child\"")
 	command.Stdout = writer
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
-		t.Fatal(err)
+		t.Fatal(errors.Join(err, writer.Close()))
 	}
 	t.Cleanup(func() {
 		killPreflightTestProcessGroup(t, command.Process.Pid, syscall.SIGKILL)
