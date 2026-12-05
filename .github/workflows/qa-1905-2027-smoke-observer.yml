@@ -1,0 +1,66 @@
+name: Native macOS smoke with rollback observer
+on:
+  push:
+    branches: [bug/1905-2027-16e2eb19-smoke-observer]
+permissions: {}
+jobs:
+  os-smoke:
+    name: os-smoke (macos-26)
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 46a58bc7574af7c216d54d92be58e57c9cdd75cc
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            Makefile
+            .github/workflows/ci.yml
+            scripts/bench_fixture_cache_main_test.go
+
+      - name: Verify checkout and capture provenance
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 46a58bc7574af7c216d54d92be58e57c9cdd75cc
+          test "$(git rev-parse --is-shallow-repository)" = true
+          test -z "$(git status --porcelain)"
+          mkdir "$RUNNER_TEMP/rollback-observer"
+          {
+            printf 'source=%s\n' "$(git rev-parse HEAD)"
+            printf 'tree=%s\n' "$(git rev-parse 'HEAD^{tree}')"
+            printf 'workflow=%s\n' "$GITHUB_SHA"
+            printf 'run=%s\n' "$GITHUB_RUN_ID"
+            printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'image_os=%s\n' "${ImageOS:-unknown}"
+            printf 'image_version=%s\n' "${ImageVersion:-unknown}"
+            printf 'command=make smoke\n'
+            go version
+            uname -sm
+          } > "$RUNNER_TEMP/rollback-observer/provenance.txt"
+
+      - name: Run smoke checks
+        id: smoke
+        run: make smoke
+
+      - name: Record smoke outcome
+        if: ${{ always() && steps.smoke.outcome != 'skipped' }}
+        shell: bash
+        env:
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: printf 'smoke_outcome=%s\n' "$SMOKE_OUTCOME" >> "$RUNNER_TEMP/rollback-observer/provenance.txt"
+
+      - name: Retain bounded provenance
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rollback-smoke-provenance-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rollback-observer/provenance.txt
+          if-no-files-found: error
+          retention-days: 3
