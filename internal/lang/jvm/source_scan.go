@@ -157,13 +157,14 @@ func scanJVMSourceFileWithReader(repoPath, path string, entry fs.DirEntry, depPr
 		relativePath = path
 	}
 
-	filePackage := parsePackage(content)
-	imports := parseImports(content, relativePath, filePackage, depPrefixes, depAliases)
+	source := shared.NewJVMSourceLines(content, relativePath)
+	filePackage := source.Package(parsePackage)
+	imports := parseSourceImports(source, filePackage, depPrefixes, depAliases)
 	result.Files = append(result.Files, fileScan{
 		Path:    relativePath,
 		Package: filePackage,
 		Imports: imports,
-		Usage:   countUsage(content, imports),
+		Usage:   source.CountUsage(imports, countUsage),
 	})
 	return nil
 }
@@ -239,28 +240,19 @@ func parsePackage(content []byte) string {
 	return strings.TrimSpace(string(matches[1]))
 }
 
-func parseImports(content []byte, filePath, filePackage string, depPrefixes, depAliases map[string]string) []importBinding {
-	sanitized := shared.MaskJVMImportSource(content, filePath)
+func parseSourceImports(source shared.JVMSourceLines, filePackage string, depPrefixes, depAliases map[string]string) []importBinding {
 	parser := jvmImportParser{
 		filePackage: filePackage,
 		depPrefixes: depPrefixes,
 		depAliases:  depAliases,
 	}
-	return shared.ParseImportLines(sanitized, filePath, parser.parseLine)
+	return source.ParseImports(parser.importRecord)
 }
 
 type jvmImportParser struct {
 	filePackage string
 	depPrefixes map[string]string
 	depAliases  map[string]string
-}
-
-func (p *jvmImportParser) parseLine(line string, _ int) []shared.ImportRecord {
-	record, ok := p.importRecord(line)
-	if !ok {
-		return nil
-	}
-	return []shared.ImportRecord{record}
 }
 
 func (p *jvmImportParser) importRecord(line string) (shared.ImportRecord, bool) {

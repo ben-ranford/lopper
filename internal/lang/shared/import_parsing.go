@@ -36,7 +36,11 @@ func StripBlockComments(content []byte) []byte {
 
 // MaskJVMImportSource masks block comments and literal contents while preserving source positions and Kotlin identifiers.
 func MaskJVMImportSource(content []byte, filePath string) []byte {
-	return scanImportSource(content, strings.EqualFold(filepath.Ext(filePath), ".java"), true)
+	return scanImportSource(content, isJavaImportSource(filePath), true)
+}
+
+func isJavaImportSource(filePath string) bool {
+	return strings.EqualFold(filepath.Ext(filePath), ".java")
 }
 
 func scanImportSource(content []byte, javaSource, maskLiterals bool) []byte {
@@ -49,6 +53,11 @@ func scanImportSource(content []byte, javaSource, maskLiterals bool) []byte {
 	if javaSource {
 		source.code, source.offsets = javaImportLexicalSource(stripped)
 	}
+	scanImportCode(&source, javaSource, maskLiterals, false)
+	return stripped
+}
+
+func scanImportCode(source *importSourceMask, javaSource, maskLiterals, maskLineComments bool) {
 	code := source.code
 
 	for index := 0; index < len(code); {
@@ -58,15 +67,17 @@ func scanImportSource(content []byte, javaSource, maskLiterals bool) []byte {
 		case code[index] == '\'' || code[index] == '"':
 			index = source.scanQuotedLiteral(index, javaSource, maskLiterals)
 		case hasBytePrefix(code, index, '/', '/'):
-			index = afterImportDelimiter(code, index+2, "\r\n")
+			end := afterImportDelimiter(code, index+2, "\r\n")
+			if maskLineComments {
+				source.mask(index, end)
+			}
+			index = end
 		case hasBytePrefix(code, index, '/', '*'):
 			index = source.scanBlockComment(index, !javaSource)
 		default:
 			index++
 		}
 	}
-
-	return stripped
 }
 
 func afterImportDelimiter(content []byte, start int, delimiters string) int {
