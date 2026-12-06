@@ -188,7 +188,7 @@ def legacy_cleanup_token(managed):
     return digest.hexdigest()
 
 
-def cleanup_legacy(managed, expected):
+def cleanup_legacy(managed, expected, identity):
     with config_lock(managed.parent / "config") as (output, _, verify_lock):
         output.close()
         if any(entry.name.startswith("snapshot-") for entry in managed.iterdir()):
@@ -197,20 +197,26 @@ def cleanup_legacy(managed, expected):
             raise RefreshError("managed hook or Git config changed during cleanup")
         verify_active()
         verify_lock()
-        (managed / "pre-commit").unlink()
-        try:
-            managed.rmdir()
-        except OSError:
-            # Leave any unexpected files in place.
-            pass
+        # Keep the configuration lock until the audited directory entry has
+        # been claimed and checked. Both uninstall paths use the same routine.
+        library = Path(__file__).with_name("hook-config-preflight.sh").resolve()
+        completed = subprocess.run(
+            ["sh", "-ec", '. "$1"; claim_hook_snapshot "$2" "$3"', "cleanup-legacy",
+             library.as_posix(), managed.as_posix(), identity], stdin=subprocess.DEVNULL)
+        if completed.returncode:
+            return completed.returncode if completed.returncode > 0 else 128 - completed.returncode
+        verify_active()
+        return 0
 
 
-def guard_legacy_cleanup(expected):
+def guard_legacy_cleanup(expected, identity):
     managed = common_directory() / "lopper-hooks"
     if expected is None:
         print(legacy_cleanup_token(managed))
     else:
-        cleanup_legacy(managed, expected)
+        if not identity:
+            raise RefreshError("missing audited hook identity")
+        return cleanup_legacy(managed, expected, identity)
 
 
 def stage_activation(candidate, selected):
@@ -338,6 +344,7 @@ def main():
     remove.add_argument("--local", required=True)
     cleanup = actions.add_parser("cleanup-legacy")
     cleanup.add_argument("--expected")
+    cleanup.add_argument("--identity")
     args = parser.parse_args()
     for name in ("SIGHUP", "SIGINT", "SIGTERM"):
         if hasattr(signal, name):
@@ -348,7 +355,7 @@ def main():
         elif args.action == "uninstall":
             uninstall(args.local)
         else:
-            guard_legacy_cleanup(args.expected)
+            return guard_legacy_cleanup(args.expected, args.identity)
     except (RefreshError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"Unable to {args.action} managed hook: {exc}", file=sys.stderr)
         return 128 + CANCELLED if CANCELLED else 1

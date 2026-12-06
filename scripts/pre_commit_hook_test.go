@@ -388,6 +388,34 @@ func TestHooksUninstallRemovesLegacyManagedPath(t *testing.T) {
 	}
 }
 
+func TestHooksUninstallRemovesOnlyExactManagedPaths(t *testing.T) {
+	t.Parallel()
+	original := newHookFixture(t)
+	repo := filepath.Join(filepath.Dir(original), "repository [x].+")
+	if err := os.Rename(original, repo); err != nil {
+		t.Fatal(err)
+	}
+	common := testutil.GitOutput(t, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	managed := common + "/lopper-hooks"
+	unrelated := []string{
+		"Xgithooks",
+		".githooks-extra",
+		strings.Replace(managed, "[x].+", "xANY", 1),
+		"",
+	}
+	runCommand(t, repo, "git", "config", "--local", "--unset-all", "core.hooksPath")
+	for _, value := range append(append([]string{}, unrelated...), managed, ".githooks", managed) {
+		runCommand(t, repo, "git", "config", "--local", "--add", "core.hooksPath", value)
+	}
+
+	runCommand(t, repo, "make", "hooks-uninstall")
+	got, err := hookCommand(repo, "git", "config", "--local", "--null", "--get-all", "core.hooksPath")
+	want := strings.Join(unrelated, "\x00") + "\x00"
+	if err != nil || got != want {
+		t.Fatalf("retained hooksPath entries = %q (%v), want %q", got, err, want)
+	}
+}
+
 func TestHooksInstallRejectsNonExecutableManagedHook(t *testing.T) {
 	t.Parallel()
 	repoDir := newHookFixture(t)

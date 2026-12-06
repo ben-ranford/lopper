@@ -16,8 +16,9 @@ rollback_initial_hook() {
 	initial_cleanup_temporary=$2
 	[ -n "$initial_cleanup_temporary" ] && [ "$initial_cleanup_hook" -ef "$initial_cleanup_temporary" ] || return 0
 	initial_cleanup_token=$(run_preflight_git python3 -B scripts/refresh-hook-snapshot.py cleanup-legacy) || return 1
-	[ "$initial_cleanup_hook" -ef "$initial_cleanup_temporary" ] || return 0
-	run_preflight_git python3 -B scripts/refresh-hook-snapshot.py cleanup-legacy --expected "$initial_cleanup_token"
+	[ ! -L "$initial_cleanup_hook" ] && [ "$initial_cleanup_hook" -ef "$initial_cleanup_temporary" ] || return 0
+	initial_hook_identity=$(file_identity "$initial_cleanup_temporary") || return 1
+	run_preflight_git python3 -B scripts/refresh-hook-snapshot.py cleanup-legacy --expected "$initial_cleanup_token" --identity "$initial_hook_identity"
 }
 
 preflight_handle_signal() {
@@ -28,6 +29,80 @@ preflight_handle_signal() {
 	cleanup_preflight_temps
 	exit "$preflight_signal_status"
 }
+
+# Call from a command substitution so only the allocator ignores signals.
+# The owning shell still handles cancellation after receiving the path.
+preflight_mktemp() {
+	trap '' HUP INT TERM
+	mktemp "$@"
+}
+
+file_identity() {
+ # Both stat variants follow links. Reject errors or unexpected output instead
+ # of treating an uninspectable file as distinct from the managed snapshot.
+ identity=$(stat -L -c '%d:%i' "$1" 2>/dev/null) ||
+  identity=$(stat -L -f '%d:%i' "$1" 2>/dev/null) || return 255
+ case "$identity" in
+  ''|*[!0-9:]*|:*|*:|*:*:*) return 255 ;;
+  *:*) printf '%s\n' "$identity" ;;
+  *) return 255 ;;
+ esac
+}
+
+restore_claimed_hook() {
+	[ -n "$claim_dir" ] || return 0
+	claimed_hook=$claim_dir/pre-commit
+	if [ -e "$claimed_hook" ] || [ -L "$claimed_hook" ]; then
+		# A hard link can restore a regular file without overwriting a new
+		# entry. Keep other file types and collisions for manual recovery.
+		if [ -f "$claimed_hook" ] && [ ! -L "$claimed_hook" ] &&
+			[ -d "$managed_dir" ] && [ ! -L "$managed_dir" ] &&
+			ln "$claimed_hook" "$managed_dir" 2>/dev/null &&
+			[ "$claimed_hook" -ef "$managed_hook" ]; then
+			rm -f "$claimed_hook" || :
+		fi
+		if [ -e "$claimed_hook" ] || [ -L "$claimed_hook" ]; then
+			printf 'Retaining hook entry for recovery: %s\n' "$claimed_hook" >&2
+			return 0
+		fi
+	fi
+	rmdir "$claim_dir" 2>/dev/null || :
+}
+
+# Claim within a subshell so its restoration trap also runs when this file
+# is sourced by the config-lock holder during a managed uninstall.
+claim_hook_snapshot() (
+	managed_dir=$1
+	managed_hook=$managed_dir/pre-commit
+	hook_identity=$2
+	claim_dir=
+	trap restore_claimed_hook EXIT
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	# Never recursively delete the directory or remove unexpected user-owned files.
+	if [ -L "$managed_dir" ] || [ -L "$managed_hook" ] || [ ! -f "$managed_hook" ] ||
+		[ "$(file_identity "$managed_hook")" != "$hook_identity" ]; then
+		echo "Retaining managed hook snapshot: path changed during inspection" >&2
+		exit 0
+	fi
+	# Move one public entry into a private directory on the same filesystem.
+	# Verify the moved entry before unlinking it. A rename at the public path
+	# during inspection or cleanup cannot change the target of the unlink.
+	claim_dir=$(preflight_mktemp -d "$managed_dir/pre-commit.cleanup.XXXXXX") || exit 0
+	claimed_hook=$claim_dir/pre-commit
+	mv -f "$managed_hook" "$claim_dir" || exit 0
+	if [ -L "$claimed_hook" ] || [ ! -f "$claimed_hook" ] ||
+		[ "$(file_identity "$claimed_hook")" != "$hook_identity" ]; then
+		echo "Retaining managed hook snapshot: path changed during inspection" >&2
+		exit 0
+	fi
+	rm -f "$claimed_hook" || exit $?
+	# Only a completed claim can remove the empty managed directory.
+	rmdir "$claim_dir" 2>/dev/null || exit 0
+	claim_dir=
+	rmdir "$managed_dir" 2>/dev/null || :
+)
 
 wait_preflight_child() {
 	while :; do
@@ -164,7 +239,7 @@ run_preflight_git() {
 	# and die before its path reaches this shell.
 	preflight_pending_signal=
 	preflight_defer_signals=1
-	preflight_state_dir=$(trap '' HUP INT TERM; mktemp -d "${TMPDIR:-/tmp}/lopper-hooks-preflight.XXXXXX") || {
+	preflight_state_dir=$(preflight_mktemp -d "${TMPDIR:-/tmp}/lopper-hooks-preflight.XXXXXX") || {
 		status=$?
 		preflight_state_dir=
 		preflight_defer_signals=0
