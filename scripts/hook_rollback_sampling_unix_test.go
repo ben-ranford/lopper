@@ -81,6 +81,10 @@ func appendRollbackFixtureState(result *strings.Builder, tmpDir, attempts string
 		result.WriteString("rollback attempts: unavailable\n")
 	}
 
+	appendRollbackTempInventory(result, tmpDir)
+}
+
+func appendRollbackTempInventory(result *strings.Builder, tmpDir string) {
 	const maxEntries = 128
 	const maxDirectories = 5
 	const unavailable = "remaining hook temp entries: unavailable\npreflight directories: unavailable\n"
@@ -95,23 +99,20 @@ func appendRollbackFixtureState(result *strings.Builder, tmpDir, attempts string
 		result.WriteString(unavailable)
 		return
 	}
-	hookTemps, preflightDirs := 0, 0
-	dirs := make([]string, 0, maxDirectories)
+	hookTemps := 0
+	var dirs []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, "lopper-hooks-") {
 			hookTemps++
 		}
 		if entry.IsDir() && strings.HasPrefix(name, "lopper-hooks-preflight.") {
-			preflightDirs++
-			if len(dirs) < maxDirectories {
-				dirs = append(dirs, name)
-			}
+			dirs = append(dirs, name)
 		}
 	}
 	fmt.Fprintf(result, "remaining hook temp entries: %d\n", hookTemps)
-	fmt.Fprintf(result, "preflight directories: %d\n", preflightDirs)
-	for i, name := range dirs {
+	fmt.Fprintf(result, "preflight directories: %d\n", len(dirs))
+	for i, name := range dirs[:min(len(dirs), maxDirectories)] {
 		fmt.Fprintf(result, "preflight directory %d:\n", i+1)
 		appendRollbackWatchdogState(result, filepath.Join(tmpDir, name))
 	}

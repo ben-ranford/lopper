@@ -12,9 +12,10 @@ import (
 	"time"
 )
 
+const rollbackDiagnosticChildStatus = "LOPPER_TEST_ROLLBACK_EXIT_STATUS"
+
 func TestHookRollbackUnexpectedExitDiagnostic(t *testing.T) {
-	const childStatus = "LOPPER_TEST_ROLLBACK_EXIT_STATUS"
-	if status := os.Getenv(childStatus); status != "" {
+	if status := os.Getenv(rollbackDiagnosticChildStatus); status != "" {
 		command := exec.CommandContext(t.Context(), "sh", "-c", `exit "$1"`, "sh", status)
 		process := startRollbackFixture(t, command)
 		firstTerm := time.Now().Add(-2 * time.Second)
@@ -32,19 +33,7 @@ func TestHookRollbackUnexpectedExitDiagnostic(t *testing.T) {
 		{"expected-status", "143", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			state := filepath.Join(t.TempDir(), "state")
-			attempts := filepath.Join(t.TempDir(), "attempts")
-			prepareRollbackExitDiagnosticState(t, test.name, state, attempts)
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHookRollbackUnexpectedExitDiagnostic$", "-test.v")
-			command.Env = append(os.Environ(), childStatus+"="+test.status,
-				"LOPPER_TEST_ROLLBACK_STATE="+state, "LOPPER_TEST_ROLLBACK_ATTEMPTS="+attempts)
-			output, err := command.CombinedOutput()
-			log := string(output)
-			if ctx.Err() != nil {
-				t.Fatalf("diagnostic subprocess timed out: %v\n%s", err, log)
-			}
+			log, err := runRollbackExitDiagnostic(t, test.name, test.status)
 			if test.status == "143" {
 				if err != nil || strings.Contains(log, "rollback attempts:") || strings.Contains(log, "remaining hook temp entries:") {
 					t.Fatalf("expected exit diagnostic should be silent: %v\n%s", err, log)
@@ -54,18 +43,40 @@ func TestHookRollbackUnexpectedExitDiagnostic(t *testing.T) {
 			if err == nil {
 				t.Fatalf("unexpected status must fail the fixture\n%s", log)
 			}
-			for _, want := range append(test.want,
-				"interrupted installer = exit status 1, want status 143", "after initial SIGTERM,", "after rollback FIFO reader became ready:") {
-				if !strings.Contains(log, want) {
-					t.Errorf("missing %q in diagnostic:\n%s", want, log)
-				}
-			}
-			for _, hidden := range []string{"private marker text", "unlisted-marker", "command arguments", "wait-channel"} {
-				if strings.Contains(log, hidden) {
-					t.Errorf("unexpected diagnostic data %q:\n%s", hidden, log)
-				}
-			}
+			assertUnexpectedRollbackExitDiagnostic(t, log, test.want)
 		})
+	}
+}
+
+func runRollbackExitDiagnostic(t *testing.T, stateName, status string) (string, error) {
+	t.Helper()
+	state := filepath.Join(t.TempDir(), "state")
+	attempts := filepath.Join(t.TempDir(), "attempts")
+	prepareRollbackExitDiagnosticState(t, stateName, state, attempts)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHookRollbackUnexpectedExitDiagnostic$", "-test.v")
+	command.Env = append(os.Environ(), rollbackDiagnosticChildStatus+"="+status,
+		"LOPPER_TEST_ROLLBACK_STATE="+state, "LOPPER_TEST_ROLLBACK_ATTEMPTS="+attempts)
+	output, err := command.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("diagnostic subprocess timed out: %v\n%s", err, output)
+	}
+	return string(output), err
+}
+
+func assertUnexpectedRollbackExitDiagnostic(t *testing.T, log string, stateDetails []string) {
+	t.Helper()
+	for _, want := range append(stateDetails,
+		"interrupted installer = exit status 1, want status 143", "after initial SIGTERM,", "after rollback FIFO reader became ready:") {
+		if !strings.Contains(log, want) {
+			t.Errorf("missing %q in diagnostic:\n%s", want, log)
+		}
+	}
+	for _, hidden := range []string{"private marker text", "unlisted-marker", "command arguments", "wait-channel"} {
+		if strings.Contains(log, hidden) {
+			t.Errorf("unexpected diagnostic data %q:\n%s", hidden, log)
+		}
 	}
 }
 
