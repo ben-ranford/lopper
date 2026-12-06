@@ -227,7 +227,7 @@ If you add a new language adapter, update the contributor-facing docs and user-f
 
 - Problem statement and intended behavior
 - What changed and why
-- Test evidence: list each local command and its result (`make ci`, `make demos-check`, `act pull_request -W .github/workflows/ci.yml --job verify`, manual commands, and fixtures)
+- List each local test command and its result, including `make ci`, `make demos-check`, the [local Linux checks and tests](docs/ci-usage.md), and manual commands or fixtures.
 - Documentation updates for user-facing behavior, flags, workflow changes, and examples
 - Feature flag lifecycle, release-lock, and graduation notes when the PR adds or changes flagged behavior
 - Performance notes when memory benchmark deltas are intentional, including whether `memory-approved` is needed
