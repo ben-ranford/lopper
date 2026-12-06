@@ -65,6 +65,14 @@ RELEASE_GO_LDFLAGS ?= -s -w $(RELEASE_VERSION_LDFLAGS)
 TEST_VERSION_LDFLAGS = -X $(VERSION_PKG).buildChannel=$(BUILD_CHANNEL)
 GO_TEST_LDFLAGS ?= $(TEST_VERSION_LDFLAGS)
 GO_TEST_LDFLAGS_ARGS = $(if $(strip $(GO_TEST_LDFLAGS)),-ldflags "$(GO_TEST_LDFLAGS)")
+override GO_TEST = $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS)
+# The local act image installs tools as root. Its test executables still need
+# normal file mode checks, including for directories and files with mode 000.
+ifeq ($(ACT),true)
+ifeq ($(shell uname -s):$(shell id -u),Linux:0)
+override GO_TEST += -exec '/usr/bin/setpriv --bounding-set=-dac_override,-dac_read_search --'
+endif
+endif
 
 # Keep the parallel CI partitions fixed so environment or command-line overrides
 # cannot omit a required gate. runtime-pycache-check runs after each partition.
@@ -154,7 +162,7 @@ vuln-check:
 
 test:
 	@pkgs=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./... | grep -Ev '/internal/app$$'); \
-		$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) $$pkgs
+		$(GO_TEST) $$pkgs
 	@$(MAKE) test-lockfiledrift-head
 	@python3 -m unittest scripts/vscode_release_notes_test.py scripts/release_build_notes_test.py scripts/benchmark_transition_test.py
 	@$(MAKE) vscode-release-notes-check
@@ -163,11 +171,11 @@ vscode-release-notes-check:
 	@python3 scripts/vscode_release_notes.py --check
 
 test-lockfiledrift-head:
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)
+	$(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)
 
 .PHONY: fuzz-corpus-check
 fuzz-corpus-check:
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) ./scripts -run '^(TestParserFuzzCorpusContract|TestParserFuzzWorkflowContract)$$'
+	$(GO_TEST) ./scripts -run '^(TestParserFuzzCorpusContract|TestParserFuzzWorkflowContract)$$'
 
 ci: fuzz-corpus-check
 
@@ -180,45 +188,45 @@ runtime-pycache-check:
 	fi
 
 cyclonedx-schema-check:
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) ./internal/report/render -run '^TestCycloneDXSchema'
+	$(GO_TEST) ./internal/report/render -run '^TestCycloneDXSchema'
 
 test-leaks:
 	@pkgs=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./... | grep -Ev '/internal/app$$'); \
-		GOLEAK=1 $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) $$pkgs
+		GOLEAK=1 $(GO_TEST) $$pkgs
 	@$(MAKE) test-leaks-lockfiledrift-head
 
 test-leaks-lockfiledrift-head:
-	GOLEAK=1 $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)
+	GOLEAK=1 $(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)
 
 test-race:
 	@pkgs=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./... | grep -Ev '/internal/app$$'); \
-		$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -race -timeout=15m $$pkgs
+		$(GO_TEST) -race -timeout=15m $$pkgs
 	@$(MAKE) test-race-lockfiledrift-head
 
 test-race-lockfiledrift-head:
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -race -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)
+	$(GO_TEST) -race -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)
 
 # Focused tests for the opt-in Stave UI:
 # the regular test/race/leak/coverage targets remain the repository-wide gates.
 stave-ui-check:
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) ./internal/ui -run '^(TestStave|TestCompareParity|TestLopperStave|TestNewStaveRenderer)'
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -count=100 -timeout=5m ./internal/ui -run '^TestStaveTerminalParentCancellationPublishesIndeterminateOutcome$$'
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -race -count=100 -timeout=5m ./internal/ui -run '^TestStaveTerminalParentCancellationPublishesIndeterminateOutcome$$'
+	$(GO_TEST) ./internal/ui -run '^(TestStave|TestCompareParity|TestLopperStave|TestNewStaveRenderer)'
+	$(GO_TEST) -count=100 -timeout=5m ./internal/ui -run '^TestStaveTerminalParentCancellationPublishesIndeterminateOutcome$$'
+	$(GO_TEST) -race -count=100 -timeout=5m ./internal/ui -run '^TestStaveTerminalParentCancellationPublishesIndeterminateOutcome$$'
 	@results=$$(mktemp); \
 	trap 'rm -f "$$results"' EXIT INT TERM; \
-	if ! GOLEAK=1 $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -json -count=20 -failfast -timeout=5m ./internal/ui -run '^TestStavePreviewParentCancellationRestoresTerminalAndReturnsCause$$' > "$$results"; then \
+	if ! GOLEAK=1 $(GO_TEST) -json -count=20 -failfast -timeout=5m ./internal/ui -run '^TestStavePreviewParentCancellationRestoresTerminalAndReturnsCause$$' > "$$results"; then \
 		cat "$$results"; exit 1; \
 	fi; \
 	python3 scripts/check-stave-test-results.py --parent-cancellation-timing < "$$results"
 	@results=$$(mktemp); \
 	trap 'rm -f "$$results"' EXIT INT TERM; \
-	if ! GOLEAK=1 $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -json -race -count=20 -failfast -timeout=5m ./internal/ui -run '^(TestStaveRestorationWaitsForReaderAcrossShutdown|TestStaveRestorationSignalProcess|TestStaveRestorationBeforeInputStart)$$' > "$$results"; then \
+	if ! GOLEAK=1 $(GO_TEST) -json -race -count=20 -failfast -timeout=5m ./internal/ui -run '^(TestStaveRestorationWaitsForReaderAcrossShutdown|TestStaveRestorationSignalProcess|TestStaveRestorationBeforeInputStart)$$' > "$$results"; then \
 		cat "$$results"; exit 1; \
 	fi; \
 	python3 scripts/check-stave-test-results.py --restoration-timing < "$$results"
 	@results=$$(mktemp); \
 	trap 'rm -f "$$results"' EXIT INT TERM; \
-	if ! $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -json -count=1 ./cmd/lopper -run '^(TestStaveTUI.*|TestTUIWithoutStaveFlagUsesLegacyLinePath)$$' > "$$results"; then \
+	if ! $(GO_TEST) -json -count=1 ./cmd/lopper -run '^(TestStaveTUI.*|TestTUIWithoutStaveFlagUsesLegacyLinePath)$$' > "$$results"; then \
 		cat "$$results"; exit 1; \
 	fi; \
 	python3 scripts/check-stave-test-results.py < "$$results"
@@ -227,7 +235,7 @@ bench-mem:
 	@mkdir -p $$(dirname "$(BENCH_OUTPUT)"); \
 	bench_output_tmp=$$(mktemp); \
 	trap 'rm -f "$$bench_output_tmp"' EXIT INT TERM; \
-	if ! GOFLAGS=-buildvcs=false $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -run '^$$' -bench . -benchmem -count=$(BENCH_COUNT) -benchtime=$(BENCH_TIME) $(MEMORY_BENCH_PACKAGES) > "$$bench_output_tmp" 2>&1; then \
+	if ! GOFLAGS=-buildvcs=false $(GO_TEST) -run '^$$' -bench . -benchmem -count=$(BENCH_COUNT) -benchtime=$(BENCH_TIME) $(MEMORY_BENCH_PACKAGES) > "$$bench_output_tmp" 2>&1; then \
 		cat "$$bench_output_tmp"; \
 		exit 1; \
 	fi; \
@@ -248,7 +256,7 @@ bench-gate:
 .PHONY: benchdelta-cov
 benchdelta-cov:
 	@mkdir -p .artifacts
-	@GOFLAGS=-buildvcs=false $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) ./tools/benchdelta -covermode=atomic -coverprofile=".artifacts/benchdelta-coverage.out"
+	@GOFLAGS=-buildvcs=false $(GO_TEST) ./tools/benchdelta -covermode=atomic -coverprofile=".artifacts/benchdelta-coverage.out"
 	@GOFLAGS=-buildvcs=false $(GO_CMD) run ./tools/coveragegate \
 		-coverprofile=".artifacts/benchdelta-coverage.out" \
 		-min=97.0 \
@@ -265,7 +273,7 @@ cov: cov-produce
 cov-produce:
 	@mkdir -p $$(dirname "$(COVERAGE_DEFAULT_FILE)")
 	@pkgs=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./... | grep -Ev '/internal/app$$|/internal/testutil$$|/internal/testsupport$$|/tools/benchdelta$$'); \
-		GOFLAGS=-buildvcs=false $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) $$pkgs -covermode=atomic -coverprofile="$(COVERAGE_DEFAULT_FILE)"
+		GOFLAGS=-buildvcs=false $(GO_TEST) $$pkgs -covermode=atomic -coverprofile="$(COVERAGE_DEFAULT_FILE)"
 	@$(MAKE) cov-lockfiledrift-head
 	@mkdir -p $$(dirname "$(COVERAGE_FILE)")
 	@{ \
@@ -285,7 +293,7 @@ cov-check:
 
 cov-lockfiledrift-head:
 	@mkdir -p $$(dirname "$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)")
-	GOFLAGS=-buildvcs=false $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE) -covermode=atomic -coverprofile="$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)"
+	GOFLAGS=-buildvcs=false $(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE) -covermode=atomic -coverprofile="$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)"
 
 build:
 	mkdir -p $(BIN_DIR)
@@ -547,7 +555,7 @@ vscode-extension-package:
 
 .PHONY: test-tui tui-demo
 test-tui: build
-	$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) ./internal/ui ./internal/cli
+	$(GO_TEST) ./internal/ui ./internal/cli
 	python3 -B -m unittest scripts/test_tui_test.py
 	python3 -B scripts/test_tui.py --binary "$(BIN_DIR)/$(BINARY_NAME)"
 
