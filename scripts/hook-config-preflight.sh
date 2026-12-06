@@ -25,11 +25,11 @@ preflight_handle_signal() {
 		preflight_pending_signal=$preflight_signal_status
 	fi
 	[ "$preflight_defer_signals" -eq 0 ] || return 0
-	# Save the first signal before a guarded rollback read resets its state.
-	set -- "$preflight_pending_signal"
 	trap '' HUP INT TERM
+	# A guarded rollback read resets the pending signal.
+	preflight_exit_status=$preflight_pending_signal
 	cleanup_preflight_temps
-	exit "$1"
+	exit "$preflight_exit_status"
 }
 
 wait_preflight_child() {
