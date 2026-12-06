@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"iter"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type swiftStatement struct {
@@ -132,7 +134,7 @@ func consumeSwiftCodeContent(content []byte, index int, builder *strings.Builder
 		state.lastCodeEnd = index + 1
 	}
 	if content[index] == '/' {
-		if end := swiftBareRegexEnd(content, index, contextEnd); end > index {
+		if end := swiftBareRegexEnd(content, index, builder.String()[:contextEnd]); end > index {
 			blankSwiftLiteral(content[index:end], builder)
 			return end
 		}
@@ -163,13 +165,16 @@ func consumeSwiftCodeContent(content []byte, index int, builder *strings.Builder
 }
 
 // A bare slash may open a regex in expression position, not after an operand.
-func swiftBareRegexPosition(content []byte, pos int) bool {
+func swiftBareRegexPosition(content []byte, maskedPrefix string) bool {
+	pos := len(maskedPrefix)
 	if pos == 0 {
 		return true
 	}
 	switch content[pos-1] {
-	case '\n', '\r', '=', '(', '[', '{', ',', ':', ';', '?', '!', '&', '|':
+	case '\n', '\r', '=', '(', '[', '{', ',', ':', ';', '?', '&', '|':
 		return true
+	case '!':
+		return swiftBangIntroducesRegex(maskedPrefix)
 	}
 	end := pos
 	for pos > 0 && swiftRegexContextWordByte(content[pos-1]) {
@@ -183,6 +188,62 @@ func swiftBareRegexPosition(content []byte, pos int) bool {
 	}
 }
 
+func swiftBangIntroducesRegex(prefix string) bool {
+	bang := len(prefix) - 1
+	start := bang
+	// Swift can split a prefix operator from the first slash of a regex.
+	for start > 0 {
+		ch, size := utf8.DecodeLastRuneInString(prefix[:start])
+		if !strings.ContainsRune("=-+!*%<>&|^~?.", ch) && !unicode.Is(swiftNonASCIIOperatorCharacters, ch) {
+			break
+		}
+		start -= size
+	}
+
+	return start == 0 || strings.ContainsRune(" \t\r\n\v\f\x00([{,;:", rune(prefix[start-1])) ||
+		(start == bang && followsSwiftTryKeyword(prefix[:start]))
+}
+
+// Swift's operator-character grammar also admits combining marks and selectors.
+var swiftNonASCIIOperatorCharacters = &unicode.RangeTable{
+	R16: []unicode.Range16{
+		{Lo: 0x00A1, Hi: 0x00A7, Stride: 1},
+		{Lo: 0x00A9, Hi: 0x00AB, Stride: 2},
+		{Lo: 0x00AC, Hi: 0x00AE, Stride: 2},
+		{Lo: 0x00B0, Hi: 0x00B1, Stride: 1},
+		{Lo: 0x00B6, Hi: 0x00B6, Stride: 1},
+		{Lo: 0x00BB, Hi: 0x00BF, Stride: 4},
+		{Lo: 0x00D7, Hi: 0x00F7, Stride: 32},
+		{Lo: 0x0300, Hi: 0x036F, Stride: 1},
+		{Lo: 0x1DC0, Hi: 0x1DFF, Stride: 1},
+		{Lo: 0x2016, Hi: 0x2017, Stride: 1},
+		{Lo: 0x2020, Hi: 0x2027, Stride: 1},
+		{Lo: 0x2030, Hi: 0x203E, Stride: 1},
+		{Lo: 0x2041, Hi: 0x2053, Stride: 1},
+		{Lo: 0x2055, Hi: 0x205E, Stride: 1},
+		{Lo: 0x20D0, Hi: 0x20FF, Stride: 1},
+		{Lo: 0x2190, Hi: 0x23FF, Stride: 1},
+		{Lo: 0x2500, Hi: 0x2775, Stride: 1},
+		{Lo: 0x2794, Hi: 0x2BFF, Stride: 1},
+		{Lo: 0x2E00, Hi: 0x2E7F, Stride: 1},
+		{Lo: 0x3001, Hi: 0x3003, Stride: 1},
+		{Lo: 0x3008, Hi: 0x3020, Stride: 1},
+		{Lo: 0x3030, Hi: 0x3030, Stride: 1},
+		{Lo: 0xFE00, Hi: 0xFE0F, Stride: 1},
+		{Lo: 0xFE20, Hi: 0xFE2F, Stride: 1},
+	},
+	R32: []unicode.Range32{{Lo: 0xE0100, Hi: 0xE01EF, Stride: 1}},
+}
+
+func followsSwiftTryKeyword(prefix string) bool {
+	before, found := strings.CutSuffix(prefix, "try")
+	if !found || (len(before) > 0 && swiftRegexContextWordByte(before[len(before)-1])) {
+		return false
+	}
+	// After a dot, try names a member. Comments in the prefix are already masked.
+	return !strings.HasSuffix(strings.TrimRight(before, " \t\r\n\v\f"), ".")
+}
+
 func swiftRegexContextWordByte(ch byte) bool {
 	return ch >= 0x80 || ch == '_' || ('0' <= ch && ch <= '9') ||
 		('A' <= ch && ch <= 'Z') || ('a' <= ch && ch <= 'z')
@@ -192,9 +253,9 @@ func swiftHorizontalSpace(ch byte) bool {
 	return ch == ' ' || ch == '\t'
 }
 
-func swiftBareRegexEnd(content []byte, start, contextEnd int) int {
+func swiftBareRegexEnd(content []byte, start int, maskedPrefix string) int {
 	first := start + 1
-	if first >= len(content) || swiftHorizontalSpace(content[first]) || !swiftBareRegexPosition(content, contextEnd) {
+	if first >= len(content) || swiftHorizontalSpace(content[first]) || !swiftBareRegexPosition(content, maskedPrefix) {
 		return start
 	}
 
