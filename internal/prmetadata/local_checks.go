@@ -76,22 +76,23 @@ func scanLocalCheckDeclarations(sourceLines []string, references map[string]stru
 }
 
 type markdownBlock struct {
-	fence           string
-	containers      []markdownContainer
-	comment         bool
-	rawComment      bool
-	danglingComment bool
-	inlineLiteral   inlineEnd
-	paragraph       bool
-	rawText         string
-	preformatted    []int
-	rawHTMLEnd      string
-	ordinaryHTML    bool
-	table           bool
-	referenceLines  int
-	references      map[string]struct{}
-	linkLabels      []markdownLinkLabel
-	sourceLine      int
+	fence            string
+	containers       []markdownContainer
+	comment          bool
+	rawComment       bool
+	danglingComment  bool
+	inlineLiteral    inlineEnd
+	paragraph        bool
+	rawText          string
+	preformatted     []int
+	rawHTMLEnd       string
+	ordinaryHTML     bool
+	unfinishedRawTag bool
+	table            bool
+	referenceLines   int
+	references       map[string]struct{}
+	linkLabels       []markdownLinkLabel
+	sourceLine       int
 }
 
 func (b *markdownBlock) skip(line string, following []string) bool {
@@ -103,7 +104,7 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 	content := b.containerContent(line)
 	preformatted := len(b.preformatted) > 0
 	if markdownBlankLine(content) {
-		b.ordinaryHTML = false
+		b.ordinaryHTML, b.unfinishedRawTag = false, false
 	}
 	if b.skipContinuingBlock(line, content, following) {
 		return true
@@ -111,8 +112,11 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 	if b.rawText != "" {
 		return b.skipRawTextLine(line, following)
 	}
+	if b.rawComment {
+		return b.skipRawCommentBlock(content, following) || preformatted
+	}
 	if b.ordinaryHTML {
-		return b.skipRawHTMLLine(content, following) || preformatted
+		return b.unfinishedRawTag || b.skipRawHTMLLine(content, following) || preformatted
 	}
 	if b.continueTable(content) {
 		return preformatted || b.danglingComment
@@ -137,12 +141,15 @@ func (b *markdownBlock) skipInlineParagraph(line string, following []string) boo
 		b.table, b.paragraph = true, false
 		return b.danglingComment
 	}
-	startsComment := markdownCommentBlock.MatchString(line)
-	b.paragraph = !b.rawComment && !startsComment && !markdownBlankLine(line) && !markdownParagraphBreak(line)
+	if !b.comment && markdownCommentBlock.MatchString(line) {
+		b.paragraph = false
+		return b.startRawCommentBlock(line, following)
+	}
+	b.paragraph = !markdownBlankLine(line) && !markdownParagraphBreak(line)
 	if markdownATXHeading.MatchString(line) {
 		following = nil
 	}
-	return b.skipComments(line, following, startsComment)
+	return b.skipComments(line, following)
 }
 
 func (b *markdownBlock) skipContinuingBlock(line, content string, following []string) bool {
@@ -174,10 +181,10 @@ func (b *markdownBlock) resumeAfterInlineLiteral(line string, following []string
 	switch {
 	case b.rawText != "":
 		b.scanRawText(line, content, following)
-	case b.ordinaryHTML:
+	case b.ordinaryHTML || b.rawComment:
 		b.skipRawHTMLLine(content, following)
 	default:
-		b.skipComments(content, following, false)
+		b.skipComments(content, following)
 	}
 }
 
@@ -212,11 +219,7 @@ func (b *markdownBlock) startLiteralBlock(line string, following []string) bool 
 	return true
 }
 
-func (b *markdownBlock) skipComments(line string, following []string, startsBlock bool) bool {
-	if !b.comment {
-		b.rawComment = startsBlock
-	}
-	endsBlock := b.rawComment && strings.Contains(line, "-->")
+func (b *markdownBlock) skipComments(line string, following []string) bool {
 	sawComment := b.comment || b.danglingComment
 	for {
 		rest, found := b.nextCommentDelimiter(line, following)
@@ -228,26 +231,12 @@ func (b *markdownBlock) skipComments(line string, following []string, startsBloc
 		b.danglingComment = false
 		line = rest
 	}
-	if endsBlock {
-		// A second comment on the raw block's closing line can remain open
-		// in the rendered HTML. Only another HTML comment can close it.
-		b.danglingComment = b.comment
-		b.comment = false
-		b.rawComment = false
-	}
 	return sawComment
 }
 
 func (b *markdownBlock) nextCommentDelimiter(line string, following []string) (string, bool) {
 	if b.comment {
-		if b.rawComment {
-			return nextRawHTMLComment(line, true)
-		}
-		return nextInlineCommentClose(line)
-	}
-	if b.rawComment {
-		_, rest, found := strings.Cut(line, "<!--")
-		return rest, found
+		return nextHTMLCommentClose(line)
 	}
 	for at := strings.IndexAny(line, markdownDelimiterChars); at >= 0; at = strings.IndexAny(line, markdownDelimiterChars) {
 		line = line[at:]

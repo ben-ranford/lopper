@@ -50,7 +50,7 @@ func hasMarkdownInlineCommentEnd(line string, following []string) bool {
 	return false
 }
 
-func nextInlineCommentClose(line string) (string, bool) {
+func nextHTMLCommentClose(line string) (string, bool) {
 	closeAt := strings.Index(line, "-->")
 	// Once Markdown emits the comment, HTML also allows an abrupt close.
 	if abrupt := strings.Index(line, "--!>"); abrupt >= 0 && (closeAt < 0 || abrupt < closeAt) {

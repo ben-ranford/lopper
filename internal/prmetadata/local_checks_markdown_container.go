@@ -78,10 +78,8 @@ func (b *markdownBlock) endContainerBlock(remaining int) {
 	for len(b.preformatted) > 0 && b.preformatted[len(b.preformatted)-1] > remaining {
 		b.preformatted = b.preformatted[:len(b.preformatted)-1]
 	}
-	if b.rawComment && b.comment {
-		// A rendered HTML comment can extend beyond its Markdown container.
-		b.rawComment, b.comment, b.danglingComment = false, false, true
-	}
+	// The rendered HTML comment may extend beyond its Markdown container.
+	b.rawComment, b.unfinishedRawTag = false, false
 }
 
 func (b *markdownBlock) startContainers(line string) string {

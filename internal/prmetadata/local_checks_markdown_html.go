@@ -228,13 +228,19 @@ func (b *markdownBlock) trackPreformattedTag(line string) {
 	}
 }
 
-func nextRawHTMLComment(line string, closing bool) (string, bool) {
-	delimiter := "<!--"
-	if closing {
-		delimiter = "-->"
+func (b *markdownBlock) startRawCommentBlock(line string, following []string) bool {
+	_, rest, _ := strings.Cut(line, "<!--")
+	b.rawComment = shortInlineCommentEnd(rest) == 0
+	return b.skipRawCommentBlock(line, following)
+}
+
+// A raw Markdown comment block and a rendered HTML comment can close on
+// different lines. After an abrupt HTML close the remaining source is still raw.
+func (b *markdownBlock) skipRawCommentBlock(line string, following []string) bool {
+	if strings.Contains(line, "-->") {
+		b.rawComment = false
 	}
-	_, rest, found := strings.Cut(line, delimiter)
-	return rest, found
+	return b.skipRawHTMLLine(line, following)
 }
 
 // In an ordinary HTML block, Markdown fences and links are literal text.
@@ -244,7 +250,7 @@ func (b *markdownBlock) skipRawHTMLLine(line string, following []string) bool {
 	for line != "" {
 		if b.danglingComment {
 			var found bool
-			line, found = nextRawHTMLComment(line, true)
+			line, found = nextHTMLCommentClose(line)
 			b.danglingComment = !found
 			continue
 		}
@@ -254,7 +260,8 @@ func (b *markdownBlock) skipRawHTMLLine(line string, following []string) bool {
 		}
 		line = line[at:]
 		if rest, opened := strings.CutPrefix(line, "<!--"); opened {
-			line, b.danglingComment, skip = rest, true, true
+			end := shortInlineCommentEnd(rest)
+			line, b.danglingComment, skip = rest[end:], end == 0, true
 			continue
 		}
 		if b.rawText == "" && b.startRawText(line, following) {
@@ -265,12 +272,20 @@ func (b *markdownBlock) skipRawHTMLLine(line string, following []string) bool {
 			line = b.afterInlineRange(line, end)
 			continue
 		}
-		if end, found := closingRawTag(line, following); found {
-			b.trackPreformattedTag(line)
-			line = b.afterInlineRange(line, end)
-		} else {
-			line = line[1:]
-		}
+		line = b.afterRawTag(line, following)
 	}
-	return skip
+	return skip || b.unfinishedRawTag
+}
+
+func (b *markdownBlock) afterRawTag(line string, following []string) string {
+	if end, found := closingRawTag(line, following); found {
+		b.trackPreformattedTag(line)
+		return b.afterInlineRange(line, end)
+	}
+	if b.ordinaryHTML && markdownHTMLTagStart.MatchString(line) {
+		// An opener in a raw block can consume the remaining rendered text.
+		b.unfinishedRawTag = true
+		return ""
+	}
+	return line[1:]
 }
