@@ -246,15 +246,19 @@ class WakeupEvidenceTests(unittest.TestCase):
         self.assertNotIn("concurrency", job)
         self.assertEqual(" ".join(job["if"].split()),
                          "${{ github.repository == 'ben-ranford/lopper' && github.ref == 'refs/heads/main' && "
+                         "github.ref_protected && github.sha == github.workflow_sha && "
                          "github.event.workflow_run.event == 'pull_request' }}")
         self.assertEqual(job["permissions"], {
             "actions": "read", "contents": "read", "pull-requests": "read",
         })
         source, collect, upload = job["steps"]
         self.assertEqual(source["with"], {
-            "ref": "${{ github.workflow_sha }}", "fetch-depth": 0, "persist-credentials": False,
+            "repository": "ben-ranford/lopper", "fetch-depth": 0, "persist-credentials": False,
         })
-        self.assertEqual(collect["run"], "python3 -E -S -B scripts/reuse_status_wakeup.py collect")
+        self.assertEqual(collect["run"].splitlines(), [
+            'test "$(git rev-parse HEAD)" = "$REUSE_SOURCE_SHA"',
+            "python3 -E -S -B scripts/reuse_status_wakeup.py collect",
+        ])
         self.assertEqual(collect["env"]["REUSE_SOURCE_SHA"], "${{ github.workflow_sha }}")
         self.assertEqual(upload["with"]["name"],
                          "reuse-ci-wakeup-evidence-${{ github.run_id }}-${{ github.run_attempt }}")
