@@ -32,6 +32,18 @@ func (p *rollbackFixtureProcess) waitForRollback(t *testing.T, deadline, ready t
 	for {
 		select {
 		case <-p.done:
+			var exitError *exec.ExitError
+			if !errors.As(p.err, &exitError) || exitError.ExitCode() != 143 {
+				now := time.Now()
+				initial := now.Sub(deadline.Add(-rollbackFixtureRecoveryBudget)).Round(time.Millisecond)
+				afterFIFO := now.Sub(ready).Round(time.Millisecond)
+				// Wait has reaped the installer. Inspect only the fixture files.
+				var diagnostic strings.Builder
+				appendRollbackFixtureState(&diagnostic, tmpDir, attempts)
+				t.Logf("rollback exit observed %s after initial SIGTERM, %s after rollback FIFO reader became ready:\n%s",
+					initial, afterFIFO, diagnostic.String())
+				t.Fatalf("interrupted installer = %v, want status 143", p.err)
+			}
 			return
 		case <-timeout.C:
 			t.Fatal("interrupted installer exceeded bounded rollback")
@@ -58,46 +70,82 @@ func rollbackSnapshot(ctx context.Context, pid int, tmpDir, attempts string) str
 	} else {
 		appendRollbackProcessTree(&result, string(out), pid)
 	}
-	if data := readRollbackMarker(attempts); data != "" && strings.ReplaceAll(data, "attempt\n", "") == "" {
-		fmt.Fprintf(&result, "rollback attempts: %d\n", strings.Count(data, "\n"))
-	} else {
-		result.WriteString("rollback attempts: unavailable\n")
-	}
-	appendRollbackWatchdogState(&result, tmpDir)
+	appendRollbackFixtureState(&result, tmpDir, attempts)
 	return result.String()
 }
 
-func appendRollbackWatchdogState(result *strings.Builder, tmpDir string) {
-	dirs, err := filepath.Glob(filepath.Join(tmpDir, "lopper-hooks-preflight.*"))
+func appendRollbackFixtureState(result *strings.Builder, tmpDir, attempts string) {
+	if data, ok := readRollbackMarker(attempts); ok && strings.ReplaceAll(data, "attempt\n", "") == "" {
+		fmt.Fprintf(result, "rollback attempts: %d\n", strings.Count(data, "\n"))
+	} else {
+		result.WriteString("rollback attempts: unavailable\n")
+	}
+
+	const maxEntries = 128
+	const maxDirectories = 5
+	const unavailable = "remaining hook temp entries: unavailable\npreflight directories: unavailable\n"
+	folder, err := os.Open(tmpDir)
 	if err != nil {
-		result.WriteString("preflight directory inventory unavailable\n")
+		result.WriteString(unavailable)
 		return
 	}
-	for i, dir := range dirs[:min(len(dirs), 5)] {
-		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() {
+	entries, readErr := folder.ReadDir(maxEntries + 1)
+	if closeErr := folder.Close(); closeErr != nil ||
+		(readErr != nil && !errors.Is(readErr, io.EOF)) || len(entries) > maxEntries {
+		result.WriteString(unavailable)
+		return
+	}
+	hookTemps, preflightDirs := 0, 0
+	dirs := make([]string, 0, maxDirectories)
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "lopper-hooks-") {
+			hookTemps++
+		}
+		if entry.IsDir() && strings.HasPrefix(name, "lopper-hooks-preflight.") {
+			preflightDirs++
+			if len(dirs) < maxDirectories {
+				dirs = append(dirs, name)
+			}
+		}
+	}
+	fmt.Fprintf(result, "remaining hook temp entries: %d\n", hookTemps)
+	fmt.Fprintf(result, "preflight directories: %d\n", preflightDirs)
+	for i, name := range dirs {
+		fmt.Fprintf(result, "preflight directory %d:\n", i+1)
+		appendRollbackWatchdogState(result, filepath.Join(tmpDir, name))
+	}
+}
+
+func appendRollbackWatchdogState(result *strings.Builder, dir string) {
+	observed := false
+	for _, marker := range []string{
+		"active", "ready", "start", "watchdog-ready", "cancelled", "expired", "pending", "result",
+		"runner-pid", "expected-job", "running-jobs", "supervisor-jobs", "launch-error",
+	} {
+		path := filepath.Join(dir, marker)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		fmt.Fprintf(result, "preflight directory %d:\n", i+1)
-		for _, marker := range []string{
-			"active", "ready", "start", "watchdog-ready", "cancelled", "expired", "pending", "result",
-			"runner-pid", "expected-job", "running-jobs", "supervisor-jobs", "launch-error",
-		} {
-			path := filepath.Join(dir, marker)
-			info, err := os.Lstat(path)
-			if err != nil {
-				continue
-			}
-			fmt.Fprintf(result, "  %s age=%s", marker, time.Since(info.ModTime()).Round(time.Millisecond))
-			switch marker {
-			case "runner-pid", "expected-job", "running-jobs":
-				values := strings.Fields(readRollbackMarker(path))
-				if len(values) != 0 && strings.Trim(strings.Join(values, ""), "0123456789") == "" {
-					fmt.Fprintf(result, " pids=%s", strings.Join(values, " "))
-				}
-			}
-			result.WriteByte('\n')
+		observed = true
+		if err != nil {
+			fmt.Fprintf(result, "  %s unavailable\n", marker)
+			continue
 		}
+		fmt.Fprintf(result, "  %s age=%s", marker, time.Since(info.ModTime()).Round(time.Millisecond))
+		switch marker {
+		case "runner-pid", "expected-job", "running-jobs":
+			data, _ := readRollbackMarker(path)
+			values := strings.Fields(data)
+			if len(values) != 0 && strings.Trim(strings.Join(values, ""), "0123456789") == "" {
+				fmt.Fprintf(result, " pids=%s", strings.Join(values, " "))
+			}
+		}
+		result.WriteByte('\n')
+	}
+	if !observed {
+		result.WriteString("  no watchdog markers\n")
 	}
 }
 
@@ -126,26 +174,26 @@ func appendRollbackProcessTree(result *strings.Builder, output string, pid int) 
 	}
 }
 
-func readRollbackMarker(path string) (contents string) {
+func readRollbackMarker(path string) (contents string, ok bool) {
 	const limit = 128
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer func() {
 		if err := file.Close(); err != nil {
-			contents = ""
+			contents, ok = "", false
 		}
 	}()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return ""
+		return "", false
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil || len(data) > limit {
-		return ""
+		return "", false
 	}
-	return string(data)
+	return string(data), true
 }
 
 func TestHookRollbackSnapshotReportsOnlyOwnedState(t *testing.T) {
