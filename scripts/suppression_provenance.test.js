@@ -509,6 +509,19 @@ test('the real adapter initial and final attempt races produce authenticated out
   }
 });
 
+test('reports an out-of-window artifact when a newer attempt supersedes its producer', async () => {
+  const fixture = harness({ onRun: (run, count) => {
+    if (count >= 2) Object.assign(run, { run_attempt: 3, status: 'queued', conclusion: null });
+  } });
+  fixture.artifact.created_at = '2026-09-30T11:59:59Z';
+  await assert.rejects(verifyThroughOuter(fixture), (error) => {
+    assert.equal(verifyReuseSuppression.isDeferred(error), false);
+    assert.match(error.message, /artifact is outside the selected producer attempt/);
+    return true;
+  });
+  assert.equal(fixture.calls.content.length, 0);
+});
+
 test('the outer verifier distinguishes a pending observed epoch from an already successful one', async () => {
   for (const completesBeforeReadback of [false, true]) {
     const fixture = harness({ onRun: (run, count) => {

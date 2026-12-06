@@ -269,11 +269,10 @@ async function verifySuppressionProvenance({ github, context, expected: supplied
   ]);
   assertPull(pull.data, expected);
   const deferred = await assertRun(github, repo, run.data, workflow.data, expected, pull.data);
-  // A changed generation cannot authenticate an old artifact's attempt window.
-  // Its identity, bytes and report must still be valid before a typed deferral;
-  // an archive failure must never be hidden by concurrent CI progress.
+  // Validate the evidence against the caller's selected job window even if a
+  // newer attempt has started. Only valid evidence can produce a deferral.
   assertArtifact(artifact.data, expected, artifactId, archive);
-  if (!deferred) assertArtifactAttempt(artifact.data, expected);
+  assertArtifactAttempt(artifact.data, expected);
   readReport(archive);
   if (deferred) throw deferred;
   await recomputeFromTrustedSource(github, repo, pull.data, expected);
