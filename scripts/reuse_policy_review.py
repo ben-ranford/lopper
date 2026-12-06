@@ -17,7 +17,9 @@ POLICY_FILES = frozenset((
     "Makefile", "go.mod", "go.sum", "go.work", "go.work.sum", "CODEOWNERS",
     "docs/CODEOWNERS", ".github/CODEOWNERS",
 ))
-POLICY_DIRECTORIES = (".github/", "internal/reusecheck/", "tools/reusecheck/")
+POLICY_DIRECTORIES = (
+    ".github/", "internal/prmetadata/", "internal/reusecheck/", "tools/prcheck/", "tools/reusecheck/",
+)
 POLICY_SCRIPT_PREFIXES = (
     "scripts/check_reuse", "scripts/reuse_policy_review", "scripts/reuse_event", "scripts/check_duplication",
     "scripts/duplication_", "scripts/reuse_status_", "scripts/reuse_suppression", "scripts/suppression_provenance",
