@@ -186,16 +186,15 @@ func (b *markdownBlock) startRawText(line string, following []string) bool {
 	}
 	b.rawText = strings.ToLower(tag[1])
 	tagLine := strings.TrimLeft(line, " ")
-	content := ""
-	if end, found := closingRawTag(tagLine, following); found {
+	end, complete := closingRawTag(tagLine, following, false)
+	if complete {
 		b.trackPreformattedTag(tagLine)
-		if end.line > 0 {
-			b.inlineLiteral = end
-			return true
-		}
-		content = tagLine[end.column:]
 	}
-	b.scanRawText(line, content, following)
+	if end.line > 0 {
+		b.inlineLiteral = end
+		return true
+	}
+	b.scanRawText(line, tagLine[end.column:], following)
 	return true
 }
 
@@ -272,20 +271,22 @@ func (b *markdownBlock) skipRawHTMLLine(line string, following []string) bool {
 			line = b.afterInlineRange(line, end)
 			continue
 		}
-		line = b.afterRawTag(line, following)
+		var unfinished bool
+		line, unfinished = b.afterRawTag(line, following)
+		if unfinished {
+			return true
+		}
 	}
-	return skip || b.unfinishedRawTag
+	return skip
 }
 
-func (b *markdownBlock) afterRawTag(line string, following []string) string {
-	if end, found := closingRawTag(line, following); found {
+func (b *markdownBlock) afterRawTag(line string, following []string) (rest string, unfinished bool) {
+	end, complete := closingRawTag(line, following, b.ordinaryHTML)
+	if end == (inlineEnd{}) {
+		return line[1:], false
+	}
+	if complete {
 		b.trackPreformattedTag(line)
-		return b.afterInlineRange(line, end)
 	}
-	if b.ordinaryHTML && markdownHTMLTagStart.MatchString(line) {
-		// An opener in a raw block can consume the remaining rendered text.
-		b.unfinishedRawTag = true
-		return ""
-	}
-	return line[1:]
+	return b.afterInlineRange(line, end), !complete
 }

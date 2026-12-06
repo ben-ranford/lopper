@@ -79,7 +79,7 @@ func (b *markdownBlock) endContainerBlock(remaining int) {
 		b.preformatted = b.preformatted[:len(b.preformatted)-1]
 	}
 	// The rendered HTML comment may extend beyond its Markdown container.
-	b.rawComment, b.unfinishedRawTag = false, false
+	b.rawComment = false
 }
 
 func (b *markdownBlock) startContainers(line string) string {

@@ -12,10 +12,10 @@ func TestRawHTMLTagBoundaries(t *testing.T) {
 		{"<div", []string{"@event 123:value=active", ">Content"}, inlineEnd{line: 2, column: 1}, true},
 		{"<section data-name=", []string{" \"value > more\">body"}, inlineEnd{line: 1, column: 16}, true},
 		{"<div name=unquoted=token", []string{"other >tail"}, inlineEnd{line: 1, column: 7}, true},
-		{"<div title='unfinished", nil, inlineEnd{}, false},
+		{"<div title='unfinished", nil, inlineEnd{column: len("<div title='unfinished")}, false},
 		{"2 < 3", nil, inlineEnd{}, false},
 	} {
-		got, ok := closingRawTag(tc.line, tc.next)
+		got, ok := closingRawTag(tc.line, tc.next, true)
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("closingRawTag(%q, %q) = (%+v, %t), want (%+v, %t)", tc.line, tc.next, got, ok, tc.want, tc.ok)
 		}

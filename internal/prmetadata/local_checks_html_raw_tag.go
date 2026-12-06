@@ -3,8 +3,9 @@ package prmetadata
 import "strings"
 
 // A raw HTML block uses HTML attribute syntax, even when the same tag would
-// not qualify as an inline Markdown tag. Only an unquoted > ends the tag.
-func closingRawTag(line string, following []string) (inlineEnd, bool) {
+// not qualify as an inline Markdown tag. Return the extent of an unfinished
+// tag as well, since its source does not render as visible text.
+func closingRawTag(line string, following []string, blankEndsBlock bool) (inlineEnd, bool) {
 	if !markdownHTMLTagStart.MatchString(line) {
 		return inlineEnd{}, false
 	}
@@ -12,12 +13,20 @@ func closingRawTag(line string, following []string) (inlineEnd, bool) {
 	if column := state.endColumn(line); column > 0 {
 		return inlineEnd{column: column}, true
 	}
+	end := inlineEnd{column: len(line)}
 	for i, next := range following {
-		if column := state.endColumn(strings.TrimSuffix(next, "\r")); column > 0 {
+		next = strings.TrimSuffix(next, "\r")
+		// A blank ends an ordinary Markdown HTML block. A quote already
+		// open in the rendered HTML still encloses later source.
+		if blankEndsBlock && state.quote == 0 && markdownBlankLine(next) {
+			break
+		}
+		if column := state.endColumn(next); column > 0 {
 			return inlineEnd{line: i + 1, column: column}, true
 		}
+		end = inlineEnd{line: i + 1, column: len(next)}
 	}
-	return inlineEnd{}, false
+	return end, false
 }
 
 type rawTagAttributes struct {

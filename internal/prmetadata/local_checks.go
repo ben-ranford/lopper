@@ -76,23 +76,22 @@ func scanLocalCheckDeclarations(sourceLines []string, references map[string]stru
 }
 
 type markdownBlock struct {
-	fence            string
-	containers       []markdownContainer
-	comment          bool
-	rawComment       bool
-	danglingComment  bool
-	inlineLiteral    inlineEnd
-	paragraph        bool
-	rawText          string
-	preformatted     []int
-	rawHTMLEnd       string
-	ordinaryHTML     bool
-	unfinishedRawTag bool
-	table            bool
-	referenceLines   int
-	references       map[string]struct{}
-	linkLabels       []markdownLinkLabel
-	sourceLine       int
+	fence           string
+	containers      []markdownContainer
+	comment         bool
+	rawComment      bool
+	danglingComment bool
+	inlineLiteral   inlineEnd
+	paragraph       bool
+	rawText         string
+	preformatted    []int
+	rawHTMLEnd      string
+	ordinaryHTML    bool
+	table           bool
+	referenceLines  int
+	references      map[string]struct{}
+	linkLabels      []markdownLinkLabel
+	sourceLine      int
 }
 
 func (b *markdownBlock) skip(line string, following []string) bool {
@@ -104,7 +103,7 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 	content := b.containerContent(line)
 	preformatted := len(b.preformatted) > 0
 	if markdownBlankLine(content) {
-		b.ordinaryHTML, b.unfinishedRawTag = false, false
+		b.ordinaryHTML = false
 	}
 	if b.skipContinuingBlock(line, content, following) {
 		return true
@@ -116,7 +115,7 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 		return b.skipRawCommentBlock(content, following) || preformatted
 	}
 	if b.ordinaryHTML {
-		return b.unfinishedRawTag || b.skipRawHTMLLine(content, following) || preformatted
+		return b.skipRawHTMLLine(content, following) || preformatted
 	}
 	if b.continueTable(content) {
 		return preformatted || b.danglingComment
