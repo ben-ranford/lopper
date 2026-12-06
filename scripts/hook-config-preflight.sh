@@ -31,16 +31,40 @@ preflight_handle_signal() {
 
 wait_preflight_child() {
 	while :; do
+		if [ "${1-}" = defer ] && [ -n "$preflight_pending_signal" ]; then
+			return "$preflight_pending_signal"
+		fi
 		preflight_wait_status=0
 		wait "$preflight_wait_pid" || preflight_wait_status=$?
-		# A missing child is already reaped. Do not mistake a reused PID for
-		# ownership of the process that wait was asked to reap.
-		[ "$preflight_wait_status" -ne 127 ] || break
-		# A trapped signal can interrupt wait without reaping a live child.
-		# Keep ownership until it exits so cleanup cannot strand its temp state.
-		kill -0 "$preflight_wait_pid" 2>/dev/null || break
+		if [ "${1-}" = defer ] && [ -n "$preflight_pending_signal" ]; then
+			break
+		fi
+		[ "$preflight_wait_status" -gt 128 ] || break
+		# Rollback catches follow-up signals without setting a pending signal.
+		# Retry a wait interrupted by one of them while the child is still owned.
+		preflight_child_is_active "$preflight_wait_pid" || break
 	done
 	return "$preflight_wait_status"
+}
+
+preflight_child_is_active() {
+	preflight_owned_child=$1
+	# Use the current shell's job table. A PID probe cannot establish ownership,
+	# and jobs -p can include a reaped child on some shells.
+	LC_ALL=C jobs -l >"$preflight_state_dir/supervisor-jobs" || return 1
+	while read -r preflight_job preflight_marker preflight_job_pid preflight_job_state _; do
+		case "$preflight_job" in '['*[0-9]']'*) ;; *) continue ;; esac
+		case "$preflight_marker" in
+			+|-) : ;;
+			*) preflight_job_state=$preflight_job_pid; preflight_job_pid=$preflight_marker ;;
+		esac
+		[ "$preflight_job_pid" = "$preflight_owned_child" ] || continue
+		case "$preflight_job_state" in
+			Running|Stopped) return 0 ;;
+			*) continue ;;
+		esac
+	done <"$preflight_state_dir/supervisor-jobs"
+	return 1
 }
 
 cleanup_preflight_git() {
@@ -98,7 +122,10 @@ start_preflight_watchdog() {
 		printf x >"$preflight_state_dir/watchdog-ready"
 		wait "$sleeper_pid" || :
 		sleeper_pid=
-		if rmdir "$preflight_state_dir/active" 2>/dev/null || [ -f "$preflight_state_dir/cancelled" ]; then
+		# Claiming result publication removes active before result exists. A
+		# blocked or failed publication must not disable the deadline.
+		if [ ! -f "$preflight_state_dir/result" ] || [ -f "$preflight_state_dir/cancelled" ]; then
+			rmdir "$preflight_state_dir/active" 2>/dev/null || :
 			printf x >"$preflight_state_dir/expired"
 			# The runner can still be starting when the deadline expires. Keep
 			# looking briefly so a reader published just after expiry is signalled.
@@ -184,11 +211,19 @@ reader_group_is_running() {
 	cmp -s "$state_dir/running-jobs" "$state_dir/expected-job"
 }
 reader_group_is_running_or_interrupted() {
-	reader_group_is_running && return 0
-	# TERM can stop external cmp while this probe runs. Retry only after the
-	# supervisor trap records cancellation, and require fresh ownership proof.
+	if [ -z "$interrupted" ] && reader_group_is_running; then
+		return 0
+	fi
+	# Repeated signals can stop an external comparison again during cleanup.
+	# After cancellation, read a fresh, complete job listing with builtins.
 	[ -n "$interrupted" ] || return 1
-	reader_group_is_running
+	local owned_job= remaining_job= read_status=0
+	jobs -pr >"$state_dir/running-jobs" || return 1
+	{
+		IFS= read -r owned_job && [ "$owned_job" = "$reader_group" ] || return 1
+		IFS= read -r remaining_job || read_status=$?
+		[ "$read_status" -eq 1 ] && [ -z "$remaining_job" ]
+	} <"$state_dir/running-jobs"
 }
 interrupted=
 supervisor_pid=$$
@@ -307,14 +342,21 @@ kill -0 -- "-$reader_group" 2>/dev/null || exit 1
 exit "$status"
 ' -- "$preflight_state_dir" "$@" &
 	preflight_runner_pid=$!
+	status=0
+	preflight_wait_pid=$preflight_runner_pid
+	# A trap running inside the wait must not start a second wait for the same
+	# child. Handle cancellation after the interrupted wait returns.
+	wait_preflight_child defer || status=$?
+	# A signal status can also be the outcome of a completed wait. Enter
+	# cancellation with the runner PID only if the shell still owns a live job.
+	if [ "$status" -le 128 ] || [ -z "$preflight_pending_signal" ] || ! preflight_child_is_active "$preflight_runner_pid"; then
+		preflight_runner_pid=
+	fi
 	preflight_defer_signals=0
 	if [ -n "$preflight_pending_signal" ]; then
 		preflight_signal_status=$preflight_pending_signal
 		preflight_handle_signal
 	fi
-	status=0
-	preflight_wait_pid=$preflight_runner_pid
-	wait_preflight_child || status=$?
 	preflight_runner_pid=
 	stop_preflight_watchdog
 	if [ -f "$preflight_state_dir/expired" ]; then
