@@ -499,6 +499,21 @@ func TestCIWorkflowRunsRegressionProofGateInVerifyJob(t *testing.T) {
 	})
 }
 
+func TestCIWorkflowBindsBenchmarkReceiptTestsToSelectedGo(t *testing.T) {
+	t.Parallel()
+
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	receipts := workflowStepByName(t, workflow.Jobs, "verify-checks", "Test report benchmark qualification receipts")
+	assertWorkflowStringValues(t, []workflowStringValue{
+		{label: "receipt test Go root", got: receipts.Env["GOROOT"], want: "${{ steps.proof_runtime.outputs.go_root }}"},
+		{label: "receipt test offline modules", got: receipts.Env["GOPROXY"], want: "off"},
+	})
+	assertWorkflowStepRunContainsAll(t, receipts, "benchmark qualification receipts", []string{
+		`PATH="${GOROOT:?}/bin:$PATH" python3 -B -m unittest scripts/verify_report_qualification_test.py`,
+	})
+}
+
 func TestCIWorkflowUsesActOnlyMergeBasePRBaseFallback(t *testing.T) {
 	t.Parallel()
 
