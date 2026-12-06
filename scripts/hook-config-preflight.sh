@@ -21,12 +21,15 @@ rollback_initial_hook() {
 }
 
 preflight_handle_signal() {
-	if [ "$preflight_defer_signals" -eq 1 ]; then
+	if [ -z "$preflight_pending_signal" ]; then
 		preflight_pending_signal=$preflight_signal_status
-		return 0
 	fi
+	[ "$preflight_defer_signals" -eq 0 ] || return 0
+	# Save the first signal before a guarded rollback read resets its state.
+	set -- "$preflight_pending_signal"
+	trap '' HUP INT TERM
 	cleanup_preflight_temps
-	exit "$preflight_signal_status"
+	exit "$1"
 }
 
 wait_preflight_child() {
@@ -40,8 +43,8 @@ wait_preflight_child() {
 			break
 		fi
 		[ "$preflight_wait_status" -gt 128 ] || break
-		# Rollback catches follow-up signals without setting a pending signal.
-		# Retry a wait interrupted by one of them while the child is still owned.
+		# A trapped signal can interrupt wait before the child exits.
+		# Retry while this shell still owns the live child.
 		preflight_child_is_active "$preflight_wait_pid" || break
 	done
 	return "$preflight_wait_status"
@@ -68,9 +71,9 @@ preflight_child_is_active() {
 }
 
 cleanup_preflight_git() {
-	# Cancellation can trigger this EXIT cleanup while more signals are already
-	# queued. Handle follow-up signals so they cannot interrupt teardown.
-	trap ':' HUP INT TERM
+	# Ignore follow-up signals in this shell. A no-op trap can interrupt wait
+	# while Bash 3.2 is reaping the rollback children.
+	trap '' HUP INT TERM
 	if [ -n "$preflight_runner_pid" ]; then
 		: >"$preflight_state_dir/cancelled"
 		kill -TERM "$preflight_runner_pid" 2>/dev/null || :
@@ -198,7 +201,11 @@ run_preflight_git() {
 	# A separate Bash job owns its process group even when a reader exits from
 	# a TERM trap. Privileged mode prevents startup hooks or imported functions
 	# from changing the supervisor; reader arguments stay positional.
-	bash --noprofile --norc -p -c '
+	(
+		# The parent ignores follow-up signals during cleanup. Restore the
+		# supervisor's own HUP and TERM handling before starting Bash.
+		trap - HUP TERM
+		exec bash --noprofile --norc -p -c '
 state_dir=$1
 printf "%s\n" "$$" >"$state_dir/runner-pid" || exit 1
 shift
@@ -340,7 +347,8 @@ kill -0 -- "-$reader_group" 2>/dev/null || exit 1
 	wait "$reader_group" || :
 } 2>/dev/null
 exit "$status"
-' -- "$preflight_state_dir" "$@" &
+' -- "$preflight_state_dir" "$@"
+	) &
 	preflight_runner_pid=$!
 	status=0
 	preflight_wait_pid=$preflight_runner_pid
