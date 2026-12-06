@@ -190,7 +190,8 @@ exec `+shellQuote(goBin)+` "$@"
 	benchVars["GOMODCACHE"] = filepath.Join(home, "module-cache")
 	benchVars["GITHUB_EVENT_NAME"] = ""
 	benchVars["BENCH_COUNT"] = "1"
-	benchVars["BENCH_TIME"] = "1000x"
+	// Amortize one-time runtime allocations across enough 32-byte operations.
+	benchVars["BENCH_TIME"] = "100000x"
 	writeFile(t, filepath.Join(repo, "go.mod"), "module github.com/ben-ranford/lopper\n\ngo 1.26.0\n")
 	writeBenchGateSafeioStub(t, repo)
 	writeFile(t, filepath.Join(repo, "tools", "benchdelta", "main.go"), readConfig(t, "tools/benchdelta/main.go"))
