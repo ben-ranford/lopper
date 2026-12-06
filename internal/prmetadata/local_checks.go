@@ -111,11 +111,8 @@ func (b *markdownBlock) skip(line string, following []string) bool {
 	if b.rawText != "" {
 		return b.skipRawTextLine(line, following)
 	}
-	if b.rawComment {
-		return b.skipRawCommentBlock(content, following) || preformatted
-	}
-	if b.ordinaryHTML {
-		return b.skipRawHTMLLine(content, following) || preformatted
+	if b.rawComment || b.ordinaryHTML {
+		return b.skipRawBlock(content, following) || preformatted
 	}
 	if b.continueTable(content) {
 		return preformatted || b.danglingComment

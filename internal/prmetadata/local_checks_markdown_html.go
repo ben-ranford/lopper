@@ -230,13 +230,13 @@ func (b *markdownBlock) trackPreformattedTag(line string) {
 func (b *markdownBlock) startRawCommentBlock(line string, following []string) bool {
 	_, rest, _ := strings.Cut(line, "<!--")
 	b.rawComment = shortInlineCommentEnd(rest) == 0
-	return b.skipRawCommentBlock(line, following)
+	return b.skipRawBlock(line, following)
 }
 
 // A raw Markdown comment block and a rendered HTML comment can close on
 // different lines. After an abrupt HTML close the remaining source is still raw.
-func (b *markdownBlock) skipRawCommentBlock(line string, following []string) bool {
-	if strings.Contains(line, "-->") {
+func (b *markdownBlock) skipRawBlock(line string, following []string) bool {
+	if b.rawComment && strings.Contains(line, "-->") {
 		b.rawComment = false
 	}
 	return b.skipRawHTMLLine(line, following)
