@@ -237,23 +237,25 @@ substitutes. Live group proof remains an explicit future adoption prerequisite.
 
 ## Scheduled status writer preparation
 
-Phase 1 of #2080 stages a scheduled job and a read-only proof producer. The
-event-driven controller remains active. The new jobs have no schedule trigger,
-the activation ID is blank, and both jobs have read-only status permissions.
-Phase 1 leaves #2080 open.
+The read-only rehearsal for #2080 runs hourly at minute 37 UTC on protected
+`main`. The activation ID stays blank and both scheduled jobs have read-only
+status permissions. The event-driven controller continues to publish statuses.
 
 ### Read-only rehearsal
 
-On a reviewed protected revision, add the schedule while keeping the activation
-ID blank and both jobs read-only. The writer runs its seed step, uploads an empty
+On each first scheduled attempt the writer runs its seed step, uploads an empty
 manifest and a cursor at zero, and uploads a recovery copy of that exact manifest.
 The apply step is explicitly skipped. Record the scheduled run and attempt,
 the immutable workflow revision, the artifact IDs and expiry dates, and
-the terminal job metadata showing that apply was skipped and had no start time.
+the terminal job metadata showing that apply was skipped. GitHub can record
+the skip with an empty start time or matching start and completion times.
+For a fresh seed, use the next hourly run. A manual rerun cannot create a seed
+and can remove artifacts from the previous attempt.
 Use the read-only `inspect-attempt` command for the selected attempt from protected
 source to verify the primary and recovery artifacts against provider evidence.
-Confirm a later protected attempt can read the retained evidence. Select the
-seed run to pin before enabling any status writes.
+Confirm a later protected attempt can read the retained evidence. Each seed
+records its own run ID. Before enabling any status writes, verify that the
+selected seed is still the latest one and that the writer accepts the retained history.
 
 ### Journal custody
 

@@ -93,9 +93,10 @@ class WriterAPI(CursorAPI):
             if not skipped:
                 names += (drain.ownership.RECEIPT_STEP,)
             steps = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+            timestamp = stamp(9) if (not skipped or run_id == ACTIVATION) else None
             steps.append({"name": drain.APPLY_STEP, "status": "completed",
                           "conclusion": "skipped" if skipped else "success",
-                          "started_at": None if skipped else stamp(9)})
+                          "started_at": timestamp, "completed_at": timestamp})
             return {"total_count": 1, "jobs": [{"name": drain.WRITER_JOB, "status": "completed",
                      "run_id": run_id, "run_attempt": attempt, "head_sha": SOURCE, "steps": steps}]}
         return super().request(path, data)
@@ -193,6 +194,26 @@ class RetainedWriterTest(unittest.TestCase):
             self.assertEqual(list(receipt["outcomes"].values()), ["applied"])
         self.assertEqual([head for head, _ in self.api.appended], [FIRST])
         self.assertEqual(self.api.appended[0][1]["state"], "pending")
+
+    def test_seed_with_successful_apply_cannot_authorize_the_first_writer(self):
+        self.api.skipped.remove((ACTIVATION, 1))
+        with tempfile.TemporaryDirectory() as first:
+            code, error = self.invoke(Path(first), FIRST_ACTIVE, "plan-desired")
+            self.assertEqual(code, 2)
+            self.assertIn("lacks a completed read-only writer seed", error)
+        self.assertEqual(self.api.appended, [])
+
+    def test_read_only_seed_checks_skipped_step_timing(self):
+        seed = (ACTIVATION, 1)
+        writer = drain.writer_job(self.api, REPO, SOURCE, *seed)
+        apply = drain.ownership.step_named(writer, drain.APPLY_STEP)
+        with (patch.object(drain.ownership, "protected_workflow", return_value=self.seed_workflow),
+              patch.object(drain, "writer_job", return_value=writer)):
+            for started, ended, expected in ((None, None, True), (stamp(9), stamp(9), True),
+                                             (stamp(8), stamp(9), False)):
+                with self.subTest(started=started, ended=ended):
+                    apply.update(started_at=started, completed_at=ended)
+                    self.assertEqual(drain.seed_committed(self.api, REPO, seed, SOURCE), expected)
 
     def test_retained_uncertainty_does_not_fill_the_batch_for_unrelated_heads(self):
         held = [format(index + 500, "040x") for index in range(70)]
