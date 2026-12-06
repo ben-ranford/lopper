@@ -173,6 +173,16 @@ function Test-ReceiptProtocol {
   $diagnostic = $Utf8.GetBytes("RETENTION: startup [allocation-helper]: unavailable`n" + ('x'*2048))
   $startup.owner_control=@{stderr=@{raw_prefix_base64=[Convert]::ToBase64String($diagnostic)}}
   if ((Get-OwnerStartupStage $startup) -cne 'allocation-helper') { throw 'Self-test did not preserve the fixed setup stage' }
+  foreach ($case in @(
+    @('policy','check custody manifest path','policy operation=check custody manifest path'),
+    @('subject-prepare','read allocation record','subject-prepare operation=read allocation record'),
+    @('subject-prepare','unrecognized','subject-prepare'),
+    @('subject-checkout','read allocation record','subject-checkout')
+  )) {
+    $message=$Utf8.GetBytes("RETENTION: startup [$($case[0])]: $($case[1]): private detail")
+    $startup.owner_control.stderr.raw_prefix_base64=[Convert]::ToBase64String($message)
+    if ((Get-OwnerStartupStage $startup) -cne $case[2]) { throw 'Self-test did not isolate the fixed owner operation' }
+  }
   $unrecognized = $Utf8.GetBytes('RETENTION: startup [unrecognized]: details')
   $startup.owner_control.stderr.raw_prefix_base64=[Convert]::ToBase64String($unrecognized)
   if ((Get-OwnerStartupStage $startup) -cne '') { throw 'Self-test accepted an unrecognized owner startup stage' }
@@ -209,7 +219,16 @@ function Get-OwnerStartupStage($Receipt) {
   $prefix = [Convert]::FromBase64String($encoded.Substring(0,[Math]::Min(128,$encoded.Length)))
   # Only the fixed owner prefix is reportable here. Detailed helper output
   # stays in the bounded owner stderr receipt and has no effect on proof.
-  return [regex]::Match($Utf8.GetString($prefix),'\ARETENTION: startup \[(policy|subject-checkout|allocation-helper|allocation-record|allocation-custody)\]:').Groups[1].Value
+  $match = [regex]::Match($Utf8.GetString($prefix),'\ARETENTION: startup \[(policy|subject-prepare|subject-checkout|allocation-helper|allocation-record|allocation-custody)\]: (?<operation>[^:\r\n]+):?')
+  if (-not $match.Success) { return '' }
+  $stage = $match.Groups[1].Value
+  $operation = $match.Groups['operation'].Value
+  $allowed = switch ($stage) {
+    'policy' { @('check custody manifest path','check custody verifier path','verify custody manifest digest','verify custody verifier digest','verify control directory identity','read policy manifest','decode policy manifest','check control directory path','identify Go build cache directory','identify Go module cache directory','read Go build cache permissions','read Go module cache permissions','verify Go build cache permissions','verify Go module cache permissions') }
+    'subject-prepare' { @('verify allocation custody','read allocation record','decode allocation record','validate allocation state','start subject Go') }
+  }
+  if ($allowed -ccontains $operation) { return "$stage operation=$operation" }
+  return $stage
 }
 function Get-ControlDiagnosticSnippet {
   $parts = [Collections.Generic.List[string]]::new()
