@@ -203,23 +203,22 @@ function shellFile(path, content) {
   return /\.(?:ba|k|z)?sh$/i.test(path) || path.startsWith('.githooks/') || /^#![^\n]*\b(?:ba|k|z)?sh\b/.test(content);
 }
 
-// Only a literal heredoc delivered directly to cat is proven inert here.
-// Interpreter input, substitutions, pipes, expansions, and complex delimiters
-// retain their marker text and therefore cannot silently become exemptions.
-function maskLiteralHeredocs(content) {
-  let delimiter;
-  const lines = content.split('\n');
-  const masked = lines.map((line) => {
-    if (delimiter) {
-      if (line === delimiter) delimiter = undefined;
-      return '';
+// Even well-formed shell input may be executable in the program that consumes
+// it. Restrict data masking to direct cat commands without a visible local declaration.
+function auditShellHereDocuments(content) {
+  const lines = tracker.splitPhysicalLines(content).map((line) => line.replace(/\r$/, ''));
+  const { payload, comments, executable, incomplete } = tracker.scanShellHereDocuments(lines);
+  if (incomplete) hold('unterminated or unsupported heredoc containing audit input');
+  const ambiguous = [];
+  for (const [index, kind] of payload) {
+    if (kind === 'ambiguous' && hasSuspectMarker(lines[index])) ambiguous.push(index + 1);
+    if (kind === 'executable') lines[index] = executable.get(index);
+    if (kind === 'trusted' || kind === 'delimiter') {
+      const comment = comments.get(index) ?? -1;
+      lines[index] = comment < 0 ? '' : lines[index].slice(comment);
     }
-    const match = /^[ \t]*cat[ \t]+<<[ \t]*(['"])([A-Za-z_]\w*)\1[ \t]*$/.exec(line);
-    if (match) delimiter = match[2];
-    return line;
-  });
-  if (delimiter) hold('unterminated literal heredoc containing audit input');
-  return masked.join('\n');
+  }
+  return { prepared: lines.join('\n'), ambiguous };
 }
 
 function normalizeMarkers(content, path = '', normalizeBlockContinuation = true) {
@@ -519,11 +518,11 @@ function supportedBinaryData(path, body) {
 }
 
 function sourceMarkerLines(content, path, shell) {
-  const prepared = shell ? maskLiteralHeredocs(content) : content;
+  const { prepared, ambiguous } = shell ? auditShellHereDocuments(content) : { prepared: content, ambiguous: [] };
   const normalized = normalizeMarkers(prepared, path);
   const scannerPath = shell ? `${path}.sh` : path;
   if (shell || !tracker.usesLexicalCommentScan(path)) {
-    return new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell)]);
+    return new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell), ...ambiguous]);
   }
   const lines = new Set();
   const retain = lexicalCandidateFilter(prepared, path, lines);

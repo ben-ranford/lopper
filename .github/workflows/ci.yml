@@ -1804,6 +1804,663 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SUPPRESSIONS_FILE: ${{ runner.temp }}/pr-report-inputs/inline-suppressions.json
           JOB_START_MS: ${{ steps.verify_job_start.outputs.job-start-ms }}
+          # Keep the fixed AWK program as data outside the shell source.
+          LOPPER_FALLBACK_AWK: |2
+                patchless == "true" {
+                  # Scan raw file records before applying any diff syntax.
+                  if (shell_source()) {
+                    full_lines[++full_line_count] = $0
+                  } else scan_source_line($0)
+                  next
+                }
+                FNR == NR {
+                  full_line_count = FNR
+                  full_lines[FNR] = $0
+                  next
+                }
+                function is_unescaped_shell_operator_boundary(s, pos,    prior, backslashes) {
+                  prior = substr(s, pos - 1, 1)
+                  if (prior !~ /[;|&()]/) {
+                    return 0
+                  }
+                  backslashes = 0
+                  for (pos -= 2; pos >= 1 && substr(s, pos, 1) == "\\"; pos--) {
+                    backslashes++
+                  }
+                  return (backslashes % 2) == 0
+                }
+                function shell_word_boundary(c) { return c == "" || c ~ /[[:space:];|&()]/ }
+                function shell_hash_boundary(s, pos,    prior, backslashes, original_pos) {
+                  original_pos = pos
+                  prior = substr(s, pos - 1, 1)
+                  if (pos == 1 || prior ~ /[[:space:]]/) return 1
+                  if (prior !~ /[;|&()]/) return 0
+                  backslashes = 0
+                  for (pos -= 2; pos >= 1 && substr(s, pos, 1) == "\\"; pos--) backslashes++
+                  return backslashes % 2 == 0 && !(prior == ")" && shell_expansion_close == original_pos - 1)
+                }
+                # Each frame starts at n. Nested case commands append a mode after that sentinel.
+                function shell_top_mode() { return substr(shell_modes, length(shell_modes), 1) }
+                function shell_set_top_mode(mode) { shell_modes = substr(shell_modes, 1, length(shell_modes) - 1) mode }
+                function shell_make_word_ineligible() { if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "n" }
+                function shell_word_closes_case() {
+                  return shell_word == "esac" && substr(shell_eligibles, length(shell_frames), 1) == "y" && (shell_top_mode() == "p" || (shell_top_mode() == "b" && substr(shell_starts, length(shell_frames), 1) == "y"))
+                }
+                function shell_word_starts_command() {
+                  return substr(shell_starts, length(shell_frames), 1) == "y" && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() != "w" && shell_top_mode() !~ /^[pf]$/ && shell_word ~ /^(if|then|elif|else|while|until|do|!|\{)$/
+                }
+                function shell_unsupported_here_command(s, pos, top) {
+                  if (shell_word != "function" && shell_word != "time") return 0
+                  if (top !~ /[cu]/ || shell_returns !~ /h/ || shell_top_mode() ~ /^[wpf]$/ ||
+                      substr(shell_starts, length(shell_frames), 1) != "y" ||
+                      substr(shell_eligibles, length(shell_frames), 1) != "y") return 0
+                  return shell_word == "function" ||
+                    substr(s, pos) ~ /^[ \t]+(-p[ \t]+)?case([ \t]|$)/
+                }
+                function shell_finish_word() {
+                  if (substr(shell_frames, length(shell_frames), 1) !~ /[cu]/ || (shell_word == "" && substr(shell_eligibles, length(shell_frames), 1) == "y")) return
+                  if (shell_word == "case" && substr(shell_starts, length(shell_frames), 1) == "y" && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() !~ /^[pf]$/) shell_modes = shell_modes "w"
+                  else if (shell_word == "in" && shell_top_mode() == "w") shell_set_top_mode("p")
+                  else if (shell_word_closes_case()) shell_modes = substr(shell_modes, 1, length(shell_modes) - 1)
+                  shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) (shell_word_starts_command() ? "y" : "n")
+                  shell_word = ""
+                  shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "y"
+                }
+                function shell_push(kind) {
+                  shell_frames = shell_frames kind
+                  shell_returns = shell_returns (shell_quote == "" ? "n" : shell_quote)
+                  shell_modes = shell_modes "n"
+                  shell_starts = shell_starts "y"
+                  shell_eligibles = shell_eligibles "y"
+                  if (shell_here_depth) here_owner[shell_here_depth, length(shell_frames)] = ++here_next_owner
+                }
+                function shell_pop(    frame) {
+                  if (shell_here_depth) {
+                    frame = length(shell_frames)
+                    if (here_owner[shell_here_depth, frame] in here_count) shell_here_invalid = 1
+                    delete here_owner[shell_here_depth, frame]
+                  }
+                  shell_quote = substr(shell_returns, length(shell_returns), 1)
+                  if (shell_quote == "n") shell_quote = ""
+                  shell_frames = substr(shell_frames, 1, length(shell_frames) - 1)
+                  shell_returns = substr(shell_returns, 1, length(shell_returns) - 1)
+                  sub(/n[wpbf]*$/, "", shell_modes)
+                  shell_starts = substr(shell_starts, 1, length(shell_frames))
+                  shell_eligibles = substr(shell_eligibles, 1, length(shell_frames))
+                  shell_word = ""
+                }
+                function shell_function_declarator(s, i, top) {
+                  if (top !~ /^[cu]$/ || shell_top_mode() !~ /^[nb]$/) return 0
+                  if (substr(shell_starts, length(shell_frames), 1) != "y" || substr(shell_eligibles, length(shell_frames), 1) != "y") return 0
+                  if (shell_word !~ /^[A-Za-z_][A-Za-z0-9_]*$/) return 0
+                  if (match(substr(s, i), /^[ \t]*\([ \t]*\)/)) return RLENGTH
+                  return 0
+                }
+                function shell_open_group(top) {
+                  if (top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("f"); return }
+                  if (top ~ /[cu]/ && substr(shell_starts, length(shell_frames), 1) == "y") {
+                    shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "n"
+                    shell_push("u")
+                  } else shell_push("g")
+                }
+                function unsupported_here_redirect() { shell_here_invalid = 1; return 0 }
+                function shell_here_redirect(s, start, depth, split_input,    operator_split, top, first, i, c, word, quote, quoted, tabs, next_char, owner, slot) {
+                  operator_split = split_input && start == length(s) - 1
+                  if (!depth || shell_quote != "" || (!operator_split && substr(s, start, 2) != "<<") ||
+                      (start > 1 && substr(s, start - 1, 1) == "<") || substr(s, start + 2, 1) == "<") return 0
+                  top = shell_frames
+                  sub(/g+$/, "", top)
+                  if (top ~ /j$/) return unsupported_here_redirect()
+                  if (top ~ /[paml]$/) return 0
+                  if (operator_split) return unsupported_here_redirect()
+                  tabs = substr(s, start + 2, 1) == "-"
+                  i = start + 2 + tabs
+                  while (substr(s, i, 1) ~ /[ \t]/) i++
+                  if (substr(s, i, 1) == "#") return unsupported_here_redirect()
+                  first = i
+                  for (; i <= length(s); i++) {
+                    c = substr(s, i, 1)
+                    if (quote == "" && c ~ /[ \t;&|()<>]/) break
+                    if (c == quote) quote = ""
+                    else if (quote == "" && (c == sprintf("%c", 39) || c == "\"")) {
+                      quote = c
+                      quoted = 1
+                    } else if (c == "\\" && quote != sprintf("%c", 39)) {
+                      next_char = substr(s, i + 1, 1)
+                      if (next_char == "") return unsupported_here_redirect()
+                      quoted = 1
+                      if (quote == "\"" && next_char !~ /["\\$`]/) word = word c
+                      else {
+                        word = word next_char
+                        i++
+                      }
+                    } else {
+                      if (quote == "" && (c == "$" || c == "`")) return unsupported_here_redirect()
+                      word = word c
+                    }
+                  }
+                  if (quote != "" || i == first) return unsupported_here_redirect()
+                  owner = here_owner[depth, length(shell_frames)]
+                  slot = ++here_count[owner]
+                  here_pending[depth]++
+                  here_word[owner, slot] = word
+                  here_tabs[owner, slot] = tabs
+                  here_quoted[owner, slot] = quoted
+                  return i
+                }
+                function shell_here_text(source, row,    text) {
+                  if (source > 1) return here_source_text[source, row]
+                  text = full_lines[row]
+                  sub(/\r$/, "", text)
+                  return text
+                }
+                function shell_here_skipped(source, row) {
+                  return source > 1 && !here_source_start[source, row]
+                }
+                function shell_source() { return tolower(fname) ~ /\.(bash|ksh|sh|zsh)$/ }
+                function establish_here_layout() {
+                  if (here_layout_checked || !shell_source()) return
+                  here_layout_checked = 1
+                  here_view[1] = 1
+                  here_layout_valid = shell_here_layout(1, full_line_count, "", 1)
+                }
+                function shell_here_continues(text,    slashes) {
+                  while (length(text) > slashes && substr(text, length(text) - slashes, 1) == "\\") slashes++
+                  return slashes % 2
+                }
+                # Key each logical row by its last physical row. Retain
+                # the source span so a comment column can be mapped back.
+                function shell_here_join(first, limit, source, view,    row, text, logical) {
+                  here_source_parent[view] = source
+                  for (row = first; row <= limit; row++) {
+                    here_source_start[view, row] = 0
+                    if (shell_here_skipped(source, row)) continue
+                    text = shell_here_text(source, row)
+                    if (shell_here_continues(text)) {
+                      logical = logical substr(text, 1, length(text) - 1)
+                      continue
+                    }
+                    here_source_text[view, row] = logical text
+                    here_source_start[view, row] = first
+                    first = row + 1
+                    logical = ""
+                  }
+                }
+                function shell_here_record_comment(source, row, column,    start, parent, candidate, width) {
+                  if (source == 1) {
+                    here_comment[row] = column
+                    return
+                  }
+                  start = here_source_start[source, row]
+                  parent = here_source_parent[source]
+                  for (candidate = start; candidate < row; candidate++) {
+                    if (shell_here_skipped(parent, candidate)) continue
+                    width = length(shell_here_text(parent, candidate)) - 1
+                    if (column <= width) break
+                    column -= width
+                  }
+                  shell_here_record_comment(parent, candidate, column)
+                  # A joined comment covers every later fragment of the logical line.
+                  for (candidate++; candidate <= row; candidate++) {
+                    if (!shell_here_skipped(parent, candidate)) shell_here_record_comment(parent, candidate, 1)
+                  }
+                }
+                function shell_here_close(first, limit, depth, owner, slot,    i, text, logical, continued, source) {
+                  source = here_view[depth]
+                  here_close_start = first
+                  here_continued_body = 0
+                  for (i = first; i <= limit; i++) {
+                    if (shell_here_skipped(source, i)) continue
+                    text = shell_here_text(source, i)
+                    if (!here_quoted[owner, slot] && shell_here_continues(text)) {
+                      logical = logical substr(text, 1, length(text) - 1)
+                      continued = 1
+                      continue
+                    }
+                    logical = logical text
+                    if (here_tabs[owner, slot]) sub(/^\t+/, "", logical)
+                    if (logical == here_word[owner, slot]) return i
+                    if (continued) here_continued_body = 1
+                    here_close_start = i + 1
+                    logical = ""
+                    continued = 0
+                  }
+                  return 0
+                }
+                function shell_split_here_operator(s, source, row, limit,    next_text) {
+                  if (substr(s, length(s) - 1) != "<\\") return 0
+                  for (row++; row <= limit; row++) {
+                    if (shell_here_skipped(source, row)) continue
+                    next_text = shell_here_text(source, row)
+                    if (next_text != "\\") return substr(next_text, 1, 1) == "<"
+                  }
+                  return 0
+                }
+                # The layout is valid only when every collected delimiter closes.
+                # Nested command substitution has its own pending input queue.
+                function shell_here_layout(first, limit, state, depth,    i, text, body, owner, slot, close_line, close_first, row, completed) {
+                  if (depth > 32) return 0
+                  # A frame gets a new owner ID on every push, even at a reused depth.
+                  here_owner[depth, 0] = ++here_next_owner
+                  here_pending[depth] = 0
+                  for (i = first; i <= limit; i++) {
+                    if (shell_here_skipped(here_view[depth], i)) continue
+                    text = shell_here_text(here_view[depth], i)
+                    shell_mask_expansion_closers(text, state, depth, shell_split_here_operator(text, here_view[depth], i, limit))
+                    state = final_shell_state
+                    if (shell_here_invalid) return 0
+                    if (depth > 1 && shell_comment_index) shell_here_record_comment(here_view[depth], i, shell_comment_index)
+                    owner = here_owner[depth, length(shell_frames)]
+                    if (!shell_ready_here || !(owner in here_count)) continue
+                    body = i + 1
+                    completed = here_count[owner]
+                    for (slot = 1; slot <= completed; slot++) {
+                      close_line = shell_here_close(body, limit, depth, owner, slot)
+                      if (!close_line) return 0
+                      close_first = here_close_start
+                      for (row = body; row <= close_line; row++) here_payload[row] = 1
+                      if (!here_quoted[owner, slot]) {
+                        here_view[depth + 1] = here_view[depth]
+                        if (here_continued_body) {
+                          shell_here_join(body, close_first - 1, here_view[depth], depth + 1)
+                          here_view[depth + 1] = depth + 1
+                        }
+                        if (!shell_here_layout(body, close_first - 1, "h", depth + 1)) return 0
+                      }
+                      delete here_word[owner, slot]
+                      delete here_tabs[owner, slot]
+                      delete here_quoted[owner, slot]
+                      body = close_line + 1
+                    }
+                    delete here_count[owner]
+                    here_pending[depth] -= completed
+                    i = body - 1
+                  }
+                  if (depth > 1 && state != "h" && substr(state, 1, 2) != "h" SUBSEP) return 0
+                  if (depth > 1 && state != "h") {
+                    split(state, here_final, SUBSEP)
+                    if (here_final[2] != "") return 0
+                  }
+                  return here_pending[depth] == 0
+                }
+                # A shift in a possible indexed assignment cannot establish a document.
+                function shell_bracket_width(s, i, c, top,    after_identifier) {
+                  if (c == "$" && substr(s, i + 1, 1) == "[") {
+                    shell_make_word_ineligible()
+                    shell_push("l")
+                    shell_quote = ""
+                    return 2
+                  }
+                  if (shell_quote != "") return 0
+                  if (top ~ /^[lj]$/) {
+                    if (c == "[") shell_push(top)
+                    else if (c == "]") shell_pop()
+                    else return 0
+                  } else {
+                    if (!shell_here_depth || c != "[") return 0
+                    after_identifier = i == 1 ? shell_continues_identifier : substr(s, i - 1, 1) ~ /[A-Za-z0-9_]/
+                    if (!after_identifier) return 0
+                    shell_make_word_ineligible()
+                    shell_push("j")
+                  }
+                  return 1
+                }
+                function shell_mask_expansion_closers(s, initial_state, here_depth, split_input,    i, c, n, top, arithmetic, result, line_continues, redirect_end, width) {
+                  shell_comment_index = 0
+                  shell_here_depth = here_depth
+                  shell_here_invalid = 0
+                  if (tolower(fname) !~ /\.(bash|ksh|sh|zsh)$/) { final_shell_state = ""; return s }
+                  split(initial_state, state_parts, SUBSEP)
+                  shell_quote = state_parts[1]
+                  shell_frames = state_parts[2]
+                  shell_returns = state_parts[3]
+                  shell_modes = state_parts[4]
+                  shell_word = state_parts[5]
+                  shell_starts = state_parts[6]
+                  shell_eligibles = state_parts[7]
+                  shell_continues_identifier = state_parts[8] + 0
+                  result = ""; n = length(s); i = 1; shell_expansion_close = 0; line_continues = 0
+                  while (i <= n) {
+                    c = substr(s, i, 1)
+                    if (shell_quote == "h") {
+                      if (c == "\\" && substr(s, i + 1, 1) ~ /[\\$`]/) {
+                        result = result c substr(s, i + 1, 1)
+                        i += 2
+                        continue
+                      }
+                      if (c != "$") { result = result c; i++; continue }
+                    } else if (shell_quote != "") {
+                      if (c == "\\" && shell_quote != "s" && i < n) { result = result c substr(s, i + 1, 1); i += 2; continue }
+                      if (((shell_quote == "s" || shell_quote == "a") && c == sprintf("%c", 39)) || (shell_quote == "d" && c == "\"") || (shell_quote == "b" && c == "`")) { shell_quote = ""; result = result c; i++; continue }
+                      if (shell_quote != "d" || c != "$") { result = result c; i++; continue }
+                    }
+                    if (shell_quote == "" && c == "#" && substr(shell_frames, length(shell_frames), 1) == "p") { result = result "x"; i++; continue }
+                    if (shell_quote == "" && c == "#" && shell_hash_boundary(s, i)) { shell_comment_index = i; result = result substr(s, i); break }
+                    if (c == "\\") { if (i < n) shell_make_word_ineligible(); else line_continues = 1; result = result c substr(s, i + 1, 1); i += 2; continue }
+                    if (shell_quote == "" && c == "$" && substr(s, i + 1, 1) == sprintf("%c", 39)) { shell_make_word_ineligible(); shell_quote = "a"; result = result c substr(s, i + 1, 1); i += 2; continue }
+                    if (shell_quote == "" && c ~ /[<>]/ && substr(s, i + 1, 1) == "(" && shell_returns ~ /h/) shell_here_invalid = 1
+                    if (c == "<") {
+                      redirect_end = shell_here_redirect(s, i, here_depth, split_input)
+                      if (redirect_end) {
+                        shell_finish_word()
+                        result = result substr(s, i, redirect_end - i)
+                        i = redirect_end
+                        continue
+                      }
+                    }
+                    if (c == sprintf("%c", 39)) { shell_make_word_ineligible(); shell_quote = "s"; result = result c; i++; continue }
+                    if (c == "\"") { shell_make_word_ineligible(); shell_quote = "d"; result = result c; i++; continue }
+                    if (c == "`") { shell_make_word_ineligible(); shell_quote = "b"; result = result c; i++; continue }
+                    if (c == "$" && substr(s, i + 1, 1) == "(") { shell_make_word_ineligible(); arithmetic = substr(s, i + 2, 1) == "("; shell_push(arithmetic ? "a" : "c"); shell_quote = ""; result = result c substr(s, i + 1, 1); if (arithmetic) result = result substr(s, i + 2, 1); i += (arithmetic ? 3 : 2); continue }
+                    if (c == "$" && substr(s, i + 1, 1) == "{") { shell_make_word_ineligible(); shell_push("p"); shell_quote = ""; result = result c substr(s, i + 1, 1); i += 2; continue }
+                    top = substr(shell_frames, length(shell_frames), 1)
+                    width = shell_bracket_width(s, i, c, top)
+                    if (width) { result = result substr(s, i, width); i += width; continue }
+                    if (shell_word_boundary(c)) {
+                      if (shell_unsupported_here_command(s, i, top)) shell_here_invalid = 1
+                      width = shell_function_declarator(s, i, top)
+                      if (width) { shell_word = ""; result = result substr(s, i, width); i += width; continue }
+                      shell_finish_word()
+                    }
+                    if (c == "(" && top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/ && shell_returns ~ /h/ &&
+                        i > 1 && substr(s, i - 1, 1) ~ /[?*+@!]/) shell_here_invalid = 1
+                    if (c == "(" && substr(s, i + 1, 1) == "(" && top != "p" && shell_quote == "") {
+                      shell_push("m")
+                      result = result "(("
+                      i += 2
+                      continue
+                    } else if (c == "(" && top != "p") shell_open_group(top)
+                    else if (c == "}" && top == "p") shell_pop()
+                    else if (c == ")" && top ~ /[am]/ && substr(s, i + 1, 1) == ")") {
+                      shell_pop()
+                      if (top == "a") { shell_expansion_close = i + 1; result = result c "x" }
+                      else result = result "))"
+                      i += 2
+                      continue
+                    }
+                    else if (c == ")" && top == "c") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else { shell_pop(); shell_expansion_close = i; result = result "x"; i++; continue } }
+                    else if (c == ")" && top == "u") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else shell_pop() }
+                    else if (c == ")" && top == "g") shell_pop()
+                    else if (c == ";" && substr(s, i + 1, 1) ~ /[;&]/ && top ~ /[cu]/ && shell_top_mode() == "b") shell_set_top_mode("p")
+                    else if (c == "|" && top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) shell_set_top_mode("f")
+                    else if (c ~ /[;|&]/ && top ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y"
+                    else if (!shell_word_boundary(c) && top ~ /[cu]/) shell_word = shell_word c
+                    result = result c; i++
+                  }
+                  if (shell_quote == "" && !line_continues) { shell_finish_word(); if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" }
+                  shell_ready_here = shell_quote == "" && !line_continues
+                  shell_continues_identifier = line_continues && (n == 1 ? shell_continues_identifier : substr(s, n - 1, 1) ~ /[A-Za-z0-9_]/)
+                  final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_word SUBSEP shell_starts SUBSEP shell_eligibles SUBSEP shell_continues_identifier
+                  return result
+                }
+                function go_colon_match(s, initial_state,    i, c, state, quote, prefix) {
+                  go_colon_marker = 0
+                  go_colon_line = 0
+                  state = initial_state
+                  if (tolower(fname) !~ /\.go$/) {
+                    final_go_state = 0
+                    return 0
+                  }
+                  for (i = 1; i <= length(s); i++) {
+                    c = substr(s, i, 1)
+                    if (state == "block") {
+                      if (c == "*" && substr(s, i + 1, 1) == "/") {
+                        state = ""
+                        i++
+                      }
+                      continue
+                    }
+                    if (state == "raw") {
+                      if (c == "`") state = ""
+                      continue
+                    }
+                    if (c == "/" && (substr(s, i + 1, 1) == "/" || substr(s, i + 1, 1) == "*")) {
+                      prefix = substr(s, i, 2)
+                      if (i > 1 && substr(s, i - 1, 1) == ":" && tolower(substr(s, i)) ~ go_pat) go_colon_marker = i
+                      if (prefix == "//") {
+                        if (i > 1 && substr(s, i - 1, 1) == ":") go_colon_line = 1
+                        break
+                      }
+                      state = "block"
+                      i++
+                      continue
+                    }
+                    if (c == "`") {
+                      state = "raw"
+                      continue
+                    }
+                    if (c == "\"" || c == "'") {
+                      quote = c
+                      for (i++; i <= length(s); i++) {
+                        if (substr(s, i, 1) == "\\") i++
+                        else if (substr(s, i, 1) == quote) break
+                      }
+                    }
+                  }
+                  final_go_state = state
+                  return go_colon_marker != 0
+                }
+                function shell_ansi_quote_start(s, idx,    cursor, backslashes) {
+                    if (substr(s, idx, 1) != "$" || substr(s, idx + 1, 1) != sprintf("%c", 39)) return 0
+                    backslashes = 0
+                    for (cursor = idx - 1; cursor >= 1 && substr(s, cursor, 1) == "\\"; cursor--) backslashes++
+                    return backslashes % 2 == 0
+                }
+                function mask_quoted_regions(s, initial_quote,    result, i, c, quote, n, narrow_single_quote, past_comment_start, shell_language, no_escapes_in_this_quote, strict_hash_boundary_language) {
+                  result = ""
+                  quote = initial_quote
+                  n = length(s)
+                  past_comment_start = 0
+                  # Rust and C/C++ have no multi-character single-quoted
+                  # strings: a leading apostrophe is either a self-contained
+                  # char literal, a Rust lifetime, or a C++14 digit separator
+                  # grouping the digits of a large number -- none of which
+                  # close the way a real string does. Treating every
+                  # apostrophe as a string delimiter would let one of these
+                  # swallow the rest of the line, hiding a real suppression
+                  # comment after it.
+                  narrow_single_quote = (tolower(fname) ~ /\.(rs|c|cc|cpp|cxx|h|hh|hpp)$/)
+                  # "#" does not follow one universal boundary rule:
+                  # Python/Ruby start a comment with "#" anywhere outside a
+                  # string, but YAML/shell require it free-standing. Mirrors
+                  # STRICT_HASH_BOUNDARY_EXTENSIONS in the trusted tracker.
+                  strict_hash_boundary_language = (tolower(fname) ~ /\.(bash|ksh|sh|ya?ml|zsh)$/)
+                  # POSIX shell single-quoted strings have no escape character
+                  # at all: a backslash inside one is literal, and the string
+                  # closes at the very next apostrophe -- there is no way to
+                  # escape a quote within single quotes. Treating "\" as
+                  # escaping the following character there, the way it does
+                  # for every other quote/language combination, would let a
+                  # trailing backslash before the closing quote swallow that
+                  # quote as escaped content, leaving the string open and
+                  # masking a real suppression comment that follows it.
+                  shell_language = (tolower(fname) ~ /\.(bash|ksh|sh|zsh)$/)
+                  for (i = 1; i <= n; i++) {
+                    c = substr(s, i, 1)
+                    if (quote != "") {
+                      no_escapes_in_this_quote = (quote == "'" && shell_language)
+                      if (c == "\\" && i < n && !no_escapes_in_this_quote) {
+                        result = result "xx"
+                        i++
+                        continue
+                      }
+                      if (c == quote || (quote == "a" && c == sprintf("%c", 39))) {
+                        result = result c
+                        quote = ""
+                      } else {
+                        result = result "x"
+                      }
+                      continue
+                    }
+                    if (shell_language && shell_ansi_quote_start(s, i)) {
+                        quote = "a"
+                        result = result "xx"
+                        i++
+                        continue
+                    }
+                    if (c == "'" && narrow_single_quote) {
+                      if (substr(s, i + 1, 1) == "\\" && substr(s, i + 3, 1) == "'") {
+                        result = result c "xx" "'"
+                        i += 3
+                      } else if (substr(s, i + 1, 1) != "'" && substr(s, i + 2, 1) == "'") {
+                        result = result c "x" "'"
+                        i += 2
+                      } else {
+                        result = result c
+                      }
+                      continue
+                    }
+                    if ((c == "/" && substr(s, i + 1, 1) == "/") || c == "#") {
+                      # A genuine line-comment delimiter outside any quoted
+                      # region does not itself change how the rest of the
+                      # line is masked (a well-formed quoted span later in
+                      # the same comment, e.g. a backtick-quoted example,
+                      # still needs its interior masked so example marker
+                      # text is not mistaken for a real one); it only marks
+                      # that a quote left dangling at end of line from here
+                      # on is comment prose, not an unterminated string, and
+                      # must not carry into the next line.
+                      if (c == "#" && strict_hash_boundary_language) {
+                        if (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/ || (shell_language && is_unescaped_shell_operator_boundary(s, i))) {
+                          past_comment_start = 1
+                        }
+                      } else if (i == 1 || substr(s, i - 1, 1) != ":") {
+                        past_comment_start = 1
+                      }
+                    }
+                    # A shell operator escaped by an odd number of backslashes
+                    # remains part of the current word. Mask its # so the later
+                    # regex cannot reinterpret literal text as a suppression.
+                    if (c == "#" && strict_hash_boundary_language && !(i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/ || (shell_language && is_unescaped_shell_operator_boundary(s, i)))) {
+                      result = result "x"
+                      continue
+                    }
+                    if (c == "\"" || c == "'" || c == "`") {
+                      quote = c
+                      result = result c
+                      continue
+                    }
+                    result = result c
+                  }
+                  final_quote_state = (past_comment_start ? "" : quote)
+                  return result
+                }
+                # The quote state to seed a hunk beginning at 1-indexed
+                # `line`: derived from the complete blob content read above,
+                # not just the 3-line context window the patch itself carries.
+                function seed_scan_states(   idx, prior_count, seed_quote, seed_go_block, seed_shell_state) {
+                  seed_quote = ""
+                  seed_go_block = ""
+                  seed_shell_state = ""
+                  prior_count = line - 1
+                  if (full_line_count + 0 < prior_count) {
+                    prior_count = full_line_count + 0
+                  }
+                  for (idx = 1; idx <= prior_count; idx++) {
+                    if (here_layout_valid && (idx in here_payload)) continue
+                    go_colon_match(full_lines[idx], seed_go_block)
+                    seed_go_block = final_go_state
+                    shell_masked = shell_mask_expansion_closers(full_lines[idx], seed_shell_state)
+                    seed_shell_state = final_shell_state
+                    mask_quoted_regions(shell_masked, seed_quote)
+                    seed_quote = final_quote_state
+                    if (go_colon_line) seed_quote = ""
+                  }
+                  seeded_quote_state = seed_quote
+                  seeded_go_block_state = seed_go_block
+                  seeded_shell_state = seed_shell_state
+                }
+                function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {
+                  # A CRLF-encoded file preserves a trailing "\r" as part of
+                  # a diff line content; stripping it keeps this content --
+                  # and the suspect record built from it -- identical to
+                  # what the trusted tracker computes for the same line,
+                  # which strips it too.
+                  sub(/\r$/, "", content)
+                  if (here_layout_valid && (line in here_payload)) {
+                    if (content != shell_here_text(1, line)) exit 2
+                    if ((line in here_comment) && " " tolower(substr(content, here_comment[line])) ~ pat) {
+                      if (patchless == "true") exit 2
+                      printf "%s\001%d\001%s\n", fname, line, content
+                    }
+                    return
+                  }
+                  # Quote state carries across lines within a hunk: a
+                  # multi-line string (e.g. a JavaScript template literal)
+                  # that closes partway through a later line must not make
+                  # that later scan think the closing delimiter opens a new
+                  # quoted region, which would mask a real suppression
+                  # comment following it on the same line.
+                  go_match = go_colon_match(content, go_block_state)
+                  go_block_state = final_go_state
+                  shell_masked = shell_mask_expansion_closers(content, shell_state)
+                  shell_state = final_shell_state
+
+                  shell_match = shell_comment_index && (" " tolower(substr(content, shell_comment_index)) ~ pat)
+                  masked = mask_quoted_regions(shell_masked, quote_state)
+                  quote_state = final_quote_state
+                  if (go_colon_line) quote_state = ""
+                  if (tolower(masked) ~ pat || go_match || shell_match) {
+                    if (patchless == "true") exit 2
+                    # Binding the suspect to its actual added-line number (not
+                    # just file+content) ties the occurrence recomputation
+                    # below to a position the diff data from GitHub proves
+                    # this pull request actually added, instead of trusting
+                    # whatever line the (PR-controlled) tracking artifact
+                    # claims -- otherwise a tampered artifact could bind an
+                    # unrelated, already-correct earlier line to a suppression
+                    # whose true occurrence has since drifted.
+                    printf "%s\001%d\001%s\n", fname, line, content
+                  }
+                }
+                /^\+\+\+ / { next }
+                /^@@ / {
+                  establish_here_layout()
+                  hunk = $0
+                  sub(/^@@ -[0-9]+(,[0-9]+)? \+/, "", hunk)
+                  sub(/ .*/, "", hunk)
+                  split(hunk, parts, ",")
+                  line = parts[1] + 0
+                  # Unlike a zero-context diff, this patch carries real
+                  # unchanged context lines around each hunk, but not far
+                  # enough back to reveal a construct opened many lines
+                  # above; derive the starting state from the complete blob
+                  # instead of guessing "no open quote".
+                  seed_scan_states()
+                  quote_state = seeded_quote_state
+                  go_block_state = seeded_go_block_state
+                  shell_state = seeded_shell_state
+                  next
+                }
+                /^\+/ {
+                  scan_source_line(substr($0, 2))
+                  line++
+                  next
+                }
+                /^-/ { next }
+                /^\\/ { next }
+                {
+                  # Context line: part of the resulting file, so its
+                  # quote-affecting characters must still be tracked even
+                  # though it is not itself scanned for a suspect marker.
+                  if (here_layout_valid && (line in here_payload)) { line++; next }
+                  content = substr($0, 2)
+                  sub(/\r$/, "", content)
+                  go_colon_match(content, go_block_state)
+                  go_block_state = final_go_state
+                  shell_masked = shell_mask_expansion_closers(content, shell_state)
+                  shell_state = final_shell_state
+                  mask_quoted_regions(shell_masked, quote_state)
+                  quote_state = final_quote_state
+                  if (go_colon_line) quote_state = ""
+                  line++
+                }
+                END {
+                  if (patchless == "true" && shell_source()) {
+                    establish_here_layout()
+                    for (line = 1; line <= full_line_count; line++) scan_source_line(full_lines[line])
+                  }
+                }
         run: |
           set -o pipefail
           # This read-only verifier is PR-controlled, like the rest of ci.yml.
@@ -1882,6 +2539,9 @@ jobs:
           detector_dir="$(mktemp -d)"
           trap 'rm -r -- "${detector_dir}"' EXIT
           detector_path="${detector_dir}/detector.cjs"
+          fallback_detector_path="${detector_dir}/fallback.awk"
+          fallback_detector_source="${LOPPER_FALLBACK_AWK:-}"
+          unset LOPPER_FALLBACK_AWK
           isolated_node() {
             env -u NODE_OPTIONS -u NODE_PATH -u GH_TOKEN -u GITHUB_TOKEN node "$@"
           }
@@ -2255,390 +2915,15 @@ jobs:
             if [ "${missing_patch}" != true ]; then
               scan_inputs+=(-)
             fi
-            if ! awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}" -v patchless="${missing_patch}" '
-              patchless == "true" {
-                # Scan raw file records before applying any diff syntax.
-                scan_source_line($0)
-                next
-              }
-              FNR == NR {
-                full_line_count = FNR
-                full_lines[FNR] = $0
-                next
-              }
-              function is_unescaped_shell_operator_boundary(s, pos,    prior, backslashes) {
-                prior = substr(s, pos - 1, 1)
-                if (prior !~ /[;|&()]/) {
-                  return 0
-                }
-                backslashes = 0
-                for (pos -= 2; pos >= 1 && substr(s, pos, 1) == "\\"; pos--) {
-                  backslashes++
-                }
-                return (backslashes % 2) == 0
-              }
-              function shell_word_boundary(c) { return c == "" || c ~ /[[:space:];|&()]/ }
-              function shell_hash_boundary(s, pos,    prior, backslashes, original_pos) {
-                original_pos = pos
-                prior = substr(s, pos - 1, 1)
-                if (pos == 1 || prior ~ /[[:space:]]/) return 1
-                if (prior !~ /[;|&()]/) return 0
-                backslashes = 0
-                for (pos -= 2; pos >= 1 && substr(s, pos, 1) == "\\"; pos--) backslashes++
-                return backslashes % 2 == 0 && !(prior == ")" && shell_expansion_close == original_pos - 1)
-              }
-              # Each frame starts at n. Nested case commands append a mode after that sentinel.
-              function shell_top_mode() { return substr(shell_modes, length(shell_modes), 1) }
-              function shell_set_top_mode(mode) { shell_modes = substr(shell_modes, 1, length(shell_modes) - 1) mode }
-              function shell_make_word_ineligible() { if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "n" }
-              function shell_word_closes_case() {
-                return shell_word == "esac" && substr(shell_eligibles, length(shell_frames), 1) == "y" && (shell_top_mode() == "p" || (shell_top_mode() == "b" && substr(shell_starts, length(shell_frames), 1) == "y"))
-              }
-              function shell_word_starts_command() {
-                return substr(shell_starts, length(shell_frames), 1) == "y" && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() != "w" && shell_top_mode() !~ /^[pf]$/ && shell_word ~ /^(if|then|elif|else|while|until|do|!|\{)$/
-              }
-              function shell_finish_word() {
-                if (substr(shell_frames, length(shell_frames), 1) !~ /[cu]/ || (shell_word == "" && substr(shell_eligibles, length(shell_frames), 1) == "y")) return
-                if (shell_word == "case" && substr(shell_starts, length(shell_frames), 1) == "y" && substr(shell_eligibles, length(shell_frames), 1) == "y" && shell_top_mode() !~ /^[pf]$/) shell_modes = shell_modes "w"
-                else if (shell_word == "in" && shell_top_mode() == "w") shell_set_top_mode("p")
-                else if (shell_word_closes_case()) shell_modes = substr(shell_modes, 1, length(shell_modes) - 1)
-                shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) (shell_word_starts_command() ? "y" : "n")
-                shell_word = ""
-                shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "y"
-              }
-              function shell_push(kind) {
-                shell_frames = shell_frames kind
-                shell_returns = shell_returns (shell_quote == "" ? "n" : shell_quote)
-                shell_modes = shell_modes "n"
-                shell_starts = shell_starts "y"
-                shell_eligibles = shell_eligibles "y"
-              }
-              function shell_pop() {
-                shell_quote = substr(shell_returns, length(shell_returns), 1)
-                if (shell_quote == "n") shell_quote = ""
-                shell_frames = substr(shell_frames, 1, length(shell_frames) - 1)
-                shell_returns = substr(shell_returns, 1, length(shell_returns) - 1)
-                sub(/n[wpbf]*$/, "", shell_modes)
-                shell_starts = substr(shell_starts, 1, length(shell_frames))
-                shell_eligibles = substr(shell_eligibles, 1, length(shell_frames))
-                shell_word = ""
-              }
-              function shell_function_declarator(s, i, top) {
-                if (top !~ /^[cu]$/ || shell_top_mode() !~ /^[nb]$/) return 0
-                if (substr(shell_starts, length(shell_frames), 1) != "y" || substr(shell_eligibles, length(shell_frames), 1) != "y") return 0
-                if (shell_word !~ /^[A-Za-z_][A-Za-z0-9_]*$/) return 0
-                if (match(substr(s, i), /^[ \t]*\([ \t]*\)/)) return RLENGTH
-                return 0
-              }
-              function shell_open_group(top) {
-                if (top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("f"); return }
-                if (top ~ /[cu]/ && substr(shell_starts, length(shell_frames), 1) == "y") {
-                  shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "n"
-                  shell_push("u")
-                } else shell_push("g")
-              }
-              function shell_mask_expansion_closers(s, initial_state,    i, c, n, top, arithmetic, result, line_continues, width) {
-                shell_comment_index = 0
-                if (tolower(fname) !~ /\.(bash|ksh|sh|zsh)$/) { final_shell_state = ""; return s }
-                split(initial_state, state_parts, SUBSEP)
-                shell_quote = state_parts[1]
-                shell_frames = state_parts[2]
-                shell_returns = state_parts[3]
-                shell_modes = state_parts[4]
-                shell_word = state_parts[5]
-                shell_starts = state_parts[6]
-                shell_eligibles = state_parts[7]
-                result = ""; n = length(s); i = 1; shell_expansion_close = 0; line_continues = 0
-                while (i <= n) {
-                  c = substr(s, i, 1)
-                  if (shell_quote != "") {
-                    if (c == "\\" && shell_quote != "s" && i < n) { result = result c substr(s, i + 1, 1); i += 2; continue }
-                    if (((shell_quote == "s" || shell_quote == "a") && c == sprintf("%c", 39)) || (shell_quote == "d" && c == "\"") || (shell_quote == "b" && c == "`")) { shell_quote = ""; result = result c; i++; continue }
-                    if (shell_quote != "d" || c != "$") { result = result c; i++; continue }
-                  }
-                  if (shell_quote == "" && c == "#" && substr(shell_frames, length(shell_frames), 1) == "p") { result = result "x"; i++; continue }
-                  if (shell_quote == "" && c == "#" && shell_hash_boundary(s, i)) { shell_comment_index = i; result = result substr(s, i); break }
-                  if (c == "\\") { if (i < n) shell_make_word_ineligible(); else line_continues = 1; result = result c substr(s, i + 1, 1); i += 2; continue }
-                  if (shell_quote == "" && c == "$" && substr(s, i + 1, 1) == sprintf("%c", 39)) { shell_make_word_ineligible(); shell_quote = "a"; result = result c substr(s, i + 1, 1); i += 2; continue }
-                  if (c == sprintf("%c", 39)) { shell_make_word_ineligible(); shell_quote = "s"; result = result c; i++; continue }
-                  if (c == "\"") { shell_make_word_ineligible(); shell_quote = "d"; result = result c; i++; continue }
-                  if (c == "`") { shell_make_word_ineligible(); shell_quote = "b"; result = result c; i++; continue }
-                  if (c == "$" && substr(s, i + 1, 1) == "(") { shell_make_word_ineligible(); arithmetic = substr(s, i + 2, 1) == "("; shell_push(arithmetic ? "a" : "c"); shell_quote = ""; result = result c substr(s, i + 1, 1); if (arithmetic) result = result substr(s, i + 2, 1); i += (arithmetic ? 3 : 2); continue }
-                  if (c == "$" && substr(s, i + 1, 1) == "{") { shell_make_word_ineligible(); shell_push("p"); shell_quote = ""; result = result c substr(s, i + 1, 1); i += 2; continue }
-                  top = substr(shell_frames, length(shell_frames), 1)
-                  if (shell_word_boundary(c)) {
-                    width = shell_function_declarator(s, i, top)
-                    if (width) { shell_word = ""; result = result substr(s, i, width); i += width; continue }
-                    shell_finish_word()
-                  }
-                  if (c == "(" && top != "p") shell_open_group(top)
-                  else if (c == "}" && top == "p") shell_pop()
-                  else if (c == ")" && top == "a" && substr(s, i + 1, 1) == ")") { shell_pop(); shell_expansion_close = i + 1; result = result c "x"; i += 2; continue }
-                  else if (c == ")" && top == "c") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else { shell_pop(); shell_expansion_close = i; result = result "x"; i++; continue } }
-                  else if (c == ")" && top == "u") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else shell_pop() }
-                  else if (c == ")" && top == "g") shell_pop()
-                  else if (c == ";" && substr(s, i + 1, 1) == ";" && top ~ /[cu]/ && shell_top_mode() == "b") shell_set_top_mode("p")
-                  else if (c == "|" && top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) shell_set_top_mode("f")
-                  else if (c ~ /[;|&]/ && top ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y"
-                  else if (!shell_word_boundary(c) && top ~ /[cu]/) shell_word = shell_word c
-                  result = result c; i++
-                }
-                if (shell_quote == "" && !line_continues) { shell_finish_word(); if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" }
-                final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_word SUBSEP shell_starts SUBSEP shell_eligibles
-                return result
-              }
-              function go_colon_match(s, initial_state,    i, c, state, quote, prefix) {
-                go_colon_marker = 0
-                go_colon_line = 0
-                state = initial_state
-                if (tolower(fname) !~ /\.go$/) {
-                  final_go_state = 0
-                  return 0
-                }
-                for (i = 1; i <= length(s); i++) {
-                  c = substr(s, i, 1)
-                  if (state == "block") {
-                    if (c == "*" && substr(s, i + 1, 1) == "/") {
-                      state = ""
-                      i++
-                    }
-                    continue
-                  }
-                  if (state == "raw") {
-                    if (c == "`") state = ""
-                    continue
-                  }
-                  if (c == "/" && (substr(s, i + 1, 1) == "/" || substr(s, i + 1, 1) == "*")) {
-                    prefix = substr(s, i, 2)
-                    if (i > 1 && substr(s, i - 1, 1) == ":" && tolower(substr(s, i)) ~ go_pat) go_colon_marker = i
-                    if (prefix == "//") {
-                      if (i > 1 && substr(s, i - 1, 1) == ":") go_colon_line = 1
-                      break
-                    }
-                    state = "block"
-                    i++
-                    continue
-                  }
-                  if (c == "`") {
-                    state = "raw"
-                    continue
-                  }
-                  if (c == "\"" || c == "'"'"'") {
-                    quote = c
-                    for (i++; i <= length(s); i++) {
-                      if (substr(s, i, 1) == "\\") i++
-                      else if (substr(s, i, 1) == quote) break
-                    }
-                  }
-                }
-                final_go_state = state
-                return go_colon_marker != 0
-              }
-              function shell_ansi_quote_start(s, idx,    cursor, backslashes) {
-                  if (substr(s, idx, 1) != "$" || substr(s, idx + 1, 1) != sprintf("%c", 39)) return 0
-                  backslashes = 0
-                  for (cursor = idx - 1; cursor >= 1 && substr(s, cursor, 1) == "\\"; cursor--) backslashes++
-                  return backslashes % 2 == 0
-              }
-              function mask_quoted_regions(s, initial_quote,    result, i, c, quote, n, narrow_single_quote, past_comment_start, shell_language, no_escapes_in_this_quote, strict_hash_boundary_language) {
-                result = ""
-                quote = initial_quote
-                n = length(s)
-                past_comment_start = 0
-                # Rust and C/C++ have no multi-character single-quoted
-                # strings: a leading apostrophe is either a self-contained
-                # char literal, a Rust lifetime, or a C++14 digit separator
-                # grouping the digits of a large number -- none of which
-                # close the way a real string does. Treating every
-                # apostrophe as a string delimiter would let one of these
-                # swallow the rest of the line, hiding a real suppression
-                # comment after it.
-                narrow_single_quote = (tolower(fname) ~ /\.(rs|c|cc|cpp|cxx|h|hh|hpp)$/)
-                # "#" does not follow one universal boundary rule:
-                # Python/Ruby start a comment with "#" anywhere outside a
-                # string, but YAML/shell require it free-standing. Mirrors
-                # STRICT_HASH_BOUNDARY_EXTENSIONS in the trusted tracker.
-                strict_hash_boundary_language = (tolower(fname) ~ /\.(bash|ksh|sh|ya?ml|zsh)$/)
-                # POSIX shell single-quoted strings have no escape character
-                # at all: a backslash inside one is literal, and the string
-                # closes at the very next apostrophe -- there is no way to
-                # escape a quote within single quotes. Treating "\" as
-                # escaping the following character there, the way it does
-                # for every other quote/language combination, would let a
-                # trailing backslash before the closing quote swallow that
-                # quote as escaped content, leaving the string open and
-                # masking a real suppression comment that follows it.
-                shell_language = (tolower(fname) ~ /\.(bash|ksh|sh|zsh)$/)
-                for (i = 1; i <= n; i++) {
-                  c = substr(s, i, 1)
-                  if (quote != "") {
-                    no_escapes_in_this_quote = (quote == "'"'"'" && shell_language)
-                    if (c == "\\" && i < n && !no_escapes_in_this_quote) {
-                      result = result "xx"
-                      i++
-                      continue
-                    }
-                    if (c == quote || (quote == "a" && c == sprintf("%c", 39))) {
-                      result = result c
-                      quote = ""
-                    } else {
-                      result = result "x"
-                    }
-                    continue
-                  }
-                  if (shell_language && shell_ansi_quote_start(s, i)) {
-                      quote = "a"
-                      result = result "xx"
-                      i++
-                      continue
-                  }
-                  if (c == "'"'"'" && narrow_single_quote) {
-                    if (substr(s, i + 1, 1) == "\\" && substr(s, i + 3, 1) == "'"'"'") {
-                      result = result c "xx" "'"'"'"
-                      i += 3
-                    } else if (substr(s, i + 1, 1) != "'"'"'" && substr(s, i + 2, 1) == "'"'"'") {
-                      result = result c "x" "'"'"'"
-                      i += 2
-                    } else {
-                      result = result c
-                    }
-                    continue
-                  }
-                  if ((c == "/" && substr(s, i + 1, 1) == "/") || c == "#") {
-                    # A genuine line-comment delimiter outside any quoted
-                    # region does not itself change how the rest of the
-                    # line is masked (a well-formed quoted span later in
-                    # the same comment, e.g. a backtick-quoted example,
-                    # still needs its interior masked so example marker
-                    # text is not mistaken for a real one); it only marks
-                    # that a quote left dangling at end of line from here
-                    # on is comment prose, not an unterminated string, and
-                    # must not carry into the next line.
-                    if (c == "#" && strict_hash_boundary_language) {
-                      if (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/ || (shell_language && is_unescaped_shell_operator_boundary(s, i))) {
-                        past_comment_start = 1
-                      }
-                    } else if (i == 1 || substr(s, i - 1, 1) != ":") {
-                      past_comment_start = 1
-                    }
-                  }
-                  # A shell operator escaped by an odd number of backslashes
-                  # remains part of the current word. Mask its # so the later
-                  # regex cannot reinterpret literal text as a suppression.
-                  if (c == "#" && strict_hash_boundary_language && !(i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/ || (shell_language && is_unescaped_shell_operator_boundary(s, i)))) {
-                    result = result "x"
-                    continue
-                  }
-                  if (c == "\"" || c == "'"'"'" || c == "`") {
-                    quote = c
-                    result = result c
-                    continue
-                  }
-                  result = result c
-                }
-                final_quote_state = (past_comment_start ? "" : quote)
-                return result
-              }
-              # The quote state to seed a hunk beginning at 1-indexed
-              # `line`: derived from the complete blob content read above,
-              # not just the 3-line context window the patch itself carries.
-              function seed_scan_states(   idx, prior_count, seed_quote, seed_go_block, seed_shell_state) {
-                seed_quote = ""
-                seed_go_block = ""
-                seed_shell_state = ""
-                prior_count = line - 1
-                if (full_line_count + 0 < prior_count) {
-                  prior_count = full_line_count + 0
-                }
-                for (idx = 1; idx <= prior_count; idx++) {
-                  go_colon_match(full_lines[idx], seed_go_block)
-                  seed_go_block = final_go_state
-                  shell_masked = shell_mask_expansion_closers(full_lines[idx], seed_shell_state)
-                  seed_shell_state = final_shell_state
-                  mask_quoted_regions(shell_masked, seed_quote)
-                  seed_quote = final_quote_state
-                  if (go_colon_line) seed_quote = ""
-                }
-                seeded_quote_state = seed_quote
-                seeded_go_block_state = seed_go_block
-                seeded_shell_state = seed_shell_state
-              }
-              function scan_source_line(content,    go_match, shell_masked, shell_match, masked) {
-                # A CRLF-encoded file preserves a trailing "\r" as part of
-                # a diff line content; stripping it keeps this content --
-                # and the suspect record built from it -- identical to
-                # what the trusted tracker computes for the same line,
-                # which strips it too.
-                sub(/\r$/, "", content)
-                # Quote state carries across lines within a hunk: a
-                # multi-line string (e.g. a JavaScript template literal)
-                # that closes partway through a later line must not make
-                # that later scan think the closing delimiter opens a new
-                # quoted region, which would mask a real suppression
-                # comment following it on the same line.
-                go_match = go_colon_match(content, go_block_state)
-                go_block_state = final_go_state
-                shell_masked = shell_mask_expansion_closers(content, shell_state)
-                shell_state = final_shell_state
-
-                shell_match = shell_comment_index && (" " tolower(substr(content, shell_comment_index)) ~ pat)
-                masked = mask_quoted_regions(shell_masked, quote_state)
-                quote_state = final_quote_state
-                if (go_colon_line) quote_state = ""
-                if (tolower(masked) ~ pat || go_match || shell_match) {
-                  if (patchless == "true") exit 2
-                  # Binding the suspect to its actual added-line number (not
-                  # just file+content) ties the occurrence recomputation
-                  # below to a position the diff data from GitHub proves
-                  # this pull request actually added, instead of trusting
-                  # whatever line the (PR-controlled) tracking artifact
-                  # claims -- otherwise a tampered artifact could bind an
-                  # unrelated, already-correct earlier line to a suppression
-                  # whose true occurrence has since drifted.
-                  printf "%s\001%d\001%s\n", fname, line, content
-                }
-              }
-              /^\+\+\+ / { next }
-              /^@@ / {
-                hunk = $0
-                sub(/^@@ -[0-9]+(,[0-9]+)? \+/, "", hunk)
-                sub(/ .*/, "", hunk)
-                split(hunk, parts, ",")
-                line = parts[1] + 0
-                # Unlike a zero-context diff, this patch carries real
-                # unchanged context lines around each hunk, but not far
-                # enough back to reveal a construct opened many lines
-                # above; derive the starting state from the complete blob
-                # instead of guessing "no open quote".
-                seed_scan_states()
-                quote_state = seeded_quote_state
-                go_block_state = seeded_go_block_state
-                shell_state = seeded_shell_state
-                next
-              }
-              /^\+/ {
-                scan_source_line(substr($0, 2))
-                line++
-                next
-              }
-              /^-/ { next }
-              /^\\/ { next }
-              {
-                # Context line: part of the resulting file, so its
-                # quote-affecting characters must still be tracked even
-                # though it is not itself scanned for a suspect marker.
-                content = substr($0, 2)
-                sub(/\r$/, "", content)
-                go_colon_match(content, go_block_state)
-                go_block_state = final_go_state
-                shell_masked = shell_mask_expansion_closers(content, shell_state)
-                shell_state = final_shell_state
-                mask_quoted_regions(shell_masked, quote_state)
-                quote_state = final_quote_state
-                if (go_colon_line) quote_state = ""
-                line++
-              }
-            ' "${scan_inputs[@]}" <<< "${patch}"; then
+            if [ ! -f "${fallback_detector_path}" ]; then
+              if [ -z "${fallback_detector_source}" ] || ! printf '%s' "${fallback_detector_source}" > "${fallback_detector_path}"; then
+                echo "::error::Independent suppression scanning could not prepare the fallback classifier." >&2
+                rm -f "${content_tmp}";
+                exit 1
+              fi
+              unset fallback_detector_source
+            fi
+            if ! awk -v pat="${active_suspect_pattern}" -v go_pat="${suspect_go_marker_pattern}" -v fname="${filename}" -v patchless="${missing_patch}" -f "${fallback_detector_path}" "${scan_inputs[@]}" <<< "${patch}"; then
               echo "::error::Independent suppression scanning could not establish complete marker evidence." >&2
               rm -f "${content_tmp}";
               exit 1
