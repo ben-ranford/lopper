@@ -410,14 +410,14 @@ function shellExpansionWidth(content, index, state) {
 }
 
 function startsPossibleShellSubscript(content, index, state) {
-  const afterIdentifier = index === 0 ? state.continuesIdentifier : /[A-Za-z0-9_]/.test(content[index - 1]);
+  const afterIdentifier = index === 0 ? state.continuesIdentifier : /\w/.test(content[index - 1]);
   return state.recognizeHereDocuments && content[index] === '[' && !state.quote &&
     afterIdentifier;
 }
 
 function shellContinuesIdentifier(content, lineContinues, startedInIdentifier) {
   if (!lineContinues) return false;
-  return content.length === 1 ? startedInIdentifier : /[A-Za-z0-9_]/.test(content.at(-2));
+  return content.length === 1 ? startedInIdentifier : /\w/.test(content.at(-2));
 }
 
 // An identifier next to a bracket can begin an array assignment or an
