@@ -367,6 +367,7 @@ function readShellHereDocument(content, index, state, continuesInputOperator) {
   // make this pair part of a here-string operator.
   if (content[index - 1] === '<' && !shellCharacterIsEscaped(content, index - 1)) return undefined;
   const frame = state.frames.findLast((entry) => entry.kind !== 'group');
+  if (frame?.kind === 'possible-subscript') state.unresolvedHereDocument = true;
   if (frame && frame.kind !== 'command' && frame.kind !== 'subshell') return undefined;
   if (split) {
     state.unresolvedHereDocument = true;
@@ -408,8 +409,20 @@ function shellExpansionWidth(content, index, state) {
   return kind === 'arithmetic' ? 3 : 2;
 }
 
-// Keep shifts inside Bash's bracket arithmetic out of the redirection scan.
-function legacyShellArithmeticWidth(content, index, state) {
+function startsPossibleShellSubscript(content, index, state) {
+  const afterIdentifier = index === 0 ? state.continuesIdentifier : /[A-Za-z0-9_]/.test(content[index - 1]);
+  return state.recognizeHereDocuments && content[index] === '[' && !state.quote &&
+    afterIdentifier;
+}
+
+function shellContinuesIdentifier(content, lineContinues, startedInIdentifier) {
+  if (!lineContinues) return false;
+  return content.length === 1 ? startedInIdentifier : /[A-Za-z0-9_]/.test(content.at(-2));
+}
+
+// An identifier next to a bracket can begin an array assignment or an
+// ordinary word. A shift within that span cannot establish a here-document.
+function shellBracketWidth(content, index, state) {
   const char = content[index];
   const frame = state.frames.at(-1);
   if (char === '$' && content[index + 1] === '[') {
@@ -417,10 +430,17 @@ function legacyShellArithmeticWidth(content, index, state) {
     enterShellExpansion(state, 'legacy-arithmetic');
     return 2;
   }
-  if (frame?.kind !== 'legacy-arithmetic' || state.quote) return undefined;
-  if (char === '[') enterShellExpansion(state, 'legacy-arithmetic');
-  else if (char === ']') closeShellFrame(state, frame);
-  else return undefined;
+  const kind = frame?.kind;
+  if (kind === 'legacy-arithmetic' || kind === 'possible-subscript') {
+    if (state.quote) return undefined;
+    if (char === '[') enterShellExpansion(state, kind);
+    else if (char === ']') closeShellFrame(state, frame);
+    else return undefined;
+    return 1;
+  }
+  if (!startsPossibleShellSubscript(content, index, state)) return undefined;
+  makeShellWordIneligible(state);
+  enterShellExpansion(state, 'possible-subscript');
   return 1;
 }
 
@@ -554,7 +574,7 @@ function advanceShellSyntax(content, index, state, expansionClosers) {
     enterShellExpansion(state, 'arithmetic-command');
     return 2;
   }
-  return legacyShellArithmeticWidth(content, index, state) ?? shellExpansionWidth(content, index, state) ??
+  return shellBracketWidth(content, index, state) ?? shellExpansionWidth(content, index, state) ??
     advanceShellFrame(content, index, state, expansionClosers);
 }
 
@@ -609,6 +629,8 @@ function scanShellLine(content, initialState = {}, recognizeHereDocuments = true
     quote: initialState.quote,
     frames: (initialState.frames ?? []).map((frame) => ({ ...frame })),
     pendingHereDocuments: initialState.pendingHereDocuments,
+    continuesIdentifier: initialState.continuesIdentifier,
+    recognizeHereDocuments,
   };
   const inert = captureHereDocument ? shellHereDocumentAudit(state) : undefined;
   let firstHereDocument;
@@ -646,6 +668,7 @@ function scanShellLine(content, initialState = {}, recognizeHereDocuments = true
   }
   finishShellLine(state, lineContinues);
   state.lineContinues = lineContinues;
+  state.continuesIdentifier = shellContinuesIdentifier(content, lineContinues, initialState.continuesIdentifier);
   const hereDocuments = takeShellHereDocuments(state, lineContinues);
   const continuedHereDocument = Boolean(initialState.lineContinues) ||
     (hereDocuments.length > 0 && hereDocuments[0] !== firstHereDocument);

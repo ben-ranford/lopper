@@ -1910,6 +1910,7 @@ jobs:
                       (start > 1 && substr(s, start - 1, 1) == "<") || substr(s, start + 2, 1) == "<") return 0
                   top = shell_frames
                   sub(/g+$/, "", top)
+                  if (top ~ /j$/) return unsupported_here_redirect()
                   if (top ~ /[paml]$/) return 0
                   if (operator_split) return unsupported_here_redirect()
                   tabs = substr(s, start + 2, 1) == "-"
@@ -2082,18 +2083,26 @@ jobs:
                   }
                   return here_pending[depth] == 0
                 }
-                # The legacy Bash arithmetic frame uses balanced brackets.
-                function shell_legacy_arithmetic_width(s, i, c, top) {
+                # A shift in a possible indexed assignment cannot establish a document.
+                function shell_bracket_width(s, i, c, top,    after_identifier) {
                   if (c == "$" && substr(s, i + 1, 1) == "[") {
                     shell_make_word_ineligible()
                     shell_push("l")
                     shell_quote = ""
                     return 2
                   }
-                  if (top != "l" || shell_quote != "") return 0
-                  if (c == "[") shell_push("l")
-                  else if (c == "]") shell_pop()
-                  else return 0
+                  if (shell_quote != "") return 0
+                  if (top ~ /^[lj]$/) {
+                    if (c == "[") shell_push(top)
+                    else if (c == "]") shell_pop()
+                    else return 0
+                  } else {
+                    if (!shell_here_depth || c != "[") return 0
+                    after_identifier = i == 1 ? shell_continues_identifier : substr(s, i - 1, 1) ~ /[A-Za-z0-9_]/
+                    if (!after_identifier) return 0
+                    shell_make_word_ineligible()
+                    shell_push("j")
+                  }
                   return 1
                 }
                 function shell_mask_expansion_closers(s, initial_state, here_depth, split_input,    i, c, n, top, arithmetic, result, line_continues, redirect_end, width) {
@@ -2109,6 +2118,7 @@ jobs:
                   shell_word = state_parts[5]
                   shell_starts = state_parts[6]
                   shell_eligibles = state_parts[7]
+                  shell_continues_identifier = state_parts[8] + 0
                   result = ""; n = length(s); i = 1; shell_expansion_close = 0; line_continues = 0
                   while (i <= n) {
                     c = substr(s, i, 1)
@@ -2144,7 +2154,7 @@ jobs:
                     if (c == "$" && substr(s, i + 1, 1) == "(") { shell_make_word_ineligible(); arithmetic = substr(s, i + 2, 1) == "("; shell_push(arithmetic ? "a" : "c"); shell_quote = ""; result = result c substr(s, i + 1, 1); if (arithmetic) result = result substr(s, i + 2, 1); i += (arithmetic ? 3 : 2); continue }
                     if (c == "$" && substr(s, i + 1, 1) == "{") { shell_make_word_ineligible(); shell_push("p"); shell_quote = ""; result = result c substr(s, i + 1, 1); i += 2; continue }
                     top = substr(shell_frames, length(shell_frames), 1)
-                    width = shell_legacy_arithmetic_width(s, i, c, top)
+                    width = shell_bracket_width(s, i, c, top)
                     if (width) { result = result substr(s, i, width); i += width; continue }
                     if (shell_word_boundary(c)) {
                       if (shell_unsupported_here_command(s, i, top)) shell_here_invalid = 1
@@ -2179,7 +2189,8 @@ jobs:
                   }
                   if (shell_quote == "" && !line_continues) { shell_finish_word(); if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" }
                   shell_ready_here = shell_quote == "" && !line_continues
-                  final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_word SUBSEP shell_starts SUBSEP shell_eligibles
+                  shell_continues_identifier = line_continues && (n == 1 ? shell_continues_identifier : substr(s, n - 1, 1) ~ /[A-Za-z0-9_]/)
+                  final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_word SUBSEP shell_starts SUBSEP shell_eligibles SUBSEP shell_continues_identifier
                   return result
                 }
                 function go_colon_match(s, initial_state,    i, c, state, quote, prefix) {

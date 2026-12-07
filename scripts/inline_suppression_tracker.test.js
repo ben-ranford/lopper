@@ -829,6 +829,27 @@ test('recognizes here-documents after an escaped less-than sign', () => {
   }
 });
 
+test('assignments with array-index shifts leave here-document layout unverified', () => {
+  for (const assignment of [
+    'values[1 << true ]=ready',
+    'values[1\n << true ]+=ready',
+    'values' + '\\' + '\n[1 << true ]=ready',
+  ]) {
+    const source = "true=2\n" + assignment + "\nprintf '%s\\n' \"${values[4]}\"\ntrue\n";
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), 'ready\n', assignment);
+    const layout = testables.scanShellHereDocuments(source.split('\n'));
+    assert.equal(layout.incomplete, true, assignment);
+    assert.equal(layout.payload.size, 0, assignment);
+  }
+
+  const control = 'values[4]=ready\ncat sample[0-9] <<END\ncaption\nEND\n';
+  const layout = testables.scanShellHereDocuments(control.split('\n'));
+  assert.equal(layout.incomplete, false);
+  assert.deepEqual([...layout.payload], [[2, 'ambiguous'], [3, 'delimiter']]);
+});
+
 test('legacy Bash shifts keep comments and allow real following heredocs', () => {
   const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
     input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },

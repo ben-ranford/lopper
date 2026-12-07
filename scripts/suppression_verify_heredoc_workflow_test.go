@@ -1,9 +1,37 @@
 package scripts
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
+
+func TestCIWorkflowHereLayoutDefersArrayIndexShifts(t *testing.T) {
+	t.Parallel()
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
+	const layoutProbe = `END {
+		establish_here_layout()
+		for (row in here_payload) payload_rows++
+		print here_layout_valid + 0, payload_rows + 0
+	}`
+	for _, tc := range []struct{ name, source, want string }{
+		{"index shift", "true=2\nvalues[1 << true ]=ready\nprintf ready\ntrue\n", "0 0\n"},
+		{"multiline index shift", "true=2\nvalues[1\n << true ]+=ready\nprintf ready\ntrue\n", "0 0\n"},
+		{"continued array name", "true=2\nvalues" + "\\" + "\n[1 << true ]=ready\nprintf ready\ntrue\n", "0 0\n"},
+		{"document after glob", "values[4]=ready\ncat sample[0-9] <<END\ncaption\nEND\n", "1 2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := exec.Command("awk", "-v", "fname=build.sh", gate.Env["LOPPER_FALLBACK_AWK"]+"\n"+layoutProbe)
+			command.Stdin = strings.NewReader(tc.source)
+			output, err := command.CombinedOutput()
+			if err != nil || string(output) != tc.want {
+				t.Fatalf("here-document layout = %q (%v), want %q", output, err, tc.want)
+			}
+		})
+	}
+}
 
 func TestCIWorkflowSuspectScanUsesCompleteHereDocument(t *testing.T) {
 	t.Parallel()
