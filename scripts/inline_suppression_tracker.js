@@ -221,16 +221,18 @@ function scanGoLine(content, file, initialState) {
   return { state, markerIndex, hasColonLineComment };
 }
 
+function shellCharacterIsEscaped(content, index) {
+  let backslashes = 0;
+  for (let cursor = index - 1; content[cursor] === '\\'; cursor -= 1) backslashes += 1;
+  return backslashes % 2 !== 0;
+}
+
 function hasUnescapedShellOperatorBefore(content, index, expansionClosers = new Set()) {
   const prior = content[index - 1];
   if (!';|&()'.includes(prior)) {
     return false;
   }
-  let backslashes = 0;
-  for (let cursor = index - 2; content[cursor] === '\\'; cursor -= 1) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 0 && !(prior === ')' && expansionClosers.has(index - 1));
+  return !shellCharacterIsEscaped(content, index - 1) && !(prior === ')' && expansionClosers.has(index - 1));
 }
 
 function isUnescapedShellOperatorBoundary(content, index, shellScan) {
@@ -360,8 +362,10 @@ function readShellHereDelimiter(content, start) {
 
 function readShellHereDocument(content, index, state, continuesInputOperator) {
   const split = continuesInputOperator && index === content.length - 2;
-  if (state.quote || (!split && !content.startsWith('<<', index)) || content[index - 1] === '<' ||
-      content[index + 2] === '<') return undefined;
+  if (state.quote || (!split && !content.startsWith('<<', index)) || content[index + 2] === '<') return undefined;
+  // An escaped preceding less-than character is word data, so it does not
+  // make this pair part of a here-string operator.
+  if (content[index - 1] === '<' && !shellCharacterIsEscaped(content, index - 1)) return undefined;
   const frame = state.frames.findLast((entry) => entry.kind !== 'group');
   if (frame && frame.kind !== 'command' && frame.kind !== 'subshell') return undefined;
   if (split) {
@@ -690,10 +694,7 @@ function advanceQuotedCursor(content, cursor, quote, shellLanguage) {
 }
 
 function isShellAnsiQuoteStart(content, index) {
-  if (content[index] !== '$' || content[index + 1] !== "'") return false;
-  let backslashes = 0;
-  for (let cursor = index - 1; cursor >= 0 && content[cursor] === '\\'; cursor -= 1) backslashes += 1;
-  return backslashes % 2 === 0;
+  return content[index] === '$' && content[index + 1] === "'" && !shellCharacterIsEscaped(content, index);
 }
 
 function narrowQuoteWidth(content, cursor) {

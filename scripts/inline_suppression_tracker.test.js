@@ -811,6 +811,24 @@ test('coprocess commands in expanding here-documents keep prior evidence', () =>
   }
 });
 
+test('recognizes here-documents after an escaped less-than sign', () => {
+  const reader = String.raw`render() { IFS= read -r value; printf '%s:%s\n' "$1" "$value"; }`;
+  for (const [backslashes, body, output] of [
+    [1, ['ready', 'END'], '<:ready\n'],
+    [2, [], '\\:END\n'],
+    [3, ['ready', 'END'], '\\<:ready\n'],
+  ]) {
+    const lines = [reader, `render ${'\\'.repeat(backslashes)}<<<END`, ...body, ''];
+    const source = lines.join('\n');
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), output, source);
+    const layout = testables.scanShellHereDocuments(lines);
+    assert.equal(layout.incomplete, false, source);
+    assert.deepEqual([...layout.payload], body.length ? [[2, 'ambiguous'], [3, 'delimiter']] : [], source);
+  }
+});
+
 test('legacy Bash shifts keep comments and allow real following heredocs', () => {
   const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
     input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
