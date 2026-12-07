@@ -1206,11 +1206,13 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
   return index + 1;
 }
 
-function regexOverlapsPossibleComment(content, position, extension, frame, end) {
+function regexCrossesSourceBoundary(content, position, extension, frame, end) {
   if (end === undefined) return false;
-  // A possible comment inside a regex can also be a comment in a divisor.
-  // Keep the existing evidence unless the preceding token requires an operand.
-  const inside = !frame.expectsOperand && /\/[/*]/.test(content.slice(position.index + 1, end));
+  const interior = content.slice(position.index + 1, end);
+  // A known statement start can contain a regex with literal quote characters.
+  // In an uncertain expression, the same quote can introduce a source literal.
+  const quote = !frame.statementAllowed && /["'`]/.test(interior);
+  const inside = !frame.expectsOperand && (quote || /\/[/*]/.test(interior));
   const atEnd = sourceCommentPrefix(content, end - 1, extension) !== undefined;
   return (inside || atEnd) && !hasSimpleJavaScriptAssignment(content, position);
 }
@@ -1220,7 +1222,7 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
   const char = content[index];
   if (jsFrame?.regexAllowed && char === '/') {
     const end = regexLiteralEnd(content, index);
-    if (regexOverlapsPossibleComment(content, position, extension, jsFrame, end)) return null;
+    if (regexCrossesSourceBoundary(content, position, extension, jsFrame, end)) return null;
     return end;
   }
   if (extension === 'rb' && char === '`') return rubyBacktickEnd(content, position) ?? null;

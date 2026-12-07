@@ -1913,3 +1913,23 @@ test('continues scanning after regular expressions in unambiguous operand positi
     }
   }
 });
+
+test('preserves prior evidence when a tentative regex crosses quoted source', () => {
+  for (const label of ['"left/right"', "'left/right'", '`left/right`']) {
+    const source = `const total = 24;\nconst split = total! / 2; const label = ${label};\n// Calculated split.\n`;
+    const expectedTail = source.slice(source.indexOf('/ 2'));
+    assert.deepEqual(testables.scanFullFileMarkerEvidence(source, 'sample.ts'), {
+      markers: [], unclassifiedSource: expectedTail,
+    });
+  }
+  const confirmed = [
+    'function quotes() { return /["\'`]/g; }',
+    'if (ready) /["\'`]/g.test("example");',
+  ];
+  for (const expression of confirmed) {
+    const source = expression + '\n// Quote characters.\n';
+    assert.deepEqual(testables.scanFullFileMarkerEvidence(source, 'sample.ts'), {
+      markers: [], unclassifiedSource: '',
+    });
+  }
+});
