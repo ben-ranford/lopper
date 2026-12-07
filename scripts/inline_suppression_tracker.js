@@ -1028,16 +1028,18 @@ function escapedLiteralEnd(content, index, multiline, requireClose = false) {
   return requireClose ? undefined : content.length;
 }
 
-function rubyMayContinueMethodNames(content, lineStart) {
+function rubyContinuesMethodNames(content, lineStart) {
   const start = Math.max(0, lineStart - 512);
   const lines = content.slice(start, lineStart).split('\n');
   const prior = lines.findLastIndex((line) => !/^[ \t\r]*(?:#.*)?$/.test(line));
-  if (prior < 0) return start !== 0;
-  if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return true;
+  if (prior < 0) return start === 0 ? false : undefined;
+  if (prior === 0 && start !== 0 && content[start - 1] !== '\n') return undefined;
   return /(?:^|;)[ \t]*(?:alias|undef)[ \t]*(?:\\[ \t]*|#.*)?\r?$/.test(lines[prior]);
 }
 
-function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
+function rubyBacktickEnd(content, { index, startOfLine }) {
+  const prefixChar = content[index - 1];
+  if (prefixChar === '$' || (prefixChar === '?' && rubyValueContext(content, index - 1))) return index + 1;
   const start = Math.max(startOfLine, index - 128);
   const prefix = content.slice(start, index);
   const separator = prefix.lastIndexOf(';');
@@ -1045,7 +1047,11 @@ function rubyOpaqueAssignedBacktickEnd(content, { index, startOfLine }) {
   const assignment = /^[ \t]*[a-z_]\w*([ \t]*)=[ \t]*$/.exec(prefix.slice(separator + 1));
   if (assignment === null) return undefined;
   // "name=" can be the first operand of an alias continued from an earlier line.
-  if (assignment[1] === '' && separator < 0 && rubyMayContinueMethodNames(content, startOfLine)) return undefined;
+  if (assignment[1] === '' && separator < 0) {
+    const methodName = rubyContinuesMethodNames(content, startOfLine);
+    if (methodName === undefined) return undefined;
+    if (methodName) return index + 1;
+  }
   const end = escapedLiteralEnd(content, index, true, true);
   // This pass only restores the ordinary opaque span. Interpolation may contain Ruby code.
   return end !== undefined && !content.slice(index + 1, end).includes('#{') ? end : undefined;
@@ -1217,7 +1223,7 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
     if (regexOverlapsPossibleComment(content, position, extension, jsFrame, end)) return null;
     return end;
   }
-  if (extension === 'rb' && char === '`') return rubyOpaqueAssignedBacktickEnd(content, position);
+  if (extension === 'rb' && char === '`') return rubyBacktickEnd(content, position) ?? null;
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
@@ -1306,7 +1312,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
     return rawEnd;
   }
   const literalEnd = sourceLiteralEnd(content, position, extension, frame);
-  // A tentative regex overlaps a possible source comment.
+  // Keep prior evidence for the rest of the file when a literal is ambiguous.
   if (literalEnd === null) return undefined;
   if (literalEnd !== undefined) {
     if (js) finishJavaScriptLiteral(content, position, frame, literalEnd, onData);

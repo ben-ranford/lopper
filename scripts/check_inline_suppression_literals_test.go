@@ -48,6 +48,7 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 		{"html-close-multiline-prefix.js", "const prior = 0; /* first\n */ --> /*\nconst keep = true; " + js + "\nconst end = \"*/\";\n", []int{3}},
 		{"postfix-greater-than.js", "let x = 1; const positive = x-->0;\nconst text = `literal\n" + js + "\n`;\nconst keep = true; " + js + "\n", []int{5}},
 		{"raw.go", "package sample\nconst a = `data " + slash + "`\nconst b = `trailing\\` " + slash + "\n", []int{3}},
+		{"command-array.rb", "if false\n  commands = [`ordinary text " + hash + "`]\nend\n" + hash + "\n", []int{4}},
 		{"percent.rb", "bits = 2\nshifted = 1 <<bits\nshifted = shifted<<bits\n@shifted = shifted << bits\nshifted = @shifted <<bits\n" +
 			"text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{7}},
 		{"raw.cpp", "const auto s = R\"tag(quote \" " + slash + ")other\" still raw)tag\";\nconst auto t = R\"(data)\"; " + slash + "\n", []int{2}},

@@ -322,6 +322,9 @@ test('trusted tracker and tree verifier distinguish language comments from liter
       'prefix = $`', hash, 'other = $`', 'value = ?`', hash, 'other = ?`',
       'if false; payload = `ordinary text', hash, 'literal end`; end', hash,
     ], found: [2, 5, 10] },
+    { file: 'ruby-command-array.rb', lines: [
+      'if false', '  commands = [`ordinary text ' + hash + '`]', 'end', hash,
+    ], found: [4] },
     ...['payload=', 'payload= ', 'payload =', 'payload = '].map((assignment) => ({
       file: 'ruby-command-layout.rb', lines: [
         'if false; ' + assignment + '`ordinary text', hash, 'literal end`; end',
