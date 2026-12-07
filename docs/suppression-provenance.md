@@ -79,6 +79,10 @@ not trusted implementations. This recomputation detects suppressions omitted fro
 the producer document. The PR snapshot and producer attempt are checked again
 before success. Temporary trusted source is removed after use.
 
+Detector verification distinguishes a returned blob ID mismatch from a Git
+verification failure. A Git timeout identifies the backend admission or blob
+hashing stage. These errors stop verification without exposing subprocess output.
+
 Detection scope remains the base detector's recognized markers on changed lines.
 The current detector does not recognize ShellCheck directives or inspect every
 unchanged file. A repository-wide zero-suppression policy, including ShellCheck
