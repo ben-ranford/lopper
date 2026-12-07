@@ -2207,7 +2207,9 @@ jobs:
                     if (width) { result = result substr(s, i, width); i += width; continue }
                     if (c ~ /^[<>]$/ && substr(s, i + 1, 1) == "(" && current_shell_dialect ~ /^(bash|ksh|zsh)$/ &&
                         top !~ /^[aml]$/ && shell_returns !~ /h/) {
-                      shell_make_word_ineligible(); shell_push("c"); result = result c "("; i += 2; continue
+                      # ksh93 terminates the word at the process substitution closer.
+                      shell_make_word_ineligible(); shell_push(current_shell_dialect == "ksh" ? "u" : "c")
+                      result = result c "("; i += 2; continue
                     }
                     if (shell_word_boundary(c)) {
                       if (shell_unsupported_here_command(s, i, top)) shell_here_invalid = 1

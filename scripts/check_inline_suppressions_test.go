@@ -1367,7 +1367,11 @@ func shellFileBoundaryCases() []namedShellBoundary {
 	}
 	return append(cases,
 		namedShellBoundary{"build.bash", shellBoundaryCase{"input process result", "", "value=<(printf selected)#", "", false}},
-		namedShellBoundary{"build.ksh", shellBoundaryCase{"output process result", "", "value=>(cat)#", "", false}},
+		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh output process closes word", "", "printf '%s' >(cat)#", "", true}},
+		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh input process closes word", "", "printf '%s' <(printf selected)#", "", true}},
+		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh surrounding command substitution keeps suffix", "", "printf '%s' $(cat <(printf selected))#", "", false}},
+		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh comment inside process", "cat <(\n", "printf selected;#", "printf again)\n", true}},
+		namedShellBoundary{"build.sh", shellBoundaryCase{"ksh shebang and multiline process", "#!/bin/ksh\nprintf '%s' <(\nprintf selected\n", ")#", "", true}},
 		namedShellBoundary{"build.zsh", shellBoundaryCase{"nested process result", "value=$(printf \"%s\" <(\nprintf selected\n", "))#", "", false}},
 		namedShellBoundary{"build.bash", shellBoundaryCase{"comment inside process", "value=<(\n", "printf selected;#", ")\n", true}},
 		namedShellBoundary{"build.zsh", shellBoundaryCase{"quoted syntax", "", "printf \"%s\" \"<(data)\" ;#", "", true}},

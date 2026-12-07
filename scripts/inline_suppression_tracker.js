@@ -431,6 +431,7 @@ function shellExpansionWidth(content, index, state) {
   if (isShellProcessSubstitution(content, index, state)) {
     makeShellWordIneligible(state);
     enterShellExpansion(state, 'command');
+    if (state.dialect === 'ksh') state.frames.at(-1).standaloneCloser = true;
     return 2;
   }
   if (char !== '$' || (next !== '(' && next !== '{')) return undefined;
@@ -491,7 +492,7 @@ function closeShellCommandFrame(state, frame, index, expansionClosers) {
     return 1;
   }
   closeShellFrame(state, frame);
-  if (frame.kind === 'command') expansionClosers.add(index);
+  if (frame.kind === 'command' && !frame.standaloneCloser) expansionClosers.add(index);
   return 1;
 }
 
