@@ -10,7 +10,7 @@ Requirements:
 - `zig` (required for cross-CGO release builds)
 - `shellcheck` (required for `make ci`)
 - Ruby (required for automation integrity YAML/JSON checks in `make ci`)
-- Node.js 22.12 or newer (required for automation integrity and VS Code extension tests)
+- Node.js 22.12 or newer (required for automation integrity, inline suppression checks, and VS Code extension tests)
 - `golangci-lint` (optional for faster local runs; `make lint` auto-runs a pinned version)
 - `gostyle` (optional for faster local runs; `make lint` auto-runs a pinned version)
 - `actionlint` (optional for faster local runs; `make actionlint` auto-runs a pinned version)

@@ -988,6 +988,29 @@ test('seeds quote state from the complete head file across a diff context gap', 
   assert.match(harness.calls.created[0].body, /Location: `main\.js:7`/);
 });
 
+test('keeps a Ruby command literal opaque when its opener is outside the diff', async () => {
+  const marker = '# ' + 'no' + 'qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const fullFile = [
+    'run = false', 'if run', '  payload = `ordinary text', '  more text',
+    '  more text', '  more text', '  more text', '  ' + marker, '  literal end`',
+    'end', marker, '',
+  ].join('\n');
+  const patch = [
+    '@@ -8,4 +8,4 @@',
+    '-  replace text', '+  ' + marker, '   literal end`', ' end',
+    '-# replace outside', '+' + marker, '',
+  ].join('\n');
+  const harness = makeHarness({
+    files: [{ filename: 'command.rb', status: 'modified', patch }],
+    fullFileContents: { 'command.rb': fullFile },
+  });
+
+  await trackInlineSuppressions(harness.args);
+
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `command\.rb:11`/);
+});
+
 test('recognizes a marker on the line after an ordinary comment containing an apostrophe', async () => {
   // An apostrophe inside a genuine line comment (e.g. "don't") is comment
   // prose, not code; it must not be treated as opening a string that
@@ -1819,4 +1842,94 @@ test('preserves first lowercase fingerprint extraction during reconciliation', a
     assert.equal(update.state_reason, 'not_planned');
   }
   assert.equal(harness.calls.created.length, 1);
+});
+
+test('TypeScript function names and ordinary arithmetic preserve the following comment span', () => {
+  const lines = [
+    'function await() { return 24; }',
+    'Object.defineProperty(await, "valueOf", { value: await });',
+    'const perItem: number = +await / 3; // units per item',
+    'const label = "five / six"; // keep the label as written',
+  ];
+  const content = lines.join('\n');
+  const comments = [];
+  testables.scanLexicalSourceComments(content, 'fixture.ts', ({ index, end, line, column }) => {
+    comments.push({ line, column, text: content.slice(index, end) });
+  });
+  assert.deepEqual(comments, [
+    { line: 3, column: lines[2].indexOf('//'), text: '// units per item' },
+    { line: 4, column: lines[3].indexOf('//'), text: '// keep the label as written' },
+  ]);
+});
+
+test('C and C++ treat their respective quoted text as data', () => {
+  const c = [
+    '#define R',
+    'const char *start = R"tag(begin"; // starts the message',
+    'const char *end = "end)tag"; // ends the message',
+  ].join('\n');
+  const cpp = [
+    'const char *message = R"tag(begin "',
+    'some text // part of the message',
+    'end)tag"; // ends the message',
+  ].join('\n');
+  for (const [path, text, expected] of [
+    ['fixture.c', c, ['// starts the message', '// ends the message']],
+    ['fixture.cpp', cpp, ['// ends the message']],
+  ]) {
+    const comments = [];
+    testables.scanLexicalSourceComments(text, path, ({ index, end }) => comments.push(text.slice(index, end)));
+    assert.deepEqual(comments, expected);
+  }
+});
+
+test('preserves possible comments in an ambiguous TypeScript index expression', () => {
+  for (const dividend of ['total!', 'total satisfies Amount<number>']) {
+    for (const comment of ['// closing bracket ] / per day\n', '/* per day ] / */']) {
+      const source = `const mean = ${dividend} / counts[ ${comment} day];`;
+      const covered = testables.scanLexicalSourceComments(source, 'sample.ts', () => {});
+      assert.equal(covered, source.indexOf('/ counts'));
+    }
+  }
+  const assignment = 'const slashes = /[//]/g;';
+  assert.equal(testables.scanLexicalSourceComments(assignment, 'sample.ts', () => {}), assignment.length);
+});
+
+test('continues scanning after regular expressions in unambiguous operand positions', () => {
+  const expressions = [
+    'function count() { return /[//]/g; }',
+    'function fail() { throw /[//]/g; }',
+    'file.match(/[/*]/g);',
+    'file.match(/[a-z]/g, /[/*]/g);',
+    'const formats = [/[/*]/g];',
+  ];
+  for (const path of ['sample.js', 'sample.ts']) {
+    for (const expression of expressions) {
+      const source = expression + '\n// Count separators.';
+      const comments = [];
+      const covered = testables.scanLexicalSourceComments(source, path, ({ index }) => comments.push(index));
+      assert.equal(covered, source.length);
+      assert.deepEqual(comments, [expression.length + 1]);
+    }
+  }
+});
+
+test('preserves prior evidence when a tentative regex crosses quoted source', () => {
+  for (const label of ['"left/right"', "'left/right'", '`left/right`']) {
+    const source = `const total = 24;\nconst split = total! / 2; const label = ${label};\n// Calculated split.\n`;
+    const expectedTail = source.slice(source.indexOf('/ 2'));
+    assert.deepEqual(testables.scanFullFileMarkerEvidence(source, 'sample.ts'), {
+      markers: [], unclassifiedSource: expectedTail,
+    });
+  }
+  const confirmed = [
+    'function quotes() { return /["\'`]/g; }',
+    'if (ready) /["\'`]/g.test("example");',
+  ];
+  for (const expression of confirmed) {
+    const source = expression + '\n// Quote characters.\n';
+    assert.deepEqual(testables.scanFullFileMarkerEvidence(source, 'sample.ts'), {
+      markers: [], unclassifiedSource: '',
+    });
+  }
 });

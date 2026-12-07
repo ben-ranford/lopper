@@ -18,10 +18,16 @@ func TestSuppressionTrackingDeadlineLeavesPublicationMargin(t *testing.T) {
 	if guardStart < 0 || guardEnd <= guardStart {
 		t.Fatal("missing exact snapshot guard")
 	}
+	lexicalGuardStart := strings.Index(gate.Run, "\nassert_lexical_snapshot() {")
+	lexicalGuardEnd := strings.Index(gate.Run, "\nif [ \"${use_protected_lexical}\" = true ]; then\n  require_current_lexical_snapshot\n")
+	if lexicalGuardStart < 0 || lexicalGuardEnd <= lexicalGuardStart {
+		t.Fatal("missing lexical snapshot guard")
+	}
 	script := `set -e
 fingerprints=(first second)
 patchless_count=1
 changed_files=2
+use_protected_lexical=false
 PR_BASE_SHA=base
 PR_HEAD_SHA=expected
 date() { printf '%s\n' "$FIXTURE_NOW"; }
@@ -34,7 +40,7 @@ gh() {
 }
 sleep() { echo 'unexpected polling sleep' >&2; exit 97; }
 trap 'printf "deadline=%s\n" "$job_deadline_ms"' EXIT
-` + gate.Run[guardStart:guardEnd] + gate.Run[start:]
+` + gate.Run[guardStart:guardEnd] + gate.Run[lexicalGuardStart:lexicalGuardEnd] + "\n" + gate.Run[start:]
 	for _, fixture := range []struct {
 		name, now, head, message string
 		success                  bool
