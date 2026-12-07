@@ -665,19 +665,38 @@ test('suppression exact decoded limit succeeds and overflow never reaches Git', 
   assert.equal(spawn.mock.callCount(), 0);
 });
 
-test('Git process failure preserves detector error category without marker execution', async t => {
-  await withParentMarker(async markerPath => {
-    const fixture = harness();
-    replaceDetector(fixture, Buffer.from(hostileSource), hostileOID);
-    t.mock.method(require('node:child_process'), 'spawnSync', () => ({ status: 1, signal: null,
-      stdout: Buffer.from(`${hostileOID}\n`), stderr: Buffer.from('private backend diagnostic') }));
-    await assert.rejects(verifySuppressionProvenance(fixture.args), error => {
-      assert.match(error.message, /detector source blob mismatch/);
-      assert.doesNotMatch(error.message, /private backend diagnostic/);
-      return true;
+test('Git process failures report the detector check without exposing backend details', async t => {
+  const timeout = { error: Object.assign(new Error('private backend diagnostic'), { code: 'ETIMEDOUT' }) };
+  for (const [name, failStage, failure, expected] of [
+    ['nonzero exit', 'version', { status: 1 }, /detector source Git object verification failed/],
+    ['backend probe timeout', 'version', timeout, /detector source Git object verification timed out during backend admission/],
+    ['blob hash timeout', 'hash', timeout, /detector source Git object verification timed out during blob hashing/],
+  ]) {
+    await t.test(name, async child => {
+      const fixture = harness();
+      const runs = [];
+      child.mock.method(require('node:child_process'), 'spawnSync', (_exe, argv, options) => {
+        const stage = argv[0] === 'version' ? 'version' : 'hash';
+        runs.push({ stage, directory: options.cwd, timeout: options.timeout, killSignal: options.killSignal });
+        if (stage !== failStage) return { status: 0, stdout: Buffer.from('SHA-1: SHA1_DC\n'), stderr: Buffer.alloc(0) };
+        return { status: null, stdout: Buffer.from(`${detectorOID}\n`),
+          stderr: Buffer.from('private backend diagnostic'), ...failure };
+      });
+      const write = child.mock.method(fs, 'writeFileSync', () => assert.fail('detector source must remain data'));
+      await assert.rejects(verifySuppressionProvenance(fixture.args), error => {
+        assert.match(error.message, expected);
+        assert.doesNotMatch(error.message, /private backend diagnostic/);
+        return true;
+      });
+      assert.deepEqual(runs.map(run => run.stage), failStage === 'version' ? ['version'] : ['version', 'hash']);
+      for (const run of runs) {
+        assert.equal(run.timeout, 10000);
+        assert.equal(run.killSignal, 'SIGKILL');
+        assert.equal(fs.existsSync(run.directory), false);
+      }
+      assert.equal(write.mock.callCount(), 0);
     });
-    assert.equal(fs.existsSync(markerPath), false);
-  });
+  }
 });
 
 test('exact producer selection ignores stale same-head inventory and creation timestamps', async (t) => {

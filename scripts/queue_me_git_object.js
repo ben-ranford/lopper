@@ -5,6 +5,12 @@ const os = require('node:os');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 
+class GitObjectTimeout extends Error {
+  constructor(operation) {
+    super(`Git object verification timed out during ${operation}`);
+  }
+}
+
 function assertEmpty(directory) {
   if (fs.readdirSync(directory).length !== 0) throw new Error('Git object verification changed its private directory');
 }
@@ -20,6 +26,9 @@ function gitOutput(directory, argv, input, maxBuffer) {
   let failure;
   try {
     const result = childProcess.spawnSync('/usr/bin/git', argv, options);
+    if (result.error?.code === 'ETIMEDOUT') {
+      throw new GitObjectTimeout(argv[0] === 'version' ? 'backend admission' : 'blob hashing');
+    }
     output = checkedOutput(result, maxBuffer);
   } catch (error) { failure = error; }
   try { assertEmpty(directory); } catch (error) { failure = failure || error; }
@@ -88,4 +97,4 @@ function gitBlobIdentity(bytes) {
   return identity;
 }
 
-module.exports = { gitBlobIdentity };
+module.exports = { gitBlobIdentity, GitObjectTimeout };
