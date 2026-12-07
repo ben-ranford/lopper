@@ -1355,29 +1355,52 @@ func shellBoundaryCases() []shellBoundaryCase {
 	}, append(subshellBoundaryCases(), esacBoundaryCases()...)...)
 }
 
+type namedShellBoundary struct {
+	file string
+	shellBoundaryCase
+}
+
+func shellFileBoundaryCases() []namedShellBoundary {
+	var cases []namedShellBoundary
+	for _, tc := range shellBoundaryCases() {
+		cases = append(cases, namedShellBoundary{"build.sh", tc})
+	}
+	return append(cases,
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed case", "value=$(time case choice in\n", "choice)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.ksh", shellBoundaryCase{"timed group", "value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"timed pipeline", "value=$(:; time -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.sh", shellBoundaryCase{"continued timing option", "value=$(time \\\n -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"unrecognized timing option", "", "value=$(time -p case x in literal)#", "", false}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"external time", "", "value=$(command time printf %s case)#", "", false}},
+		namedShellBoundary{"build.sh", shellBoundaryCase{"quoted time", "", "value=$(\"time\" printf %s case)#", "", false}},
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed command suffix", "", "value=$(time case x in x) :;; esac)#", "", false}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"quoted timing option", "", "value=$(printf %s \"time\" \"-p\" case)#", "", false}},
+	)
+}
+
 func TestInlineSuppressionCheckIgnoresShellClosingParenHash(t *testing.T) {
 	t.Parallel()
-	for _, tc := range shellBoundaryCases() {
+	for _, tc := range shellFileBoundaryCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			repoDir := newInlineSuppressionRepo(t)
 			outputPath := filepath.Join(repoDir, ".artifacts", "inline-suppressions.json")
 			line := tc.target + "nolint rationale=temporary parser false positive; owner=@security; remove-when=parser fixed"
-			writeFile(t, filepath.Join(repoDir, "build.sh"), tc.prefix+tc.target+"old\n"+tc.suffix)
-			testutil.RunGit(t, repoDir, "add", "build.sh")
+			writeFile(t, filepath.Join(repoDir, tc.file), tc.prefix+tc.target+"old\n"+tc.suffix)
+			testutil.RunGit(t, repoDir, "add", tc.file)
 			testutil.RunGit(t, repoDir, "commit", "-m", "add shell source")
-			writeFile(t, filepath.Join(repoDir, "build.sh"), tc.prefix+line+"\n"+tc.suffix)
-			testutil.RunGit(t, repoDir, "add", "build.sh")
+			writeFile(t, filepath.Join(repoDir, tc.file), tc.prefix+line+"\n"+tc.suffix)
+			testutil.RunGit(t, repoDir, "add", tc.file)
 			output, err := runSuppressionCheckWithEnv(repoDir, "SUPPRESSION_TRACKING_OUTPUT="+outputPath)
 			if err != nil {
 				t.Fatalf("shell check failed: %v\n%s", err, output)
 			}
-			assertShellSuppressionRecords(t, outputPath, line, tc.wantComment)
+			assertShellSuppressionRecords(t, outputPath, tc.file, line, tc.wantComment)
 		})
 	}
 }
 
-func assertShellSuppressionRecords(t *testing.T, outputPath, line string, wantComment bool) {
+func assertShellSuppressionRecords(t *testing.T, outputPath, file, line string, wantComment bool) {
 	t.Helper()
 	if _, statErr := os.Stat(outputPath); os.IsNotExist(statErr) && !wantComment {
 		return
@@ -1390,7 +1413,7 @@ func assertShellSuppressionRecords(t *testing.T, outputPath, line string, wantCo
 	if len(records) != want {
 		t.Fatalf("got %d records, want %d: %#v", len(records), want, records)
 	}
-	if want == 1 && (records[0].Content != line || records[0].Fingerprint != suppressionFingerprint("build.sh", line, 1)) {
+	if want == 1 && (records[0].Content != line || records[0].Fingerprint != suppressionFingerprint(file, line, 1)) {
 		t.Fatalf("source content or fingerprint changed: %#v", records[0])
 	}
 }

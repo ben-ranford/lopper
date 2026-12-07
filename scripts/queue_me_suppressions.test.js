@@ -560,6 +560,21 @@ test('embedded native clang-tidy block directives keep their physical rows', () 
   }
 });
 
+test('queue scanners keep the dialect of named shell files', (t) => {
+  const tracker = require('./inline_suppression_tracker.js').testables;
+  const layout = t.mock.method(tracker, 'scanShellHereDocuments');
+  const markers = t.mock.method(tracker, 'scanFullFileMarkers');
+  const source = '#!/bin/sh\ntime true; #no' + 'lint';
+  for (const [path, dialectPath] of [
+    ['build.zsh', 'build.zsh'], ['build.ksh', 'build.ksh'], ['build.bash', 'build.bash'],
+    ['build.sh', 'build.sh'], ['.githooks/pre-commit', '.githooks/pre-commit.sh'],
+  ]) {
+    assert.deepEqual(scan(path, source).map(({ line }) => line), [2]);
+    assert.equal(layout.mock.calls.at(-1).arguments[2], dialectPath);
+    assert.equal(markers.mock.calls.at(-1).arguments[1], dialectPath);
+  }
+});
+
 test('strict here-document audit retains real comments and executable or uncertain input', () => {
   const marker = '# no' + 'lint';
   const body = `raw; ${marker}`;
