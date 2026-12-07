@@ -1093,7 +1093,7 @@ function sourceCommentPrefix(content, index, extension) {
 }
 
 function javaScriptCodeFrame(expressionDepth = 0) {
-  return { expressionDepth, regexAllowed: true, possibleNonNullAssertion: false,
+  return { expressionDepth, regexAllowed: true, expectsOperand: false,
     statementAllowed: expressionDepth === 0, control: false, parentheses: [], braces: [] };
 }
 
@@ -1121,6 +1121,7 @@ function javaScriptClassHeader(identifier, previous, canDeclare) {
 
 function advanceJavaScriptIdentifier(identifier, frame) {
   const keyword = frame.memberAccess ? undefined : identifier;
+  frame.expectsOperand = REGEX_PREFIX_WORDS.has(keyword);
   frame.memberAccess = false;
   const canDeclare = frame.statementAllowed || frame.declarationPrefix;
   frame.declarationPrefix = canDeclare && JAVASCRIPT_DECLARATION_PREFIXES.has(keyword);
@@ -1131,7 +1132,7 @@ function advanceJavaScriptIdentifier(identifier, frame) {
     frame.functionHead = frame.functionHead === 'name' ? 'parameters' : undefined;
   }
   frame.statementAllowed = JAVASCRIPT_BLOCK_WORDS.has(keyword);
-  frame.regexAllowed = frame.statementAllowed || REGEX_PREFIX_WORDS.has(keyword);
+  frame.regexAllowed = frame.statementAllowed || frame.expectsOperand;
   frame.control = JAVASCRIPT_CONTROL_WORDS.has(keyword);
 }
 
@@ -1149,8 +1150,7 @@ function updateJavaScriptMemberAccess(content, index, frame) {
 function advanceJavaScriptToken(content, index, frame, frames) {
   const char = content[index];
   if (isWhitespace(char)) return index + 1;
-  const followsValue = !frame.regexAllowed || frame.possibleNonNullAssertion;
-  frame.possibleNonNullAssertion = char === '!' && followsValue;
+  frame.expectsOperand = '([,='.includes(char);
   const identifier = matchAt(SOURCE_IDENTIFIER, content, index)?.[0];
   if (identifier !== undefined) {
     advanceJavaScriptIdentifier(identifier, frame);
@@ -1202,12 +1202,11 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
 
 function regexOverlapsPossibleComment(content, position, extension, frame, end) {
   if (end === undefined) return false;
-  if (sourceCommentPrefix(content, end - 1, extension) !== undefined) {
-    return !hasSimpleJavaScriptAssignment(content, position);
-  }
-  // A postfix TypeScript assertion can precede division by an indexed value.
-  return frame.possibleNonNullAssertion && (extension === 'ts' || extension === 'tsx') &&
-    /\/[/*]/.test(content.slice(position.index + 1, end + 1));
+  // A possible comment inside a regex can also be a comment in a divisor.
+  // Keep the existing evidence unless the preceding token requires an operand.
+  const inside = !frame.expectsOperand && /\/[/*]/.test(content.slice(position.index + 1, end));
+  const atEnd = sourceCommentPrefix(content, end - 1, extension) !== undefined;
+  return (inside || atEnd) && !hasSimpleJavaScriptAssignment(content, position);
 }
 
 function sourceLiteralEnd(content, position, extension, jsFrame) {

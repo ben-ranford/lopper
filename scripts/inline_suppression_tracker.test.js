@@ -1884,18 +1884,27 @@ test('C and C++ treat their respective quoted text as data', () => {
 });
 
 test('preserves possible comments in an ambiguous TypeScript index expression', () => {
-  for (const comment of ['// closing bracket ] / per day\n', '/* per day ] / */']) {
-    const source = `const mean = total! / counts[ ${comment} day];`;
-    const covered = testables.scanLexicalSourceComments(source, 'sample.ts', () => {});
-    assert.equal(covered, source.indexOf('/ counts'));
+  for (const dividend of ['total!', 'total satisfies Amount<number>']) {
+    for (const comment of ['// closing bracket ] / per day\n', '/* per day ] / */']) {
+      const source = `const mean = ${dividend} / counts[ ${comment} day];`;
+      const covered = testables.scanLexicalSourceComments(source, 'sample.ts', () => {});
+      assert.equal(covered, source.indexOf('/ counts'));
+    }
   }
   const assignment = 'const slashes = /[//]/g;';
   assert.equal(testables.scanLexicalSourceComments(assignment, 'sample.ts', () => {}), assignment.length);
 });
 
-test('continues scanning after regular expressions in return values and arguments', () => {
+test('continues scanning after regular expressions in unambiguous operand positions', () => {
+  const expressions = [
+    'function count() { return /[//]/g; }',
+    'function fail() { throw /[//]/g; }',
+    'file.match(/[/*]/g);',
+    'file.match(/[a-z]/g, /[/*]/g);',
+    'const formats = [/[/*]/g];',
+  ];
   for (const path of ['sample.js', 'sample.ts']) {
-    for (const expression of ['function count() { return /[//]/g; }', 'file.match(/[/*]/g);']) {
+    for (const expression of expressions) {
       const source = expression + '\n// Count separators.';
       const comments = [];
       const covered = testables.scanLexicalSourceComments(source, path, ({ index }) => comments.push(index));
