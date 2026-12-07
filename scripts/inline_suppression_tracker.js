@@ -922,6 +922,11 @@ function sourceTokenBoundary(content, index) {
   return index === 0 || !/[$_\p{ID_Continue}]/u.test(content[index - 1]);
 }
 
+function nextPhysicalLineStart(content, index) {
+  const newline = content.indexOf('\n', index);
+  return newline < 0 ? content.length : newline + 1;
+}
+
 function headerRequiresRawString(content, start, rawEnd) {
   // A shared header can use R as a C macro before ordinary string literals.
   // Only mask the span when ordinary C would leave a string unterminated.
@@ -930,13 +935,11 @@ function headerRequiresRawString(content, start, rawEnd) {
     if (content.startsWith('/*', cursor)) {
       cursor = blockCommentEnd(content, cursor, false) ?? content.length;
     } else if (content.startsWith('//', cursor)) {
-      const end = content.indexOf('\n', cursor + 2);
-      cursor = end < 0 ? content.length : end + 1;
+      cursor = nextPhysicalLineStart(content, cursor + 2);
     } else if (content[cursor] === '"') {
       const end = escapedLiteralEnd(content, cursor, false, true);
       if (end === undefined) {
-        const newline = content.indexOf('\n', cursor);
-        const physicalLines = content.slice(start, newline < 0 ? content.length : newline + 1);
+        const physicalLines = content.slice(start, nextPhysicalLineStart(content, cursor));
         // Trigraph conversion and escaped newlines can change C token boundaries.
         return !/\?\?\/|\\[ \t\v\f]*\r?\n/.test(physicalLines);
       }
