@@ -1882,3 +1882,25 @@ test('C and C++ treat their respective quoted text as data', () => {
     assert.deepEqual(comments, expected);
   }
 });
+
+test('preserves possible comments in an ambiguous TypeScript index expression', () => {
+  for (const comment of ['// closing bracket ] / per day\n', '/* per day ] / */']) {
+    const source = `const mean = total! / counts[ ${comment} day];`;
+    const covered = testables.scanLexicalSourceComments(source, 'sample.ts', () => {});
+    assert.equal(covered, source.indexOf('/ counts'));
+  }
+  const assignment = 'const slashes = /[//]/g;';
+  assert.equal(testables.scanLexicalSourceComments(assignment, 'sample.ts', () => {}), assignment.length);
+});
+
+test('continues scanning after regular expressions in return values and arguments', () => {
+  for (const path of ['sample.js', 'sample.ts']) {
+    for (const expression of ['function count() { return /[//]/g; }', 'file.match(/[/*]/g);']) {
+      const source = expression + '\n// Count separators.';
+      const comments = [];
+      const covered = testables.scanLexicalSourceComments(source, path, ({ index }) => comments.push(index));
+      assert.equal(covered, source.length);
+      assert.deepEqual(comments, [expression.length + 1]);
+    }
+  }
+});

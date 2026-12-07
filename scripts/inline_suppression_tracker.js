@@ -1093,7 +1093,8 @@ function sourceCommentPrefix(content, index, extension) {
 }
 
 function javaScriptCodeFrame(expressionDepth = 0) {
-  return { expressionDepth, regexAllowed: true, statementAllowed: expressionDepth === 0, control: false, parentheses: [], braces: [] };
+  return { expressionDepth, regexAllowed: true, possibleNonNullAssertion: false,
+    statementAllowed: expressionDepth === 0, control: false, parentheses: [], braces: [] };
 }
 
 function advanceJavaScriptBrace(char, frame, frames, classDeclaration) {
@@ -1148,6 +1149,8 @@ function updateJavaScriptMemberAccess(content, index, frame) {
 function advanceJavaScriptToken(content, index, frame, frames) {
   const char = content[index];
   if (isWhitespace(char)) return index + 1;
+  const followsValue = !frame.regexAllowed || frame.possibleNonNullAssertion;
+  frame.possibleNonNullAssertion = char === '!' && followsValue;
   const identifier = matchAt(SOURCE_IDENTIFIER, content, index)?.[0];
   if (identifier !== undefined) {
     advanceJavaScriptIdentifier(identifier, frame);
@@ -1197,13 +1200,22 @@ function advanceJavaScriptTemplate(content, index, frame, frames, onData) {
   return index + 1;
 }
 
+function regexOverlapsPossibleComment(content, position, extension, frame, end) {
+  if (end === undefined) return false;
+  if (sourceCommentPrefix(content, end - 1, extension) !== undefined) {
+    return !hasSimpleJavaScriptAssignment(content, position);
+  }
+  // A postfix TypeScript assertion can precede division by an indexed value.
+  return frame.possibleNonNullAssertion && (extension === 'ts' || extension === 'tsx') &&
+    /\/[/*]/.test(content.slice(position.index + 1, end + 1));
+}
+
 function sourceLiteralEnd(content, position, extension, jsFrame) {
   const { index } = position;
   const char = content[index];
   if (jsFrame?.regexAllowed && char === '/') {
     const end = regexLiteralEnd(content, index);
-    if (end !== undefined && sourceCommentPrefix(content, end - 1, extension) !== undefined &&
-        !hasSimpleJavaScriptAssignment(content, position)) return null;
+    if (regexOverlapsPossibleComment(content, position, extension, jsFrame, end)) return null;
     return end;
   }
   if (extension === 'rb' && char === '`') return rubyOpaqueAssignedBacktickEnd(content, position);
@@ -1295,7 +1307,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
     return rawEnd;
   }
   const literalEnd = sourceLiteralEnd(content, position, extension, frame);
-  // A tentative regex shares its terminal slash with a possible comment.
+  // A tentative regex overlaps a possible source comment.
   if (literalEnd === null) return undefined;
   if (literalEnd !== undefined) {
     if (js) finishJavaScriptLiteral(content, position, frame, literalEnd, onData);
