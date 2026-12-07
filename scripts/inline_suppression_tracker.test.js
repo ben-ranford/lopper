@@ -788,6 +788,29 @@ test('keyword function heredocs keep evidence and ordinary data controls', () =>
   }
 });
 
+test('coprocess commands in expanding here-documents keep prior evidence', () => {
+  const expanding = (text) => ['cat <<END', text, 'END'].join('\n');
+  const quoted = (text) => ["cat <<'END'", text, 'END'].join('\n');
+  for (const command of [
+    'coproc REPORT { printf ready; }; wait',
+    'coproc printf ready; wait',
+    'time -p coproc printf ready; wait',
+  ]) {
+    const expansion = '$(' + command + ')';
+    const expected = [
+      [expanding(expansion), true],
+      [quoted(expansion), false],
+      [command + '\n' + expanding('ordinary data'), false],
+    ];
+    for (const [source, incomplete] of expected) {
+      assert.equal(testables.scanShellHereDocuments(source.split('\n')).incomplete, incomplete, source);
+    }
+  }
+  for (const word of ['$(printf "%s" coproc)', 'coproc is an ordinary word']) {
+    assert.equal(testables.scanShellHereDocuments(expanding(word).split('\n')).incomplete, false, word);
+  }
+});
+
 test('legacy Bash shifts keep comments and allow real following heredocs', () => {
   const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
     input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },

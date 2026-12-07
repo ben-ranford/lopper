@@ -289,12 +289,13 @@ function endShellCase(frame) {
 }
 
 function unsupportedHereCommand(content, index, frame, state) {
-  if (frame.word !== 'function' && frame.word !== 'time') return false;
+  const { word } = frame;
+  if (word !== 'function' && word !== 'time' && word !== 'coproc') return false;
   if (!frame.commandStart || !frame.wordEligible || frame.caseMode === 'word' ||
       shellInCasePattern(frame) || !inExpandingHereDocument(state)) return false;
-  if (frame.word === 'function') return true;
+  if (word !== 'time') return true;
   return content !== undefined &&
-    /^[ \t]+(?:-p[ \t]+)?case(?:[ \t]|$)/.test(content.slice(index));
+    /^[ \t]+(?:-p[ \t]+)?(?:case|coproc)(?:[ \t]|$)/.test(content.slice(index));
 }
 
 function finishShellWord(state, content, index) {
