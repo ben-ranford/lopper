@@ -831,8 +831,7 @@ function maskShellHereDocumentData(content, inert) {
   return parts.join('') + content.slice(cursor);
 }
 
-function scanShellLine(content, file, initialState = {}, recognizeHereDocuments = true, captureHereDocument = false,
-  continuesInputOperator = false) {
+function createShellLineState(content, file, initialState, recognizeHereDocuments) {
   const dialect = initialState.dialect ?? shellDialect(file, content);
   const state = {
     dialect,
@@ -844,6 +843,12 @@ function scanShellLine(content, file, initialState = {}, recognizeHereDocuments 
     recognizeHereDocuments,
   };
   if (state.frames.length === 0 && !state.quote) enterShellExpansion(state, 'root');
+  return state;
+}
+
+function scanShellLine(content, file, initialState = {}, recognizeHereDocuments = true, captureHereDocument = false,
+  continuesInputOperator = false) {
+  const state = createShellLineState(content, file, initialState, recognizeHereDocuments);
   const inert = captureHereDocument ? shellHereDocumentAudit(state) : undefined;
   let firstHereDocument;
   const expansionClosers = new Set();
