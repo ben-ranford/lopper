@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
 const test = require('node:test');
 const shellDialectBoundaryCases = require('./testdata/shell_dialect_boundaries.json');
+const shellArrayBoundaryCases = require('./testdata/shell_array_boundaries.json');
 
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
 const { testables } = trackInlineSuppressions;
@@ -654,7 +655,7 @@ test('distinguishes shell expansion closers from comment boundaries across diff 
     ["", "value=$(\"time\" printf %s case)#", "", false, "build.sh"],
     ["", "value=$(time case x in x) :;; esac)#", "", false, "build.zsh"],
     ["", "value=$(printf %s \"time\" \"-p\" case)#", "", false, "build.bash"],
-    ...shellDialectBoundaryCases.map(({ prefix, target, suffix, wantComment, file }) =>
+    ...[...shellDialectBoundaryCases, ...shellArrayBoundaryCases].map(({ prefix, target, suffix, wantComment, file }) =>
       [prefix, target, suffix, wantComment, file]),
     ...subshellBoundaryCases(),
     ...esacBoundaryCases(),

@@ -15,7 +15,12 @@ BEGIN { file = fname = "fixture.zsh" }
 	print shell_mask_expansion_closers($0, state)
 	state = final_shell_state
 	split(state, snapshot, SUBSEP)
-	print snapshot[5]
+	words = snapshot[5]
+	# The array scanner also tracks the root assignment word.
+	if (substr(snapshot[2], 1, 1) == "r" && length(snapshot[2]) > 1) {
+		if (!sub(/^payload=\//, "", words)) exit 2
+	}
+	print words
 }
 `
 	scanner := shellWordFrameAWK(t, ".github/workflows/ci.yml")
