@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0 (2026-12-08)
+
+- Updated VS Code behavior: reject unavailable workspace paths
+- Updated VS Code behavior: centralize analysis option policy
+- deps: clear VS Code development audit findings
+- deps: update dependency tar to v8
+- Updated the bundled `tar` dependency from 7.5.24 to 8.1.5.
+
 ## 1.8.13 (2026-12-02)
 
 - No user-visible VS Code extension changes.
