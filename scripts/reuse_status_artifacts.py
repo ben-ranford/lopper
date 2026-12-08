@@ -40,10 +40,10 @@ def load_document(archive, filename, size_limit, *, archive_limit=MAX_ARCHIVE_SI
     return json.loads(contents, object_pairs_hook=policy.unique_object)
 
 
-def validate_run(run, workflow, run_id, attempt, repository_id):
-    if (workflow["path"] != WORKFLOW or workflow["name"] != WORKFLOW_NAME
-            or run["workflow_id"] != controller.number(workflow["id"]) or run["path"] != WORKFLOW
-            or run["name"] != WORKFLOW_NAME
+def validate_run(run, workflow, run_id, attempt, repository_id, *, workflow_path=WORKFLOW, workflow_name=WORKFLOW_NAME):
+    if (workflow["path"] != workflow_path or workflow["name"] != workflow_name
+            or run["workflow_id"] != controller.number(workflow["id"]) or run["path"] != workflow_path
+            or run["name"] != workflow_name
             or run["id"] != run_id or run["run_attempt"] != attempt or run["repository"]["id"] != repository_id):
         raise controller.EventError("Protected status producer does not match the protected run attempt")
     policy.immutable_sha(run["head_sha"])
@@ -103,13 +103,10 @@ def attempt_artifacts(api, repository, run_id, expected_names, *, skip_expired=F
     raise controller.EventError("Status artifact inventory exceeded its page bound")
 
 
-def read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_id, expected_name,
-                      *, archive_limit=MAX_ARCHIVE_SIZE):
+def read_artifact(api, repository, repository_id, run, artifact_id, expected_name,
+                  *, archive_limit=MAX_ARCHIVE_SIZE):
     prefix = f"/repos/{controller.repository_name(repository)}/actions"
-    run_id, attempt, artifact_id = map(controller.number, (run_id, attempt, artifact_id))
-    workflow = api.request(f"{prefix}/workflows/reuse-check.yml")
-    run = api.request(f"{prefix}/runs/{run_id}/attempts/{attempt}")
-    validate_run(run, workflow, run_id, attempt, controller.number(repository_id))
+    artifact_id = controller.number(artifact_id)
     artifact = api.request(f"{prefix}/artifacts/{artifact_id}")
     if artifact["id"] != artifact_id:
         raise controller.EventError("Protected status artifact lookup returned a different ID")
@@ -120,7 +117,18 @@ def read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_
         archive = api.artifact_archive(repository, artifact_id, size_limit=archive_limit)
     if artifact["digest"] != "sha256:" + hashlib.sha256(archive).hexdigest():
         raise controller.EventError("Protected status artifact digest does not match")
-    return run, archive
+    return archive
+
+
+def read_run_artifact(api, repository, repository_id, run_id, attempt, artifact_id, expected_name,
+                      *, archive_limit=MAX_ARCHIVE_SIZE):
+    prefix = f"/repos/{controller.repository_name(repository)}/actions"
+    run_id, attempt = map(controller.number, (run_id, attempt))
+    workflow = api.request(f"{prefix}/workflows/reuse-check.yml")
+    run = api.request(f"{prefix}/runs/{run_id}/attempts/{attempt}")
+    validate_run(run, workflow, run_id, attempt, controller.number(repository_id))
+    return run, read_artifact(api, repository, repository_id, run, artifact_id, expected_name,
+                              archive_limit=archive_limit)
 
 
 def source_checker(root, protected_tip):

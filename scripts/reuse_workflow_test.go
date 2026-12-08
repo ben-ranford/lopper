@@ -42,6 +42,18 @@ func TestReuseStatusProducerAndDrain(t *testing.T) {
 	}
 }
 
+func TestProtectedCIWakeupEvidence(t *testing.T) {
+	t.Parallel()
+	// The regression verifier copies testdata to the base worktree before running this suite.
+	const testSuite = `import runpy; runpy.run_path("testdata/reuse_status_wakeup_test.py", run_name="__main__")`
+	command := exec.Command("python3", "-E", "-S", "-B", "-c", testSuite)
+	command.Dir = repoPath(t, "scripts")
+	command.Env = gitexec.SanitizedEnv()
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("protected CI wakeup workflow and CLI: %v\n%s", err, output)
+	}
+}
+
 func TestReuseWorkflowReceivesEvidenceInvalidationEvents(t *testing.T) {
 	t.Parallel()
 	var workflow reuseWorkflowConfig
