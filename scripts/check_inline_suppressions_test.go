@@ -1360,28 +1360,39 @@ type namedShellBoundary struct {
 	shellBoundaryCase
 }
 
-func shellFileBoundaryCases() []namedShellBoundary {
+func shellDialectBoundaryCases(t *testing.T) []namedShellBoundary {
+	t.Helper()
+	var fixtures []struct {
+		File        string
+		Name        string
+		Prefix      string
+		Target      string
+		Suffix      string
+		WantComment bool
+	}
+	readJSONConfig(t, "scripts/testdata/shell_dialect_boundaries.json", &fixtures)
+
+	cases := make([]namedShellBoundary, 0, len(fixtures))
+	for _, fixture := range fixtures {
+		cases = append(cases, namedShellBoundary{
+			file: fixture.File,
+			shellBoundaryCase: shellBoundaryCase{
+				name: fixture.Name, prefix: fixture.Prefix, target: fixture.Target,
+				suffix: fixture.Suffix, wantComment: fixture.WantComment,
+			},
+		})
+	}
+	return cases
+}
+
+func shellFileBoundaryCases(t *testing.T) []namedShellBoundary {
+	t.Helper()
 	var cases []namedShellBoundary
 	for _, tc := range shellBoundaryCases() {
 		cases = append(cases, namedShellBoundary{"build.sh", tc})
 	}
+	cases = append(cases, shellDialectBoundaryCases(t)...)
 	return append(cases,
-		namedShellBoundary{"build.bash", shellBoundaryCase{"input process result", "", "value=<(printf selected)#", "", false}},
-		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh output process closes word", "", "printf '%s' >(cat)#", "", true}},
-		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh input process closes word", "", "printf '%s' <(printf selected)#", "", true}},
-		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh surrounding command substitution keeps suffix", "", "printf '%s' $(cat <(printf selected))#", "", false}},
-		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh comment inside process", "cat <(\n", "printf selected;#", "printf again)\n", true}},
-		namedShellBoundary{"build.sh", shellBoundaryCase{"ksh shebang and multiline process", "#!/bin/ksh\nprintf '%s' <(\nprintf selected\n", ")#", "", true}},
-		namedShellBoundary{"build.zsh", shellBoundaryCase{"nested process result", "value=$(printf \"%s\" <(\nprintf selected\n", "))#", "", false}},
-		namedShellBoundary{"build.bash", shellBoundaryCase{"comment inside process", "value=<(\n", "printf selected;#", ")\n", true}},
-		namedShellBoundary{"build.zsh", shellBoundaryCase{"quoted syntax", "", "printf \"%s\" \"<(data)\" ;#", "", true}},
-		namedShellBoundary{"build.bash", shellBoundaryCase{"escaped syntax", "", "printf \"%s\" \\<\\(data\\) ;#", "", true}},
-		namedShellBoundary{"build.sh", shellBoundaryCase{"shell with Bash shebang", "#!/usr/bin/env bash\n", "value=<(printf selected)#", "", false}},
-		namedShellBoundary{"build.sh", shellBoundaryCase{"plain sh grouping", "#!/bin/sh\n", "(printf selected)#", "", true}},
-		namedShellBoundary{"build.bash", shellBoundaryCase{"bash case retry", "value=$(case x in other) :;;&\n", "(x)#", "printf selected;; esac)\n", true}},
-		namedShellBoundary{"build.ksh", shellBoundaryCase{"ksh case fallthrough", "value=$(case x in other) :;&\n", "(x)#", "printf selected;; esac)\n", true}},
-		namedShellBoundary{"build.zsh", shellBoundaryCase{"zsh case retry", "value=$(case x in other) :;|\n", "x)#", "printf selected;; esac)\n", true}},
-		namedShellBoundary{"build.bash", shellBoundaryCase{"bash case suffix", "", "value=$(case x in (other) :;;& (x) printf selected;; esac)#", "", false}},
 		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed case", "value=$(time case choice in\n", "choice)#", "printf selected;; esac)\n", true}},
 		namedShellBoundary{"build.ksh", shellBoundaryCase{"timed group", "value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true}},
 		namedShellBoundary{"build.bash", shellBoundaryCase{"timed pipeline", "value=$(:; time -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true}},
@@ -1396,7 +1407,7 @@ func shellFileBoundaryCases() []namedShellBoundary {
 
 func TestInlineSuppressionCheckIgnoresShellClosingParenHash(t *testing.T) {
 	t.Parallel()
-	for _, tc := range shellFileBoundaryCases() {
+	for _, tc := range shellFileBoundaryCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			repoDir := newInlineSuppressionRepo(t)

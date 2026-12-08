@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
 const test = require('node:test');
+const shellDialectBoundaryCases = require('./testdata/shell_dialect_boundaries.json');
 
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
 const { testables } = trackInlineSuppressions;
@@ -653,22 +654,8 @@ test('distinguishes shell expansion closers from comment boundaries across diff 
     ["", "value=$(\"time\" printf %s case)#", "", false, "build.sh"],
     ["", "value=$(time case x in x) :;; esac)#", "", false, "build.zsh"],
     ["", "value=$(printf %s \"time\" \"-p\" case)#", "", false, "build.bash"],
-    ["", "value=<(printf selected)#", "", false, "build.bash"],
-    ["", "printf '%s' >(cat)#", "", true, "build.ksh"],
-    ["", "printf '%s' <(printf selected)#", "", true, "build.ksh"],
-    ["", "printf '%s' $(cat <(printf selected))#", "", false, "build.ksh"],
-    ["cat <(\n", "printf selected;#", "printf again)\n", true, "build.ksh"],
-    ["#!/bin/ksh\nprintf '%s' <(\nprintf selected\n", ")#", "", true, "build.sh"],
-    ["value=$(printf \"%s\" <(\nprintf selected\n", "))#", "", false, "build.zsh"],
-    ["value=<(\n", "printf selected;#", ")\n", true, "build.bash"],
-    ["", "printf \"%s\" \"<(data)\" ;#", "", true, "build.zsh"],
-    ["", "printf \"%s\" \\<\\(data\\) ;#", "", true, "build.bash"],
-    ["#!/usr/bin/env bash\n", "value=<(printf selected)#", "", false, "build.sh"],
-    ["#!/bin/sh\n", "(printf selected)#", "", true, "build.sh"],
-    ["value=$(case x in other) :;;&\n", "(x)#", "printf selected;; esac)\n", true, "build.bash"],
-    ["value=$(case x in other) :;&\n", "(x)#", "printf selected;; esac)\n", true, "build.ksh"],
-    ["value=$(case x in other) :;|\n", "x)#", "printf selected;; esac)\n", true, "build.zsh"],
-    ["", "value=$(case x in (other) :;;& (x) printf selected;; esac)#", "", false, "build.bash"],
+    ...shellDialectBoundaryCases.map(({ prefix, target, suffix, wantComment, file }) =>
+      [prefix, target, suffix, wantComment, file]),
     ...subshellBoundaryCases(),
     ...esacBoundaryCases(),
     ['', 'v=$( (printf hi) )#', '', false],

@@ -1,0 +1,130 @@
+[
+  {
+    "file": "build.bash",
+    "name": "input process result",
+    "prefix": "",
+    "target": "value=<(printf selected)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.ksh",
+    "name": "ksh output process closes word",
+    "prefix": "",
+    "target": "printf '%s' >(cat)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.ksh",
+    "name": "ksh input process closes word",
+    "prefix": "",
+    "target": "printf '%s' <(printf selected)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.ksh",
+    "name": "ksh surrounding command substitution keeps suffix",
+    "prefix": "",
+    "target": "printf '%s' $(cat <(printf selected))#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.ksh",
+    "name": "ksh comment inside process",
+    "prefix": "cat <(\n",
+    "target": "printf selected;#",
+    "suffix": "printf again)\n",
+    "wantComment": true
+  },
+  {
+    "file": "build.sh",
+    "name": "ksh shebang and multiline process",
+    "prefix": "#!/bin/ksh\nprintf '%s' <(\nprintf selected\n",
+    "target": ")#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.zsh",
+    "name": "nested process result",
+    "prefix": "value=$(printf \"%s\" <(\nprintf selected\n",
+    "target": "))#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.bash",
+    "name": "comment inside process",
+    "prefix": "value=<(\n",
+    "target": "printf selected;#",
+    "suffix": ")\n",
+    "wantComment": true
+  },
+  {
+    "file": "build.zsh",
+    "name": "quoted syntax",
+    "prefix": "",
+    "target": "printf \"%s\" \"<(data)\" ;#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "escaped syntax",
+    "prefix": "",
+    "target": "printf \"%s\" \\<\\(data\\) ;#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.sh",
+    "name": "shell with Bash shebang",
+    "prefix": "#!/usr/bin/env bash\n",
+    "target": "value=<(printf selected)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.sh",
+    "name": "plain sh grouping",
+    "prefix": "#!/bin/sh\n",
+    "target": "(printf selected)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "bash case retry",
+    "prefix": "value=$(case x in other) :;;&\n",
+    "target": "(x)#",
+    "suffix": "printf selected;; esac)\n",
+    "wantComment": true
+  },
+  {
+    "file": "build.ksh",
+    "name": "ksh case fallthrough",
+    "prefix": "value=$(case x in other) :;&\n",
+    "target": "(x)#",
+    "suffix": "printf selected;; esac)\n",
+    "wantComment": true
+  },
+  {
+    "file": "build.zsh",
+    "name": "zsh case retry",
+    "prefix": "value=$(case x in other) :;|\n",
+    "target": "x)#",
+    "suffix": "printf selected;; esac)\n",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "bash case suffix",
+    "prefix": "",
+    "target": "value=$(case x in (other) :;;& (x) printf selected;; esac)#",
+    "suffix": "",
+    "wantComment": false
+  }
+]
