@@ -994,7 +994,7 @@ func TestCIWorkflowSuspectScanDistinguishesShellSubstitutionClosers(t *testing.T
 	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
 	gate := workflowStepByName(t, workflow.Jobs, "verify", "Verify inline suppression tracking issues were published")
 	varsBlock, loopBody := extractSuspectScanVarsAndLoop(t, gate)
-	for _, tc := range shellFileBoundaryCases() {
+	for _, tc := range shellFileBoundaryCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			line := tc.target + "nolint rationale=temporary parser false positive; owner=@security; remove-when=parser fixed"

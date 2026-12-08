@@ -1360,11 +1360,38 @@ type namedShellBoundary struct {
 	shellBoundaryCase
 }
 
-func shellFileBoundaryCases() []namedShellBoundary {
+func shellDialectBoundaryCases(t *testing.T) []namedShellBoundary {
+	t.Helper()
+	var fixtures []struct {
+		File        string
+		Name        string
+		Prefix      string
+		Target      string
+		Suffix      string
+		WantComment bool
+	}
+	readJSONConfig(t, "scripts/testdata/shell_dialect_boundaries.json", &fixtures)
+
+	cases := make([]namedShellBoundary, 0, len(fixtures))
+	for _, fixture := range fixtures {
+		cases = append(cases, namedShellBoundary{
+			file: fixture.File,
+			shellBoundaryCase: shellBoundaryCase{
+				name: fixture.Name, prefix: fixture.Prefix, target: fixture.Target,
+				suffix: fixture.Suffix, wantComment: fixture.WantComment,
+			},
+		})
+	}
+	return cases
+}
+
+func shellFileBoundaryCases(t *testing.T) []namedShellBoundary {
+	t.Helper()
 	var cases []namedShellBoundary
 	for _, tc := range shellBoundaryCases() {
 		cases = append(cases, namedShellBoundary{"build.sh", tc})
 	}
+	cases = append(cases, shellDialectBoundaryCases(t)...)
 	return append(cases,
 		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed case", "value=$(time case choice in\n", "choice)#", "printf selected;; esac)\n", true}},
 		namedShellBoundary{"build.ksh", shellBoundaryCase{"timed group", "value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true}},
@@ -1380,7 +1407,7 @@ func shellFileBoundaryCases() []namedShellBoundary {
 
 func TestInlineSuppressionCheckIgnoresShellClosingParenHash(t *testing.T) {
 	t.Parallel()
-	for _, tc := range shellFileBoundaryCases() {
+	for _, tc := range shellFileBoundaryCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			repoDir := newInlineSuppressionRepo(t)

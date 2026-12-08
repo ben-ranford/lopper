@@ -1839,6 +1839,23 @@ jobs:
                   for (pos -= 2; pos >= 1 && substr(s, pos, 1) == "\\"; pos--) backslashes++
                   return backslashes % 2 == 0 && !(prior == ")" && shell_expansion_close == original_pos - 1)
                 }
+                function shell_dialect(path, first,    ext) {
+                  ext = tolower(path); sub(/^.*[.]/, "", ext)
+                  if (ext != "sh" || first !~ /^#!/) return ext
+                  sub(/^#![ \t]*/, "", first)
+                  if (first ~ /^\/usr\/bin\/env[ \t]+/) sub(/^\/usr\/bin\/env[ \t]+/, "", first)
+                  else if (first ~ /^\/(usr\/)?bin\//) sub(/^\/(usr\/)?bin\//, "", first)
+                  else return ext
+                  sub(/[ \t\r].*$/, "", first)
+                  return first ~ /^(bash|ksh|zsh)$/ ? first : ext
+                }
+                function shell_case_terminator_width(s, i, dialect,    pair) {
+                  if (dialect == "sh" && shell_returns ~ /h/) dialect = "bash"
+                  if (substr(s, i, 3) == ";;&") return dialect == "bash" ? 3 : 0
+                  pair = substr(s, i, 2)
+                  if (pair == ";&") return dialect ~ /^(bash|ksh|zsh)$/ ? 2 : 0
+                  return (pair == ";;" || (dialect == "zsh" && pair == ";|")) ? 2 : 0
+                }
                 # Each frame starts at n. Nested case commands append a mode after that sentinel.
                 function shell_top_mode() { return substr(shell_modes, length(shell_modes), 1) }
                 function shell_set_top_mode(mode) { shell_modes = substr(shell_modes, 1, length(shell_modes) - 1) mode }
@@ -1863,12 +1880,40 @@ jobs:
                   else if (shell_word == "in" && shell_top_mode() == "w") shell_set_top_mode("p")
                   else if (shell_word_closes_case()) shell_modes = substr(shell_modes, 1, length(shell_modes) - 1)
                   start = shell_word_starts_command() ? "y" : "n"
-                  if (start == "y" && shell_word == "time" && tolower(fname) ~ /\.(bash|sh)$/) start = "t"
+                  if (start == "y" && shell_word == "time" && current_shell_dialect ~ /^(bash|sh)$/) start = "t"
                   shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) start
                   shell_word = ""
                   shell_eligibles = substr(shell_eligibles, 1, length(shell_frames) - 1) "y"
                 }
+                # Keep one pending word per frame, including the word interrupted by a child.
+                # Escape the snapshot separators before joining the words in frame order.
+                function shell_encode_word(word) {
+                  gsub(/%/, "%25", word)
+                  gsub(/\//, "%2F", word)
+                  gsub(SUBSEP, "%1C", word)
+                  return word
+                }
+                function shell_decode_word(word) {
+                  gsub(/%1C/, SUBSEP, word)
+                  gsub(/%2F/, "/", word)
+                  gsub(/%25/, "%", word)
+                  return word
+                }
+                function shell_restore_words(saved,    depth, i, words) {
+                  depth = length(shell_frames)
+                  for (i in shell_saved_words) delete shell_saved_words[i]
+                  split(saved, words, "/")
+                  for (i = 1; i < depth; i++) shell_saved_words[i] = shell_decode_word(words[i])
+                  shell_word = shell_decode_word(words[depth])
+                }
+                function shell_snapshot_words(    depth, i, words) {
+                  depth = length(shell_frames)
+                  for (i = 1; i < depth; i++) words = words shell_encode_word(shell_saved_words[i]) "/"
+                  return words shell_encode_word(shell_word)
+                }
                 function shell_push(kind) {
+                  shell_saved_words[length(shell_frames)] = shell_word
+                  shell_word = ""
                   shell_frames = shell_frames kind
                   shell_returns = shell_returns (shell_quote == "" ? "n" : shell_quote)
                   shell_modes = shell_modes "n"
@@ -1889,7 +1934,8 @@ jobs:
                   sub(/n[wpbf]*$/, "", shell_modes)
                   shell_starts = substr(shell_starts, 1, length(shell_frames))
                   shell_eligibles = substr(shell_eligibles, 1, length(shell_frames))
-                  shell_word = ""
+                  shell_word = shell_saved_words[length(shell_frames)]
+                  delete shell_saved_words[length(shell_frames)]
                 }
                 function shell_function_declarator(s, i, top) {
                   if (top !~ /^[cu]$/ || shell_top_mode() !~ /^[nb]$/) return 0
@@ -2112,12 +2158,13 @@ jobs:
                   shell_here_depth = here_depth
                   shell_here_invalid = 0
                   if (tolower(fname) !~ /\.(bash|ksh|sh|zsh)$/) { final_shell_state = ""; return s }
+                  current_shell_dialect = shell_dialect(fname, full_lines[1])
                   split(initial_state, state_parts, SUBSEP)
                   shell_quote = state_parts[1]
                   shell_frames = state_parts[2]
                   shell_returns = state_parts[3]
                   shell_modes = state_parts[4]
-                  shell_word = state_parts[5]
+                  shell_restore_words(state_parts[5])
                   shell_starts = state_parts[6]
                   shell_eligibles = state_parts[7]
                   shell_continues_identifier = state_parts[8] + 0
@@ -2158,6 +2205,12 @@ jobs:
                     top = substr(shell_frames, length(shell_frames), 1)
                     width = shell_bracket_width(s, i, c, top)
                     if (width) { result = result substr(s, i, width); i += width; continue }
+                    if (c ~ /^[<>]$/ && substr(s, i + 1, 1) == "(" && current_shell_dialect ~ /^(bash|ksh|zsh)$/ &&
+                        top !~ /^[aml]$/ && shell_returns !~ /h/) {
+                      # ksh93 terminates the word at the process substitution closer.
+                      shell_make_word_ineligible(); shell_push(current_shell_dialect == "ksh" ? "u" : "c")
+                      result = result c "("; i += 2; continue
+                    }
                     if (shell_word_boundary(c)) {
                       if (shell_unsupported_here_command(s, i, top)) shell_here_invalid = 1
                       width = shell_function_declarator(s, i, top)
@@ -2183,7 +2236,10 @@ jobs:
                     else if (c == ")" && top == "c") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else { shell_pop(); shell_expansion_close = i; result = result "x"; i++; continue } }
                     else if (c == ")" && top == "u") { if (shell_top_mode() ~ /^[pf]$/) { shell_set_top_mode("b"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" } else shell_pop() }
                     else if (c == ")" && top == "g") shell_pop()
-                    else if (c == ";" && substr(s, i + 1, 1) ~ /[;&]/ && top ~ /[cu]/ && shell_top_mode() == "b") shell_set_top_mode("p")
+                    else if (c == ";" && top ~ /[cu]/ && shell_top_mode() == "b" && (width = shell_case_terminator_width(s, i, current_shell_dialect))) {
+                      shell_set_top_mode("p"); shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y"
+                      result = result substr(s, i, width); i += width; continue
+                    }
                     else if (c == "|" && top ~ /[cu]/ && shell_top_mode() ~ /^[pf]$/) shell_set_top_mode("f")
                     else if (c ~ /[;|&]/ && top ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y"
                     else if (!shell_word_boundary(c) && top ~ /[cu]/) shell_word = shell_word c
@@ -2192,7 +2248,7 @@ jobs:
                   if (shell_quote == "" && !line_continues) { shell_finish_word(); if (substr(shell_frames, length(shell_frames), 1) ~ /[cu]/) shell_starts = substr(shell_starts, 1, length(shell_frames) - 1) "y" }
                   shell_ready_here = shell_quote == "" && !line_continues
                   shell_continues_identifier = line_continues && (n == 1 ? shell_continues_identifier : substr(s, n - 1, 1) ~ /[A-Za-z0-9_]/)
-                  final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_word SUBSEP shell_starts SUBSEP shell_eligibles SUBSEP shell_continues_identifier
+                  final_shell_state = shell_quote SUBSEP shell_frames SUBSEP shell_returns SUBSEP shell_modes SUBSEP shell_snapshot_words() SUBSEP shell_starts SUBSEP shell_eligibles SUBSEP shell_continues_identifier
                   return result
                 }
                 function go_colon_match(s, initial_state,    i, c, state, quote, prefix) {

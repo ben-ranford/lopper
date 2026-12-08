@@ -399,9 +399,42 @@ function nextShellQuotedIndex(content, index, state) {
   return state.quote !== '"' || char !== '$' ? index + 1 : undefined;
 }
 
+function shellDialect(file, firstLine) {
+  const extension = typeof file === 'string' ? fileExtension(file) : '';
+  if (extension !== 'sh') return extension;
+  const interpreter = /^#![ \t]*(?:\/(?:usr\/)?bin\/|\/usr\/bin\/env[ \t]+)(bash|ksh|zsh)(?:[ \t\r]|$)/.exec(firstLine);
+  return interpreter?.[1] ?? extension;
+}
+
+function shellCaseTerminatorWidth(content, index, state) {
+  if (content[index] !== ';') return 0;
+  // Portable input may still be run by Bash. Keep existing case-arm boundaries
+  // within its expanding here-documents so executable comments stay visible.
+  const dialect = (!state.dialect || state.dialect === 'sh') && inExpandingHereDocument(state) ? 'bash' : state.dialect;
+  if (content.startsWith(';;&', index)) return dialect === 'bash' ? 3 : 0;
+  if (content.startsWith(';;', index)) return 2;
+  if (content.startsWith(';&', index) && ['bash', 'ksh', 'zsh'].includes(dialect)) return 2;
+  return dialect === 'zsh' && content.startsWith(';|', index) ? 2 : 0;
+}
+
+function isShellProcessSubstitution(content, index, state) {
+  const char = content[index];
+  return (char === '<' || char === '>') && content[index + 1] === '(' &&
+    ['bash', 'ksh', 'zsh'].includes(state.dialect) &&
+    !['arithmetic', 'arithmetic-command', 'legacy-arithmetic'].includes(state.frames.at(-1)?.kind) &&
+    !inExpandingHereDocument(state);
+}
+
 function shellExpansionWidth(content, index, state) {
   const next = content[index + 1];
-  if (content[index] !== '$' || (next !== '(' && next !== '{')) return undefined;
+  const char = content[index];
+  if (isShellProcessSubstitution(content, index, state)) {
+    makeShellWordIneligible(state);
+    enterShellExpansion(state, 'command');
+    if (state.dialect === 'ksh') state.frames.at(-1).standaloneCloser = true;
+    return 2;
+  }
+  if (char !== '$' || (next !== '(' && next !== '{')) return undefined;
   const arithmetic = next === '(' && content[index + 2] === '(';
   makeShellWordIneligible(state);
   let kind = 'command';
@@ -459,21 +492,26 @@ function closeShellCommandFrame(state, frame, index, expansionClosers) {
     return 1;
   }
   closeShellFrame(state, frame);
-  if (frame.kind === 'command') expansionClosers.add(index);
+  if (frame.kind === 'command' && !frame.standaloneCloser) expansionClosers.add(index);
   return 1;
 }
 
-function advanceShellCommandWord(content, index, frame) {
+function advanceShellCommandWord(content, index, frame, state) {
   const char = content[index];
   if (char === '|' && shellInCasePattern(frame)) {
     frame.caseMode = 'pattern-data';
-    return;
+    return 1;
   }
-  if (char === ';' && /[;&]/.test(content[index + 1] ?? '') && frame.caseMode === 'body') frame.caseMode = 'pattern';
   if (';|&'.includes(char)) {
     frame.commandStart = true;
     frame.timeOption = false;
+    const width = frame.caseMode === 'body' ? shellCaseTerminatorWidth(content, index, state) : 0;
+    if (width) {
+      frame.caseMode = 'pattern';
+      return width;
+    }
   } else if (!shellWordBoundary(char)) frame.word += char;
+  return 1;
 }
 
 function openShellGroup(state) {
@@ -507,22 +545,31 @@ function finishShellFrameWord(content, index, state) {
   return width;
 }
 
+function closeShellParenthesis(content, index, state, expansionClosers) {
+  const frame = state.frames.at(-1);
+  if (content[index + 1] === ')' && (frame?.kind === 'arithmetic' || frame?.kind === 'arithmetic-command')) {
+    closeShellFrame(state, frame);
+    if (frame.kind === 'arithmetic') expansionClosers.add(index + 1);
+    return 2;
+  }
+  if (shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
+  if (frame?.kind === 'group') closeShellFrame(state, frame);
+  return 1;
+}
+
 function advanceShellFrame(content, index, state, expansionClosers) {
   const char = content[index];
   const declaratorWidth = finishShellFrameWord(content, index, state);
   if (declaratorWidth) return declaratorWidth;
+  if (char === ')') return closeShellParenthesis(content, index, state, expansionClosers);
+
   const frame = state.frames.at(-1);
   if (char === '(' && frame?.kind !== 'parameter') openShellGroup(state);
   else if (char === '}' && frame?.kind === 'parameter') {
     closeShellFrame(state, frame);
-  } else if (char === ')' && content[index + 1] === ')' &&
-      (frame?.kind === 'arithmetic' || frame?.kind === 'arithmetic-command')) {
-    closeShellFrame(state, frame);
-    if (frame.kind === 'arithmetic') expansionClosers.add(index + 1);
-    return 2;
-  } else if (char === ')' && shellCurrentCommandFrame(state)) return closeShellCommandFrame(state, frame, index, expansionClosers);
-  else if (char === ')' && frame?.kind === 'group') closeShellFrame(state, frame);
-  else if (shellCurrentCommandFrame(state)) advanceShellCommandWord(content, index, frame);
+  } else if (shellCurrentCommandFrame(state)) {
+    return advanceShellCommandWord(content, index, frame, state);
+  }
   return 1;
 }
 
@@ -632,8 +679,10 @@ function maskShellHereDocumentData(content, inert) {
 
 function scanShellLine(content, file, initialState = {}, recognizeHereDocuments = true, captureHereDocument = false,
   continuesInputOperator = false) {
+  const dialect = initialState.dialect ?? shellDialect(file, content);
   const state = {
-    allowTimeOption: typeof file === 'string' && /\.(?:bash|sh)$/i.test(file),
+    dialect,
+    allowTimeOption: dialect === 'bash' || dialect === 'sh',
     quote: initialState.quote,
     frames: (initialState.frames ?? []).map((frame) => ({ ...frame })),
     pendingHereDocuments: initialState.pendingHereDocuments,
@@ -1883,7 +1932,7 @@ function joinHereDocumentBody(lines, first, limit) {
 
 function scanJoinedHereDocument(lines, firstBody, limit, layout, depth, bodyKind) {
   const rows = joinHereDocumentBody(lines, firstBody, limit);
-  const nested = { file: layout.file, payload: new Map(), comments: new Map(), executable: new Map(), incomplete: false };
+  const nested = { file: layout.file, dialect: layout.dialect, payload: new Map(), comments: new Map(), executable: new Map(), incomplete: false };
   rows.forEach((_, index) => nested.payload.set(index, bodyKind));
   scanHereDocumentRange(rows.map(({ text }) => text), 0, rows.length, nested, depth);
   layout.incomplete ||= nested.incomplete;
@@ -1944,7 +1993,7 @@ function hasSplitHereOperator(lines, index, limit) {
 }
 
 function scanShellSourceRange(lines, start, limit, initialState, layout, depth = 0) {
-  let state = initialState;
+  let state = { ...initialState, dialect: layout.dialect };
   let cursor = start;
   while (cursor < limit) {
     const index = cursor;
@@ -1981,7 +2030,10 @@ function scanShellSourceRange(lines, start, limit, initialState, layout, depth =
 }
 
 function scanShellHereDocuments(lines, observe, file) {
-  const layout = { payload: new Map(), comments: new Map(), executable: new Map(), incomplete: false, observe, file };
+  const layout = {
+    payload: new Map(), comments: new Map(), executable: new Map(), incomplete: false,
+    observe, file, dialect: shellDialect(file, lines[0]),
+  };
   scanShellSourceRange(lines, 0, lines.length, {}, layout);
   return layout;
 }
