@@ -241,9 +241,9 @@ function isUnescapedShellOperatorBoundary(content, index, shellScan) {
 
 // A closing command/arithmetic substitution delimiter is part of the word it
 // expands, unlike a grouping or case-clause `)`. Keep this deliberately small
-// shell lexer separate from the generic quote heuristic: it only records
-// expansion-closing `)` positions and carries its quote/frame state between
-// physical lines so a hunk can be seeded from the complete file.
+// shell lexer separate from the generic quote heuristic. It tracks word
+// boundaries and lexical state across physical lines so a hunk can use the
+// complete file.
 function shellWordBoundary(char) {
   return char === undefined || isWhitespace(char) || ';|&()'.includes(char);
 }
@@ -305,16 +305,49 @@ function unsupportedHereCommand(content, index, frame, state) {
     /^[ \t]+(?:-p[ \t]+)?(?:case|coproc)(?:[ \t]|$)/.test(content.slice(index));
 }
 
+function beginsShellConditional(frame, state) {
+  return frame.word === '[[' && frame.commandStart && frame.wordEligible &&
+    (!frame.caseMode || frame.caseMode === 'body') && ['bash', 'ksh', 'sh', 'zsh'].includes(state.dialect);
+}
+
+function finishShellConditionalWord(frame, state) {
+  if (beginsShellConditional(frame, state)) {
+    frame.conditional = 'left';
+    return true;
+  }
+  if (!frame.conditional) return false;
+  const word = frame.wordEligible ? frame.word : undefined;
+  if (word === ']]') {
+    frame.conditional = undefined;
+  } else if (frame.conditional === 'left' && word !== '!') {
+    frame.conditional = /^-[A-Za-z]$/.test(word ?? '') ? 'value' : 'operator';
+  } else if (frame.conditional === 'operator') {
+    frame.conditional = word === '=~' ? 'regex' : 'value';
+    frame.regexStarted = false;
+    frame.regexGroups = 0;
+    frame.regexClass = undefined;
+    frame.regexClassSpecial = undefined;
+  } else if (frame.conditional === 'value') {
+    frame.conditional = 'after';
+  }
+  return true;
+}
+
 function finishShellWord(state, content, index) {
   const frame = shellCurrentCommandFrame(state);
   if (!frame || (!frame.word && frame.wordEligible)) return;
-  if (unsupportedHereCommand(content, index, frame, state)) state.unresolvedHereDocument = true;
-  if (frame.word === 'case' && frame.commandStart && frame.wordEligible && !shellInCasePattern(frame)) startShellCase(frame);
-  else if (frame.word === 'in' && frame.caseMode === 'word') frame.caseMode = 'pattern';
-  else if (shellWordClosesCase(frame)) endShellCase(frame);
-  frame.commandStart = shellWordStartsCommand(frame);
-  // An assignment prefix permits another assignment before the command name.
-  frame.afterAssignment = frame.assignmentPrefix;
+  if (finishShellConditionalWord(frame, state)) {
+    frame.commandStart = false;
+    frame.afterAssignment = false;
+  } else {
+    if (unsupportedHereCommand(content, index, frame, state)) state.unresolvedHereDocument = true;
+    if (frame.word === 'case' && frame.commandStart && frame.wordEligible && !shellInCasePattern(frame)) startShellCase(frame);
+    else if (frame.word === 'in' && frame.caseMode === 'word') frame.caseMode = 'pattern';
+    else if (shellWordClosesCase(frame)) endShellCase(frame);
+    frame.commandStart = shellWordStartsCommand(frame);
+    // An assignment prefix permits another assignment before the command name.
+    frame.afterAssignment = frame.assignmentPrefix;
+  }
   frame.assignmentPrefix = false;
   frame.timeOption = state.allowTimeOption && frame.commandStart && frame.word === 'time';
   frame.word = '';
@@ -612,11 +645,102 @@ function nextShellEscapedIndex(content, index, state) {
   return index + 2;
 }
 
+function shellConditionalOperatorWidth(content, index, frame) {
+  if (content.startsWith('&&', index) || content.startsWith('||', index)) {
+    frame.conditional = 'left';
+    return 2;
+  }
+  const char = content[index];
+  if (char !== '(' && char !== ')') return undefined;
+  frame.conditional = char === '(' ? 'left' : 'after';
+  return 1;
+}
+
+function shellRegexContinues(frame, dialect) {
+  return frame.regexGroups > 0 || (dialect === 'ksh' && frame.regexClass !== undefined);
+}
+
+function shellRegexWordEnds(content, index, frame, dialect) {
+  if (shellRegexContinues(frame, dialect)) return false;
+  const char = content[index];
+  return isWhitespace(char) || (frame.regexClass === undefined &&
+    (char === ')' || char === ';' || content.startsWith('&&', index) || content.startsWith('||', index)));
+}
+
+function advanceShellRegexClass(content, index, frame) {
+  const char = content[index];
+  const next = content[index + 1];
+  if (frame.regexClassSpecial) {
+    if (char !== frame.regexClassSpecial || next !== ']') return 1;
+    frame.regexClassSpecial = undefined;
+    return 2;
+  }
+  if (char === '[' && next !== undefined && ':.='.includes(next)) {
+    frame.regexClass = 'body';
+    frame.regexClassSpecial = next;
+    return 2;
+  }
+  if (char === '^' && frame.regexClass === 'first') frame.regexClass = 'member';
+  else if (char === ']' && frame.regexClass === 'body') frame.regexClass = undefined;
+  else frame.regexClass = 'body';
+  return 1;
+}
+
+function shellRegexExpansionOrQuote(content, index) {
+  const char = content[index];
+  const next = content[index + 1];
+  return char === '\\' || char === "'" || char === '"' || char === '`' ||
+    (char === '$' && (next === '(' || next === '{' || next === "'")) ||
+    ((char === '<' || char === '>') && next === '(');
+}
+
+function finishShellRegexOperand(frame) {
+  frame.conditional = 'after';
+  frame.word = '';
+  frame.wordEligible = true;
+}
+
+function advanceShellRegexOperand(content, index, frame, dialect, regexHashes) {
+  if (shellRegexWordEnds(content, index, frame, dialect)) {
+    if (frame.regexStarted) finishShellRegexOperand(frame);
+    return undefined;
+  }
+  const char = content[index];
+  if (char === '#' && !frame.regexStarted) return undefined;
+  if (char === '\\' && index === content.length - 1) return undefined;
+  frame.regexStarted = true;
+  if (shellRegexExpansionOrQuote(content, index)) {
+    if (frame.regexClass) frame.regexClass = 'body';
+    return undefined;
+  }
+  if (char === '#') regexHashes.add(index);
+  if (frame.regexClass) return advanceShellRegexClass(content, index, frame);
+  if (char === '[') frame.regexClass = 'first';
+  else if (char === '(') frame.regexGroups += 1;
+  else if (char === ')') frame.regexGroups -= 1;
+  return 1;
+}
+
+function advanceShellConditional(content, index, state, regexHashes) {
+  const frame = shellCurrentCommandFrame(state);
+  if (state.quote || (!frame?.conditional && !(frame && beginsShellConditional(frame, state)))) return undefined;
+  if (frame.conditional !== 'regex' && shellWordBoundary(content[index])) finishShellWord(state);
+  if (frame.conditional === 'regex') {
+    const width = advanceShellRegexOperand(content, index, frame, state.dialect, regexHashes);
+    if (width !== undefined || frame.conditional === 'regex') return width;
+  }
+  return frame.conditional ? shellConditionalOperatorWidth(content, index, frame) : undefined;
+}
+
 function finishShellLine(state, lineContinues) {
   if (state.quote || lineContinues) return;
-  finishShellWord(state);
   const frame = shellCurrentCommandFrame(state);
-  if (frame) resetShellCommandStart(frame);
+  if (frame?.conditional === 'regex' && frame.regexStarted) {
+    if (shellRegexContinues(frame, state.dialect)) return;
+    finishShellRegexOperand(frame);
+  }
+  finishShellWord(state);
+  if (frame && !frame.conditional) resetShellCommandStart(frame);
 }
 
 function isShellCommentStart(content, index, state, expansionClosers, literalHashIndices) {
@@ -707,8 +831,7 @@ function maskShellHereDocumentData(content, inert) {
   return parts.join('') + content.slice(cursor);
 }
 
-function scanShellLine(content, file, initialState = {}, recognizeHereDocuments = true, captureHereDocument = false,
-  continuesInputOperator = false) {
+function createShellLineState(content, file, initialState, recognizeHereDocuments) {
   const dialect = initialState.dialect ?? shellDialect(file, content);
   const state = {
     dialect,
@@ -720,10 +843,17 @@ function scanShellLine(content, file, initialState = {}, recognizeHereDocuments 
     recognizeHereDocuments,
   };
   if (state.frames.length === 0 && !state.quote) enterShellExpansion(state, 'root');
+  return state;
+}
+
+function scanShellLine(content, file, initialState = {}, recognizeHereDocuments = true, captureHereDocument = false,
+  continuesInputOperator = false) {
+  const state = createShellLineState(content, file, initialState, recognizeHereDocuments);
   const inert = captureHereDocument ? shellHereDocumentAudit(state) : undefined;
   let firstHereDocument;
   const expansionClosers = new Set();
   const literalHashIndices = new Set();
+  const regexHashes = new Set();
   let commentIndex = -1;
   let lineContinues = false;
   let index = 0;
@@ -731,6 +861,11 @@ function scanShellLine(content, file, initialState = {}, recognizeHereDocuments 
     const quotedNext = nextShellQuotedIndex(content, index, state);
     if (quotedNext !== undefined) {
       index = quotedNext;
+      continue;
+    }
+    const conditionalWidth = advanceShellConditional(content, index, state, regexHashes);
+    if (conditionalWidth !== undefined) {
+      index += conditionalWidth;
       continue;
     }
     if (isShellCommentStart(content, index, state, expansionClosers, literalHashIndices)) {
@@ -761,11 +896,11 @@ function scanShellLine(content, file, initialState = {}, recognizeHereDocuments 
   const continuedHereDocument = Boolean(initialState.lineContinues) ||
     (hereDocuments.length > 0 && hereDocuments[0] !== firstHereDocument);
   const auditLine = maskShellHereDocumentData(content, inert);
-  return { state, expansionClosers, commentIndex, literalHashIndices, hereDocuments, continuedHereDocument, auditLine };
+  return { state, expansionClosers, commentIndex, literalHashIndices, regexHashes, hereDocuments, continuedHereDocument, auditLine };
 }
 
 function isCommentBoundary(content, index, file, prefix, shellScan) {
-  if (prefix === '#' && shellScan?.literalHashIndices?.has(index)) return false;
+  if (prefix === '#' && (shellScan?.literalHashIndices?.has(index) || shellScan?.regexHashes?.has(index))) return false;
   const char = content[index - 1];
   if (char === undefined) {
     return true;

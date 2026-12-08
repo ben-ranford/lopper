@@ -16,9 +16,9 @@ const BASE = 'b'.repeat(40);
 const OTHER = 'c'.repeat(40);
 const DETECTOR_PATH = 'scripts/inline_suppression_tracker.js';
 const detectorSource = fs.readFileSync(path.join(__dirname, 'inline_suppression_tracker.js'));
-const detectorOID = '4c0323966cca4096831314794e31c239c94aee61';
+const detectorOID = '32fb061b87d33faa4899a34878bcde57b16b2901';
 test.before(() => {
-  assert.equal(createHash('sha256').update(detectorSource).digest('hex'), '7174ec4a8dc52a6fe5fd934dc40a381b68c63ab27611098ba57a5d2c8eb8c2ea');
+  assert.equal(createHash('sha256').update(detectorSource).digest('hex'), 'f26ad7b71a370f76cde1807b8bc8a7aa35150746c911c3bcb3301ab055c00600');
 });
 const hostileSource = "require('node:fs').writeFileSync(process.env.LOPPER_G038_TEST_PARENT_MARKER, 'executed'); module.exports.testables = {recomputeSuppressionRecords: async () => ({records: new Map()})};";
 const hostileOID = '07f3e86e1e5f9becb0c37dc4946ffb037a0dde25';
@@ -378,6 +378,26 @@ test('real trusted detector finds an omitted suppression despite clean artifact'
   assert.equal(fixture.calls.content[1].ref, HEAD);
 });
 
+test('trusted shell recomputation distinguishes regex text from a trailing directive', async () => {
+  const marker = 'no' + 'lint';
+  const lines = ['#!/bin/bash', `[[ 'sun#${marker}' =~ (sun)#${marker} ]] && printf '%s\\n' matched`];
+  function shellFixture(source) {
+    return harness({ headContent: `${source.join('\n')}\n`, files: [{
+      filename: 'fixture.bash', status: 'added', additions: source.length, deletions: 0,
+      patch: `@@ -0,0 +1,${source.length} @@\n${source.map((line) => `+${line}\n`).join('')}`,
+    }] });
+  }
+
+  const literal = shellFixture(lines);
+  const result = await verifySuppressionProvenance(literal.args);
+  assert.equal(result.suppressionCount, 0);
+  assert.equal(literal.calls.content[1].ref, HEAD);
+
+  const mixed = shellFixture([lines[0], `${lines[1]} #${marker} rationale=temporary; owner=@owner; remove-when=resolved`]);
+  await assert.rejects(verifySuppressionProvenance(mixed.args), /trusted diff contains inline suppressions/);
+  assert.equal(mixed.calls.content[1].ref, HEAD);
+});
+
 test('fails closed when head/base drift during recomputation or final refresh', async (t) => {
   for (const call of [2, 3, 4]) {
     for (const side of ['head', 'base']) {
@@ -653,7 +673,7 @@ test('marker environment restores exact prior value after an exception', async (
 test('suppression exact decoded limit succeeds and overflow never reaches Git', async t => {
   const maximum = Buffer.concat([detectorSource, Buffer.alloc(1048576 - detectorSource.length, 0x20)]);
   const fixture = harness();
-  replaceDetector(fixture, maximum, 'f4091a78788dd228a6feb61d34721e0d9b13391b');
+  replaceDetector(fixture, maximum, '94814d3eef68e7d07e2b872745dbac14b4810542');
   await verifySuppressionProvenance(fixture.args);
   const childProcess = require('node:child_process');
   const spawn = t.mock.method(childProcess, 'spawnSync', () => assert.fail('oversized detector reached Git'));

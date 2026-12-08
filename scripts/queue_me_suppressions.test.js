@@ -381,6 +381,45 @@ test('trusted tracker and tree verifier distinguish language comments from liter
   }
 });
 
+test('shell conditional regex text stays data and genuine comments retain exact tracking evidence', async () => {
+  const tracker = require('./inline_suppression_tracker.js').testables;
+  const { createHash } = require('node:crypto');
+  const hash = '#' + 'no' + 'lint';
+  const directive = `${hash} rationale=classify fixture; owner=@test-fixture; remove-when=fixture ends`;
+  const fixtures = [
+    ['build.bash', [`[[ "sun${hash}" =~ ((sun)|moon)${hash} ]]`, `[[ "sun${hash}" =~ (sun)${hash} ]];${directive}`], [2]],
+    ['build.bash', [`[[ "sun${hash}" =~ (sun)\\`, `${hash} ]]`, `[[ "sun${hash}" =\\`, `~ (sun)${hash} ]]`], []],
+    ['build.bash', ['[\\', `[ "sun${hash}" =~ (sun)${hash} ]\\`, `];${directive}`], [3]],
+    ['build.bash', [`[[ "sun ${hash}" =~ (sun ${hash}) ]]`, `[[ "sun`, `${hash}" =~ (sun`, `${hash}) ]]`], []],
+    ['build.bash', [`[[ "sun${hash}" =~ [[:alpha:]]+${hash} ]]`, `[[ ")${hash}" =~ []()]+${hash} ]]`, `[[ "]${hash}" =~ (\\])${hash} ]]`], []],
+    ['build.bash', [`[[ "sun${hash}" =~ ("sun")${hash} && "moon${hash}" =~ (moon)${hash} ]]`, `[[ "sun moon${hash}" =~ (sun\\ moon)${hash} ]] ${directive}`], [2]],
+    ['build.bash', [`value=sun`, `[[ "sun2${hash}" =~ ($(printf "%s" "\${value}")$((1+1)))${hash} ]]`, `[[ "sun${hash}" =~ ($(printf sun ${directive}`, `))${hash} ]]`], [3]],
+    ['build.bash', [`[[ ( sun == sun )${directive}`, `]]`, `[[ ( sun != moon )${directive}`, `]]`, `[[ ( 1 -eq 1 )${directive}`, `]]`, `[[ ( -n '=~' )${directive}`, `]]`, `[[ ( -e . )${directive}`, `]]`], [1, 3, 5, 7, 9]],
+    ['build.bash', [`printf '%s' [[ sun '=~' ']]'; (printf '%s' sun)${directive}`, `printf '%s' \\[\\[ 'sun' '=~' \\]\\]; (printf '%s' sun)${directive}`], [1, 2]],
+    ['build.sh', ['#!/usr/bin/env bash', `[[ "sun${hash}" =~(sun)${hash} ]];${directive}`], [2]],
+    ['build.zsh', [`[[ sun =~ ${directive}`, `(sun) ]]`, `[[ "sun${hash}" =~ (sun)${hash} || sun == moon ]]`], [1]],
+    ['build.ksh', [`[[ "sun ${hash}" =~ sun[ ]${hash} ]]`, `[[ "sun${hash}" =~ (sun)${hash} ]];${directive}`], [2]],
+    ['build.ksh', [`[[ '#' =~ [ ${hash}] ]]`, `[[ '#' =~ [ ${hash}] ]];${directive}`], [2]],
+  ];
+  for (const [file, lines, expected] of fixtures) {
+    const source = `${lines.join('\n')}\n`;
+    const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n');
+    const records = new Map();
+    const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+    const github = { rest: { repos: { getContent: async () => ({ data }) } } };
+    await tracker.scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
+    assert.deepEqual([...records.values()].map(({ line }) => line), expected, source);
+    assert.deepEqual(scan(file, source).map(({ line }) => line), expected, source);
+    for (const record of records.values()) {
+      const content = lines[record.line - 1];
+      assert.equal(record.content, content);
+      assert.equal(record.fingerprint, createHash('sha256').update(`${file}\n${content}`).digest('hex'));
+      assert.ok(record.source.endsWith(`/blob/${HEAD}/${file}#L${record.line}`));
+      assert.deepEqual([record.rationale, record.owner, record.remove_when], ['classify fixture', '@test-fixture', 'fixture ends']);
+    }
+  }
+});
+
 test('multiline block directives do not require a decorative star', () => {
   for (const comment of [
     '/*\neslint-disable no-undef\n*/',
