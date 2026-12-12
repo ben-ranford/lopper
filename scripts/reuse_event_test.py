@@ -129,7 +129,7 @@ class FakeAPI:
         if data is not None:
             self.posts.append((path, copy.deepcopy(data)))
             if "/statuses/" in path:
-                self.statuses[path.rsplit("/", 1)[1]] = {key: data[key] for key in ("context", "state", "description")}
+                self.statuses[path.rsplit("/", 1)[1]] = copy.deepcopy(data)
             return {}
         self.reads.append(path)
         if path.startswith(PREFIX + "/commits/") and "/status?per_page=100&page=" in path:
@@ -1573,6 +1573,64 @@ class CandidateTests(unittest.TestCase):
         unrelated_policy_result = result_document(["README.md"])
         with self.assertRaises(ValueError):
             event.validate_result(unrelated_policy_result, SNAPSHOT)
+
+
+class RecoveryPublicationTests(unittest.TestCase):
+    def run_recovery(self, *, after_success, takeover, error=None):
+        api = FakeAPI()
+        recovery = {key: SNAPSHOT[key] for key in ("pull_number", "head", "base", "policy_source")}
+        new_status = dict(context="reuse-check", state="pending",
+                          description="CI wakeup unresolved; exact recovery pending from run 78",
+                          target_url=f"https://github.com/{REPOSITORY}/actions/runs/78")
+        original = event.suppression_evidence
+        checks = 0
+
+        def change_evidence(*args):
+            nonlocal checks
+            checks += 1
+            if checks == (2 if after_success else 1):
+                if takeover:
+                    api.statuses[HEAD] = new_status.copy()
+                if error is not None:
+                    raise error
+            return original(*args)
+
+        environment = dict(GITHUB_EVENT_NAME="workflow_run", GITHUB_RUN_ID="77", REUSE_SOURCE_SHA=BASE)
+        with patch.dict(os.environ, environment), patch.object(event, "suppression_evidence", side_effect=change_evidence):
+            api.statuses[HEAD] = dict(context="reuse-check", state="pending", description=event.recovery_marker())
+            event.publish(api, SNAPSHOT, result_document(), "success", [OWNER],
+                          suppression_document(), "success", recovery=recovery)
+        return [data["state"] for _, data in api.posts], api.statuses[HEAD], new_status
+
+    def test_success_checks_ownership_after_validating_evidence(self):
+        posts, current, new_status = self.run_recovery(after_success=False, takeover=True)
+        self.assertEqual(posts, [])
+        self.assertEqual(current, new_status)
+
+    def test_deferred_correction_preserves_newer_pending_recovery(self):
+        for after_success in (False, True):
+            with self.subTest(after_success=after_success):
+                posts, current, new_status = self.run_recovery(
+                    after_success=after_success, takeover=True, error=event.CIDeferred("New CI attempt"))
+                self.assertEqual(posts, ["success"] if after_success else [])
+                self.assertEqual(current, new_status)
+
+    def test_owned_recovery_can_still_correct_to_pending_after_deferral(self):
+        for after_success in (False, True):
+            with self.subTest(after_success=after_success):
+                posts, current, _ = self.run_recovery(
+                    after_success=after_success, takeover=False, error=event.CIDeferred("New CI attempt"))
+                self.assertEqual(posts, ["success", "pending"] if after_success else ["pending"])
+                self.assertEqual(current["state"], "pending")
+                self.assertIn("/runs/77", current["target_url"])
+
+    def test_failure_correction_preserves_newer_pending_recovery(self):
+        for after_success in (False, True):
+            with self.subTest(after_success=after_success):
+                posts, current, new_status = self.run_recovery(
+                    after_success=after_success, takeover=True, error=event.EventError("Evidence changed"))
+                self.assertEqual(posts, ["success"] if after_success else [])
+                self.assertEqual(current, new_status)
 
 
 if __name__ == "__main__":
