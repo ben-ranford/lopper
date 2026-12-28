@@ -177,15 +177,15 @@ func assertTrustedWindowsProviderJob(t *testing.T, workflow workflowConfig, job 
 		"Verify restricted regression proof runtime", "Write PR body for native action proof",
 		"Prove native Windows regression tests for fix PRs")
 	bootstrapGo := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Setup Go")
-	if bootstrapGo.With["go-version"] != "1.27.4" || bootstrapGo.With["go-version-file"] != "" || bootstrapGo.With["check-latest"] != "false" {
+	if bootstrapGo.With["go-version"] != "1.27.5" || bootstrapGo.With["go-version-file"] != "" || bootstrapGo.With["check-latest"] != "false" {
 		t.Fatal("trusted bootstrap Go must be fixed independently of candidate go.mod")
 	}
 	trustedCheckout := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Checkout trusted Python provider O")
-	if trustedCheckout.With["ref"] != "51afd4c7f96a3b07ea865517cb2fd63a94c71eaf" || trustedCheckout.With["persist-credentials"] != "false" {
+	if trustedCheckout.With["ref"] != "3bd5dc2ec4e1c2e5f958fbce86fdfda4020e2ffe" || trustedCheckout.With["persist-credentials"] != "false" {
 		t.Fatal("provider checkout must bind the reviewed trusted O commit without persisted credentials")
 	}
 	setupPython := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Setup trusted cached Python")
-	if setupPython.Uses != "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97" || setupPython.With["python-version"] != "3.15.2" || setupPython.With["architecture"] != "x64" || setupPython.With["check-latest"] != "false" || setupPython.With["update-environment"] != "false" {
+	if setupPython.Uses != "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97" || setupPython.With["python-version"] != "3.15.3" || setupPython.With["architecture"] != "x64" || setupPython.With["check-latest"] != "false" || setupPython.With["update-environment"] != "false" {
 		t.Fatal("setup-python must use the pinned CPython x64 cache without latest lookup or environment mutation")
 	}
 	assertTrustedProviderPreflight(t, workflow)
@@ -194,7 +194,7 @@ func assertTrustedWindowsProviderJob(t *testing.T, workflow workflowConfig, job 
 func assertTrustedProviderPreflight(t *testing.T, workflow workflowConfig) {
 	t.Helper()
 	preflight := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Authenticate trusted provider and preflight Python cache")
-	if !strings.Contains(preflight.Run, "rev-parse 'HEAD^{tree}'") || !strings.Contains(preflight.Run, "tools/proofpython") || !strings.Contains(preflight.Run, "go version go1.27.4 windows/amd64") {
+	if !strings.Contains(preflight.Run, "rev-parse 'HEAD^{tree}'") || !strings.Contains(preflight.Run, "tools/proofpython") || !strings.Contains(preflight.Run, "go version go1.27.5 windows/amd64") {
 		t.Fatal("trusted provider commit/tree authentication must precede setup-python")
 	}
 	provision := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Verify completed Python cache and provision provider")
