@@ -72,6 +72,7 @@ func run(args []string, getenv func(string) string, stderr io.Writer) int {
 	}
 	title := fs.String("title", strings.TrimSpace(getenv("PR_TITLE")), "pull request title")
 	headRef := fs.String("head-ref", strings.TrimSpace(getenv("PR_HEAD_REF")), "pull request head ref")
+	headSHA := fs.String("head-sha", getenv("PR_HEAD_SHA"), "pull request head SHA requiring a local-check declaration")
 	headRepositoryFullName := fs.String("head-repo-full-name", strings.TrimSpace(getenv("PR_HEAD_REPO_FULL_NAME")), "pull request head repository full name")
 	repositoryFullName := fs.String("repo-full-name", strings.TrimSpace(getenv("REPOSITORY_FULL_NAME")), "repository full name")
 	bodyFile := fs.String("body-file", "", "path to a file containing the pull request body")
@@ -105,6 +106,11 @@ func run(args []string, getenv func(string) string, stderr io.Writer) int {
 
 	if err := validate(*title, *headRef, body, releaseIdentity, hasExemptionLabel); err != nil {
 		return writeError(stderr, "%v\n", err)
+	}
+	if *headSHA != "" && !isTrustedReleasePleasePR(*headRef, *title, releaseIdentity) {
+		if err := prmetadata.ValidateLocalChecks(body, *headSHA); err != nil {
+			return writeError(stderr, "%v\n", err)
+		}
 	}
 	if *checkRepoPolicy {
 		policy := repoMergePolicy{

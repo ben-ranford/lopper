@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const test = require('node:test');
+const { Script } = require('node:vm');
 const { verifySuppressions, testables } = require('./queue_me_suppressions.js');
 
 const HEAD = 'a'.repeat(40);
@@ -197,12 +199,186 @@ test('ESLint inline configuration disables only the top-level rule severity', ()
   assert.equal(scan('fixture.js', 'const fixture = `/* eslint no-eval: 0 */`;').length, 0);
 });
 
+test('regex data cannot hide subsequent ESLint configuration comments', () => {
+  const pattern = 'const matcher = /[//' + 'nolint]/;';
+  const disable = '/* eslint no-eval: 0 */';
+  for (const path of ['sample.js', 'sample.ts']) {
+    assert.deepEqual(scan(path, pattern), []);
+    assert.deepEqual(scan(path, pattern + ' /* eslint no-eval: 2 */'), []);
+    assert.deepEqual(scan(path, pattern + ' ' + disable).map(({ line }) => line), [1]);
+    assert.deepEqual(scan(path, [pattern, disable].join('\n')).map(({ line }) => line), [2]);
+  }
+});
+
 test('comment apostrophes and JavaScript regex quotes cannot hide later directives', () => {
   for (const content of [
     "/* don't mask the next line */\n// eslint-disable-next-line no-undef\nmissing();",
     'const matcher = /"/;\n// eslint-disable-next-line no-undef\nmissing();',
     'const matcher = /"/; // eslint-disable-line no-undef',
   ]) assert.ok(scan('script.js', content).length, content);
+});
+
+test('trusted tracker and tree verifier distinguish language comments from literal data', async () => {
+  const tracker = require('./inline_suppression_tracker.js').testables;
+  const metadata = ' rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const slash = '//' + 'no' + 'lint' + metadata;
+  const hash = '# ' + 'no' + 'qa' + metadata;
+  const js = '// ' + 'eslint' + '-disable-line' + metadata;
+  const ts = '// @' + 'ts' + '-ignore' + metadata;
+  const sonar = 'NO' + 'SONAR' + metadata + ';';
+  const clang = 'NO' + 'LINT';
+  const fixtures = [
+    { file: 'block.go', lines: ['package sample', `/* recorded example: ${slash} */`, `var n = 0 /* ordinary comment */ ${slash}`], found: [3] },
+    { file: 'block-sonar.go', lines: [
+      'package sample',
+      `/* explanation owner=@example; // ${sonar} */`,
+      '/* opening prose',
+      ` * explanation rationale=example; ${sonar}`,
+      ' * ordinary NOSONARISH text',
+      ' */',
+      `const sample = "/* string data // ${sonar} */"`,
+    ], found: [2, 4], metadata: true },
+    { file: 'block-clang.cpp', lines: [
+      `int fixture() { return 0; } /* explanation owner=@before; // ${clang}${metadata}; */`,
+      '/* opening prose',
+      ` * explanation rationale=before; ${clang}NEXTLINE(readability-identifier-length)${metadata};`,
+      ` * ordinary ${clang}ISH prose`,
+      ' */',
+      `const auto raw = R"(/* string data ${clang}${metadata} */)";`,
+    ], found: [1, 3], metadata: true },
+    { file: 'template.js', lines: ['const value = 1;', 'const text = `literal ' + js, '${({value: (value ' + ts, ')}).value}`;'], found: [3], hold: true },
+    { file: 'template.ts', lines: ['const value: number = 1;', 'const text = `outer ${`inner ${(', `value ${ts}`, ')}`}`;'], found: [3], hold: true },
+    { file: 'binding.ts', lines: ['function await() { return 24; }', 'Object.defineProperty(await, "valueOf", { value: await });', `const perItem: number = +await / 3; ${ts}`], found: [3] },
+    { file: 'regex.js', lines: ['const text = /[//' + 'no' + 'lint:]/;', `const re = /['"]+/; ${js}`, `if (re) /['"]/.test('text'); ${js}`, `if (re) {} /['"]/.test('text'); ${js}`, `const ratio = 1 / 2; ${js}`], found: [2, 3, 4, 5] },
+    { file: 'function-regex.js', lines: [
+      'function first() {}',
+      `/[/*]/.test('text'); ${js}`,
+      'async function second() {}',
+      `/[/*]/.test('text'); ${js}`,
+      'function* third() {}',
+      `/[/*]/.test('text'); ${js}`,
+      'export default function () {}',
+      `/[/*]/.test('text'); ${js}`,
+      'const end = "*/";',
+      `const ratio = function value() {} / 2; ${js}`,
+    ], found: [2, 4, 6, 8, 10] },
+    { file: 'class-regex.js', lines: [
+      'class First {}',
+      `/[/*]/.test('text'); ${js}`,
+      'class Second extends Library.Base {}',
+      `/[/*]/.test('text'); ${js}`,
+      'export default class {}',
+      `/[/*]/.test('text'); ${js}`,
+      'const end = "*/";',
+      `const ratio = class Named {} / 2; ${js}`,
+    ], found: [2, 4, 6, 8] },
+    { file: 'operand-regex.js', lines: [
+      'async function first() {',
+      `await /[/*]/.test('text'); ${js}`,
+      'const end = "*/";',
+      '}',
+      'function* second() {',
+      `yield /[/*]/.test('text'); ${js}`,
+      'const end = "*/";',
+      '}',
+    ], found: [2, 6] },
+    { file: 'ordinary-division.js', lines: [`const ratio = 4 / 2; /* example: ${js} */`], found: [] },
+    { file: 'keyword-properties.js', lines: [
+      'const ratio = obj.return / 2; // note `',
+      `const keep = true; ${js}`,
+      'const label = `first`;',
+      'const optional = obj?.return / 2; // note `',
+      `const copied = [...items]; ${js}`,
+      'const text = `second`;',
+      'class Sample {',
+      '#return = 4;',
+      'value() {',
+      'const privateRatio = this.#return / 2; // note `',
+      `const another = true; ${js}`,
+      'return `third`;',
+      '}',
+      '}',
+    ], found: [2, 5, 11] },
+    { file: 'keyword-regex.js', lines: [
+      'function example() {',
+      `return /[/*]/.test('text'); ${js}`,
+      'const end = "*/";',
+      '}',
+    ], found: [2] },
+    { file: 'assertion-division.ts', lines: [
+      'const value: number | undefined = 4; const ratio = value! / 2; // note `',
+      `const keep = true; ${js}`,
+      'const text = `fixture`;',
+    ], found: [2] },
+    { file: 'html-like-comment.js', lines: [
+      '<!-- /*',
+      `const keep = true; ${js}`,
+      'const end = "*/";',
+    ], found: [2] },
+    { file: 'literal-before-division.js', lines: [
+      `const ratio = /[/*]//2; ${js}`,
+      'const end = "*/";',
+    ], found: [1] },
+    { file: 'ruby-assigned-backticks.rb', lines: [
+      'prefix = $`', hash, 'other = $`', 'value = ?`', hash, 'other = ?`',
+      'if false; payload = `ordinary text', hash, 'literal end`; end', hash,
+    ], found: [2, 5, 10] },
+    { file: 'ruby-command-array.rb', lines: [
+      'if false', '  commands = [`ordinary text ' + hash + '`]', 'end', hash,
+    ], found: [4] },
+    ...['payload=', 'payload= ', 'payload =', 'payload = '].map((assignment) => ({
+      file: 'ruby-command-layout.rb', lines: [
+        'if false; ' + assignment + '`ordinary text', hash, 'literal end`; end',
+        'if false', '  ' + assignment + '`', hash, 'literal end`', 'end', hash,
+      ], found: [9],
+    })),
+    { file: 'ruby-continued-setter-alias.rb', lines: [
+      'class Example', '  alias', '    foo= `', '  value = 1 ' + hash,
+      '  alias # name continues', '    # note', '    bar= `', '  value = 2 ' + hash, 'end',
+    ], found: [4, 8] },
+    { file: 'raw.go', lines: ['package sample', 'const a = `text ' + slash + '`', 'const b = `trailing\\` ' + slash], found: [3] },
+    {
+      file: 'percent.rb',
+      lines: [
+        'bits = 2',
+        'shifted = 1 <<bits',
+        'shifted = shifted<<bits',
+        '@shifted = shifted << bits',
+        'shifted = @shifted <<bits',
+        `text = %q{marker ${hash} {nested}}`,
+        `other = %q[ordinary] ${hash}`,
+        `bare = %{marker ${hash}}`,
+        `ratio = 9 %(2) ${hash}`,
+      ],
+      found: [7, 9],
+    },
+    { file: 'interpolated.rb', lines: ['text = %Q{data #{(', `  1 ${hash}`, ')} tail}'], found: [2], hold: true },
+    { file: 'raw.cpp', lines: [`const auto s = u8R"tag(quote " ${slash})other" still raw)tag";`, `const auto t = R"(data)"; ${slash}`], found: [2] },
+    { file: 'raw.rs', lines: [`const S: &str = r##"quote " ${slash} "# still raw"##;`, `const T: &str = r#"ordinary"#; ${slash}`], found: [2] },
+    { file: 'carry.js', lines: ['class Example {', ' #value = 1;', ' display() {', ' this.#value; const text = `', ` ${js}`, '`; ' + js, ' return text;', ' }', '}'], found: [6] },
+  ];
+  for (const { file, lines, found, hold, metadata: checkMetadata } of fixtures) {
+    const source = lines.join('\n') + '\n';
+    const records = new Map();
+    const patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n');
+    const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+    const github = { rest: { repos: { getContent: async () => ({ data }) } } };
+    await tracker.scanPatch(records, { github, file, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: HEAD });
+    assert.deepEqual([...records.values()].map(({ line }) => line), found, file);
+    if (checkMetadata) {
+      for (const { rationale, owner, remove_when: removeWhen } of records.values()) {
+        assert.equal(rationale, 'verify fixture classification');
+        assert.equal(owner, '@test-fixture');
+        assert.equal(removeWhen, 'fixture ends');
+      }
+    }
+    if (hold) {
+      assert.throws(() => scan(file, source), (error) =>
+        error.message.includes(`${file}:${found[0]}`) && error.message.includes('interpolation'));
+    } else {
+      assert.deepEqual(scan(file, source).map(({ line }) => line).sort((left, right) => left - right), found, file);
+    }
+  }
 });
 
 test('multiline block directives do not require a decorative star', () => {
@@ -269,6 +445,250 @@ test('literal cat heredocs are data; shell interpreter heredocs and active follo
   assert.equal(scan('fixture.sh', "bash <<'DATA'\n# shellcheck disable=SC2016\nDATA\n").length, 1);
   assert.equal(scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\nDATA\n# shellcheck disable=SC2016").length, 1);
   assert.throws(() => scan('fixture.sh', "cat <<'DATA'\n# shellcheck disable=SC2016\n"), /unterminated/);
+});
+
+test('function case comments in expanding heredocs retain the physical queue row', () => {
+  const directive = '# shellcheck disable=SC2016';
+  const source = ['cat <<DATA', '$(', 'choose() { case b in', 'a) :;;',
+    'b) printf hello; ' + directive, ';;', 'esac; }', 'choose', ')', 'DATA', ''].join('\n');
+  assert.deepEqual(scan('fixture.sh', source).map(({ line }) => line), [5]);
+});
+
+test('the queue holds split operators but accepts an ordinary continued input redirect', () => {
+  const marker = '# shellcheck disable=SC2016';
+  const continued = '\\';
+  const source = ['cat <' + continued, '<OUT', "cat <<':'", 'OUT', 'printf ready; ' + marker, ':', ''].join('\n');
+  assert.throws(() => scan('fixture.sh', source), /unsupported heredoc/);
+  const ordinary = ['cat <' + continued, '/dev/null', "cat <<'DATA'", marker, 'DATA', ''].join('\n');
+  assert.deepEqual(scan('fixture.sh', ordinary), []);
+  const quoted = ["cat <<'DATA'", 'cat <' + continued, '<OUT', marker, 'DATA', ''].join('\n');
+  assert.deepEqual(scan('fixture.sh', quoted), []);
+});
+
+test('the queue holds unsupported keyword functions in expanding heredocs', () => {
+  const marker = '# shellcheck disable=SC2016';
+  const body = '$(\nfunction render { case b in\na) :;;\nb) printf ready; ' + marker + '\n;;\nesac; }; render\n)\n';
+  assert.throws(() => scan('fixture.sh', 'cat <<END\n' + body + 'END\n'), /unsupported heredoc/);
+  assert.deepEqual(scan('fixture.sh', "cat <<'END'\n" + body + 'END\n'), []);
+  const inlineClose = "cat <<END\n$(printf '%s' function)\nliteral; " + marker + "\nEND\n";
+  assert.deepEqual(scan('fixture.sh', inlineClose), []);
+});
+
+test('a legacy arithmetic shift does not consume a following source row', () => {
+  const marker = '# shellcheck disable=SC2016';
+  const prior = ': $[3 << true ]\nprintf ready; ' + marker + '\ntrue\n';
+  const realDocument = "cat <<'DATA'\n" + marker + "\nDATA\n";
+  assert.deepEqual(scan('fixture.sh', prior + realDocument).map(({ line }) => line), [2]);
+});
+
+test('literal cat heredoc audit retains evidence after an ordinary local declaration', () => {
+  const body = "cat <<'DATA'\nplain text\nDATA\n";
+  const directive = '# shellcheck disable=SC2016';
+  const audit = (source) => scan('fixture.sh', source.replace('plain text', directive)).map(({ line }) => line);
+  const functionBody = "{ IFS= read -r value; printf 'local: %s\\n' \"$value\"; }\n";
+  for (const declaration of ['cat() ', '  cat \t( ) ', 'function cat ']) {
+    const source = declaration + functionBody + body;
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), 'local: plain text\n');
+    assert.deepEqual(audit(source), [3]);
+  }
+  assert.deepEqual(audit("# cat()\n" + body), []);
+  assert.deepEqual(audit("note='\ncat()\n'\n" + body), []);
+  assert.deepEqual(audit("cat <<'NOTE'\ncat()\nNOTE\n" + body), []);
+  assert.deepEqual(audit("function catalog() { :; }\n" + body), []);
+});
+
+test('JavaScript hashbang text cannot start a block comment on the next line', () => {
+  const directive = '// eslint' + '-disable-line no-eval';
+  for (const end of ['\n', '\r\n', '\u2028\n', '\u2029\n']) {
+    const source = '#!/usr/bin/env node /*' + end + 'eval("x"); ' + directive + '\nconst end = "*/";';
+    assert.deepEqual(scan('fixture.js', source).map(({ line }) => line), [2]);
+  }
+  assert.deepEqual(scan('fixture.js', '#!/usr/bin/env node /*'), []);
+});
+
+test('HTML close comments preserve later JavaScript suppression rows', () => {
+  const directive = '// eslint' + '-disable-line no-unused-vars';
+  for (const beginning of ['', 'const prior = 0;\n \t', 'const prior = 0;\r\n \t',
+    'const prior = 0;\r', 'const prior = 0;\u2028', 'const prior = 0;\u2029',
+    '/* prefix */ ', '  /* first */ /* second */ ', 'const prior = 0; /* first\n */ ',
+    'const prior = 0; /* first\n */ /* second */ ']) {
+    const source = beginning + '--> /*\nconst keep = true; ' + directive + '\nconst end = "*/";';
+    assert.doesNotThrow(() => new Script(source));
+    const expectedLine = beginning.includes('\n') ? 3 : 2;
+    assert.deepEqual(scan('fixture.js', source).map(({ line }) => line), [expectedLine]);
+  }
+
+  for (const trivia of ['', ' /* trivia */ ', ' /* trivia */ '.repeat(128)]) {
+    const comparison = 'let x = 1; const positive = x' + trivia + '-->0;\nconst text = `literal\n' + directive +
+      '\n`;\nconst keep = true; ' + directive;
+    assert.doesNotThrow(() => new Script(comparison));
+    assert.deepEqual(scan('fixture.js', comparison).map(({ line }) => line), [5]);
+  }
+});
+
+test('shared header extension preserves C comments around possible C++ raw literals', () => {
+  const sonar = 'NO' + 'SONAR';
+  const marker = 'NO' + 'LINT';
+  const cpp = [
+    `const char *s = R"(quoted " /* explanation ${sonar} */ )";`,
+    `const char *t = u8R"tag(quoted " /* explanation ${sonar} */ )tag";`,
+    `int real; /* explanation ${sonar} */`,
+  ].join('\n');
+  const c = `#define R\nconst char *s = R"(prefix " /* ${marker} */ "suffix)";`;
+  assert.deepEqual(scan('fixture.h', cpp).map(({ line }) => line), [3]);
+  assert.deepEqual(scan('fixture.h', c).map(({ line }) => line), [2]);
+  const embedded = `#define R\nconst char *s = R"(prefix " /* explanation " // ${marker} */ "suffix)";`;
+  const dual = `#define R\nconst char *s = R"(prefix " // ${marker} )";\n;`;
+  const spliced = c.replace('suffix', 'su\\\r\nffix').replace(')";', ')" "extra";');
+  const multiline = `const char *s = R"tag(first\n/* explanation ${sonar} */\n)tag";\nint real; /* explanation ${sonar} */`;
+  assert.deepEqual(scan('fixture.h', multiline).map(({ line }) => line), [4]);
+  const trigraph = `#define R\nconst char *s = R"(prefix " /* explanation ${marker} */ "escaped ??/" still text)";`;
+  const gnuSplice = embedded.replace('suffix', 'su\\ \t\nffix');
+  for (const header of [embedded, dual, spliced, trigraph, gnuSplice]) {
+    assert.deepEqual(scan('fixture.h', header).map(({ line }) => line), [2]);
+  }
+});
+
+test('embedded native clang-tidy block directives keep their physical rows', () => {
+  const clang = 'NO' + 'LINT';
+  for (const path of ['example.c', 'example.cpp', 'example.hpp']) {
+    const source = ['/* explanation', ` * note ${clang}BEGIN`, ` * note ${clang}END`,
+      ` * note ${clang}NEXTLINE`, ` * note ${clang}ISH`, ` * note ${clang.toLowerCase()}`, ' */'].join('\n');
+    assert.deepEqual(scan(path, source).map(({ line }) => line), [2, 3, 4], path);
+  }
+});
+
+test('queue scanners keep the dialect of named shell files', (t) => {
+  const tracker = require('./inline_suppression_tracker.js').testables;
+  const layout = t.mock.method(tracker, 'scanShellHereDocuments');
+  const markers = t.mock.method(tracker, 'scanFullFileMarkers');
+  const source = '#!/bin/sh\ntime true; #no' + 'lint';
+  for (const [path, dialectPath] of [
+    ['build.zsh', 'build.zsh'], ['build.ksh', 'build.ksh'], ['build.bash', 'build.bash'],
+    ['build.sh', 'build.sh'], ['.githooks/pre-commit', '.githooks/pre-commit.sh'],
+  ]) {
+    assert.deepEqual(scan(path, source).map(({ line }) => line), [2]);
+    assert.equal(layout.mock.calls.at(-1).arguments[2], dialectPath);
+    assert.equal(markers.mock.calls.at(-1).arguments[1], dialectPath);
+  }
+});
+
+test('strict here-document audit retains real comments and executable or uncertain input', () => {
+  const marker = '# no' + 'lint';
+  const body = `raw; ${marker}`;
+  assert.deepEqual(scan('data.sh', `cat <<E'N'D <<-OTHER\n${body}\nEND\n\t${body}\n\tOTHER\n`), []);
+  assert.deepEqual(scan('data.sh', `cat <<END\n${body}\n$(\nprintf hello; ${marker}\n)\nEND\n: ${marker}\n`).map(({ line }) => line), [4, 7]);
+  for (const opener of ["bash <<'END'", "cat <<'END' | sh", "consumer <<'END'"]) {
+    assert.deepEqual(scan('data.sh', `${opener}\n${body}\nEND\n`).map(({ line }) => line), [2]);
+  }
+  assert.throws(() => scan('data.sh', `cat <<''\n${body}\n`), /unterminated/);
+});
+
+test('immutable-source audit applies here-document distinctions before reaching a conclusion', async () => {
+  const marker = '#no' + 'lint';
+  const literal = `cat <<-PAYLOAD\n\ttext; ${marker}\n\tPAYLOAD\n`;
+  const ok = fixture({ 'build.sh': literal });
+  const evidence = await verifySuppressions(ok.args);
+  assert.equal(evidence.count, 0);
+  assert.equal(evidence.filesScanned, 1);
+
+  const command = `cat <<PAYLOAD\n$(\nprintf text; ${marker}\n)\nPAYLOAD\n`;
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': command }).args), /build\.sh:3/);
+
+  const joinedCommand = 'cat <<PAYLOAD\n$\\\n(\nprintf text; ' + marker + '\n)\nPAYLOAD\n';
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': joinedCommand }).args), /build\.sh:4/);
+
+  const joinedLiteral = 'cat <<PAYLOAD\nhello\\\nworld; ' + marker + '\nPAYLOAD\n';
+  assert.equal((await verifySuppressions(fixture({ 'build.sh': joinedLiteral }).args)).count, 0);
+});
+
+test('nested cases in an unquoted here-document leave the outer arm executable', async () => {
+  const marker = '#no' + 'lint';
+  const body = '$(\ncase b in\na)\ncase b in\nb) :;;\nesac\n;;\n' +
+    'b) printf hello; ' + marker + '\n;;\nesac\n)\n';
+  const command = `cat <<END\n${body}END\n`;
+  const literal = `cat <<'END'\n${body}END\n`;
+  assert.deepEqual(scan('build.sh', command).map(({ line }) => line), [9]);
+  assert.deepEqual(scan('build.sh', literal), []);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': command }).args), /build\.sh:9/);
+  assert.equal((await verifySuppressions(fixture({ 'build.sh': literal }).args)).count, 0);
+});
+
+test('the queue holds case fall-through comments and ambiguous extended patterns', async () => {
+  const marker = '#no' + 'lint';
+  const laterArm = `b) printf hello; ${marker}\n;;\nesac\n)\nEND\n`;
+  const fallThrough = `cat <<END\n$(\ncase a in\na) : ;&\n${laterArm}`;
+  assert.deepEqual(scan('build.sh', fallThrough).map(({ line }) => line), [5]);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': fallThrough }).args), /build\.sh:5/);
+
+  const extended = `shopt -s extglob\ncat <<END\n$(\ncase b in\n@(a|c)) :;;\n${laterArm}`;
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': extended }).args), /unsupported heredoc/);
+  assert.deepEqual(scan('build.sh', extended.replace('cat <<END', "cat <<'END'")), []);
+
+  for (const prefix of ['time', 'time -p']) {
+    const timed = `cat <<END\n$(\n${prefix} case b in\na) :;;\n${laterArm}`;
+    await assert.rejects(verifySuppressions(fixture({ 'build.sh': timed }).args), /unsupported heredoc/);
+  }
+  const timedCommand = `cat <<END\n$(\ntime printf hello; ${marker}\n)\nEND\n`;
+  assert.deepEqual(scan('build.sh', timedCommand).map(({ line }) => line), [3]);
+});
+
+test('the queue holds expanding heredocs with unsupported process groups', async () => {
+  const marker = '#no' + 'lint';
+  const start = 'cat <<END\n$(\n';
+  const pattern = 'case b in\na) :;;\n';
+  const close = '\n;;\nesac\n)\n';
+  const input = start + 'cat <(\n' + pattern + `b) printf hello; ${marker}` + close + ')\nEND\n';
+  const output = start + 'printf hello > >(\n' + pattern + `b) cat; ${marker}` + close + 'wait\n)\nEND\n';
+  for (const source of [input, output]) {
+    await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), /unsupported heredoc/);
+  }
+  const supported = start + '(\n' + pattern + `b) printf hello; ${marker}` + close + ')\nEND\n';
+  assert.deepEqual(scan('build.sh', supported).map(({ line }) => line), [6]);
+  assert.deepEqual(scan('build.sh', 'cat <<END\nordinary <(data); ' + marker + '\nEND\n'), []);
+});
+
+test('a pending outer here-document does not hide a real comment inside an argument', async () => {
+  const marker = '#no' + 'lint';
+  const quoted = 'cat <<END "$(\nprintf /dev/null; ' + marker + '\n)"\ndata\nEND\n';
+  const hold = /possible suppression in executable string interpolation in build\.sh/;
+  assert.throws(() => scan('build.sh', quoted), hold);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': quoted }).args), hold);
+
+  const literal = `cat <<'LITERAL'\ntext; ${marker}\nLITERAL\n`;
+  const source = 'cat <<END $(\nprintf /dev/null; ' + marker + '\n)\ndata\nEND\n' + literal;
+  assert.deepEqual(scan('build.sh', source).map(({ line }) => line), [2]);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), /build\.sh:2/);
+  assert.deepEqual(scan('build.sh', literal), []);
+
+  const nested = `cat <<OUTER $(cat <<'INNER' >/dev/null\ninner\nINNER\nprintf /dev/null; ` +
+    marker + '\n)\nouter\nOUTER\n';
+  assert.deepEqual(scan('build.sh', nested).map(({ line }) => line), [4]);
+
+  // The outer cat has an argument, so its body remains ambiguous to the queue.
+  const ambiguous = source.replace('data\n', 'data; ' + marker + '\n');
+  assert.deepEqual(scan('build.sh', ambiguous).map(({ line }) => line), [2, 4]);
+});
+
+test('the queue audits executable strings inside unquoted here-document expansions', async () => {
+  const marker = '#no' + 'lint';
+  const source = `cat <<END\n$(\nbash -c 'printf hello; ${marker}'\n)\nEND\n`;
+  const hold = /suppression in executable interpreter string in build\.sh:3/;
+  assert.throws(() => scan('build.sh', source), hold);
+  await assert.rejects(verifySuppressions(fixture({ 'build.sh': source }).args), hold);
+  const literal = source.replace('cat <<END', "cat <<'END'");
+  assert.deepEqual(scan('build.sh', literal), []);
+});
+
+test('the queue retains joined comments and holds unsupported here-document delimiters', () => {
+  const marker = '#no' + 'lint';
+  const joined = ['cat <<END', '$(', 'printf hello; # explanation ' + '\\', marker, ')', 'END', ''].join('\n');
+  assert.deepEqual(scan('build.sh', joined).map(({ line }) => line), [4]);
+
+  const unsupported = "cat <<$'OUT'\ncat <<':'\nOUT\nprintf hello; " + marker + '\n:\n';
+  assert.throws(() => scan('build.sh', unsupported), /unsupported heredoc/);
 });
 
 test('configuration exclusions and unsupported marker syntax remain actionable holds', () => {

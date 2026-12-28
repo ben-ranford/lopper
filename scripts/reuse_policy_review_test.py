@@ -166,9 +166,14 @@ class PolicyPathTests(unittest.TestCase):
             "scripts/check_reuse.py", "scripts/check_reuse_test.py",
             "scripts/reuse_policy_review.py", "scripts/reuse_policy_review_test.py",
             "scripts/reuse_event.py", "scripts/reuse_event_test.py",
+            "scripts/reuse_status_artifacts.py", "scripts/reuse_status_custody.py", "scripts/reuse_status_drain.py",
+            "scripts/reuse_status_inventory.py",
+            "scripts/reuse_status_owner.py", "scripts/reuse_status_produce.py", "scripts/reuse_status_proof.py",
+            "scripts/reuse_status_reconcile.py", "scripts/reuse_status_publication.py", "scripts/reuse_status_proof_test.py",
             "scripts/check_duplication.py", "scripts/duplication_policy.py",
             "scripts/duplication_index.go", "internal/reusecheck/contracts.go",
             "internal/reusecheck/legacy_catalog.go", "tools/reusecheck/main.go",
+            "internal/prmetadata/local_checks.go", "tools/prcheck/main.go",
             ".gitattributes", "internal/.gitattributes", "a/b/.gitattributes",
         )
         for path in paths:
@@ -176,7 +181,7 @@ class PolicyPathTests(unittest.TestCase):
                 self.assertTrue(policy.is_policy_path(path))
 
     def test_suppression_execution_and_producer_paths_require_review(self):
-        for path in ("scripts/reuse_suppression.js", "scripts/suppression_provenance.js",
+        for path in ("scripts/reuse_suppression.js", "scripts/reuse_suppression_locator.js", "scripts/suppression_provenance.js",
                      "scripts/inline_suppression_tracker.js", "scripts/check-inline-suppressions.sh"):
             with self.subTest(path=path):
                 self.assertTrue(policy.is_policy_path(path))
@@ -204,7 +209,7 @@ class PolicyPathTests(unittest.TestCase):
     def test_unrelated_paths_do_not_create_a_global_review_rule(self):
         for path in ("README.md", "internal/app/main.go", "docs/guide.md",
                      "go.module", "Makefile.example", "docs/CODEOWNERS.md",
-                     "internal/reusechecker/check.go", "notes/.gitattributes.md"):
+                     "internal/reusechecker/check.go", "tools/prchecker/main.go", "notes/.gitattributes.md"):
             with self.subTest(path=path):
                 self.assertFalse(policy.is_policy_path(path))
 

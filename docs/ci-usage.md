@@ -41,7 +41,10 @@ Stable release automation:
 ## PR verification performance
 
 PR runs share a concurrency group per workflow and PR number. New pushes, body/title
-edits, and label changes cancel superseded runs; manual dispatches run independently.
+edits, and label changes cancel superseded runs. Manual dispatches run independently.
+The verification summaries and PR report publisher stop when the workflow is cancelled.
+For an active run, each summary still requires every dependency to succeed. The queue
+and protected reuse check require evidence from the latest PR run.
 Metadata triggers remain enabled because regression proof and memory approval depend
 on the current PR title, body, and labels. See GitHub's
 [concurrency documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency).
@@ -67,6 +70,15 @@ and no persisted checkout credentials. The native job runs the fixed 16-case
 drive/UNC cleanup integration suite and uploads a run/attempt-bound receipt with
 its raw test streams, even when setup or cleanup fails. Both aggregates block
 when the native job fails, is cancelled, or is skipped.
+If a helper fails after the subject tests finish, inspect the owner stderr in the
+receipt for the helper name. A collected nonzero exit includes up to 512 bytes
+of quoted helper stderr when available.
+For share teardown, `SMB share has current users` means the server reported a
+nonzero count. `SMB share user count unavailable` means the fixture could not
+read a valid count. In either case it retains the share.
+
+For an explicit native Windows fixture root, choose a new directory below an existing local NTFS parent. Before allocation the Windows fixture reads the evidence directory and each existing ancestor of the proposed location by handle. It compares their volume serial numbers and file IDs. The new leaf has no file ID until it exists. Distinct siblings can share a parent. Missing identity information or different drive letters with the same volume serial stop selection before the owner writes the fixture.
+
 Before setup, its self-test exercises the allocator's fixed predicates with
 simulated SMB observations and isolated local scratch; it does not provision a
 share. Cleanup retains the allocation unless repeated share, current-user,
@@ -159,7 +171,7 @@ CI admission is independent of GitHub's required-context summary: `CLEAN` alone 
 
 | Workflow | Expected jobs |
 | --- | --- |
-| `.github/workflows/ci.yml` | `verify-checks`, `verification checks (rolling)`, `verify-tests / tests`, `verify-rolling-tests / tests`, `regression-proof-windows`, `native-windows-hook-cleanup`, `regression-proof-darwin`, `verify`, `verify (rolling)`, `os-smoke (ubuntu-latest)`, `os-smoke (macos-26)`, `vscode-smoke (ubuntu-latest)`, `vscode-smoke (macos-26)`, `homebrew-tap-verify`, `publish-pr-reports`, one current-attempt `suppression-artifact-<artifact ID>` locator |
+| `.github/workflows/ci.yml` | `verify-checks`, `verification checks (rolling)`, `verify-tests / tests`, `verify-rolling-tests / tests`, `regression-proof-windows`, `native-windows-hook-cleanup`, `regression-proof-darwin`, `verify`, `verify (rolling)`, `os-smoke (ubuntu-latest)`, `os-smoke (macos-26)`, `vscode-smoke (ubuntu-latest)`, `vscode-smoke (macos-26)`, `homebrew-tap-verify`, `publish-pr-reports`, `suppression-evidence` with a current-attempt `suppression-artifact-<artifact ID>` step |
 | `.github/workflows/windows-runtime.yml` | `runtime-cancellation` |
 
 The audit fully enumerates exact-head PR workflow runs and chooses the newest matching run generation and its current attempt, even when that generation failed or is pending. An older successful run cannot replace it. Historical cancellations from superseded generations do not block a newer complete success. Jobs are never combined across run IDs; a partial rerun may retain successful jobs only from the same immutable run. Missing, failed, pending, canceled, skipped, duplicate, or inconsistent selected evidence holds admission. Rerun the affected current PR workflow after resolving a failure; use **Re-run all jobs** when attempt evidence is incomplete or ambiguous. A manual `workflow_dispatch` run cannot replace the PR event proof.
@@ -175,6 +187,10 @@ Only preparation and final advance obtain the existing queue App token. Analysis
 Sonar admission requires a successful check from the trusted SonarQube Cloud App on the exact head, a matching Sonar PR analyzed commit and analysis time, zero active or waived issues (only historical `FIXED` issues are allowed), zero hotspots, and an `OK` current PR quality gate. Accepted/false-positive issues and reviewed hotspots do not count as zero. The controller rereads the check, suite, analysis, and inventories to reject changing or pending evidence. It repeats this full audit during final evidence revalidation, including after the last PR-state read, and requires the stable receipt to match the initial audit. Another PR’s project-wide compute task is not evidence for or against this candidate. Public GitHub and Sonar API failures, limits, missing evidence, or mismatched analysis identity produce an actionable hold. A usual audit makes four unauthenticated GitHub requests; fork PRs whose check associations are empty require two additional live PR identity reads. The public request allowance can delay retries. Complete or rerun the candidate’s existing Sonar analysis, then run `queue me` from main or wait for reconciliation; no empty commit or credential change is needed. This is current PR admission evidence, not an authenticated history of every compute task.
 
 GitHub can record a fork check suite after the SonarQube App reports that analysis finished. The verifier accepts this timestamp order only for a completed, successful run and suite with empty PR associations, a matching suite ID, and a verified live fork PR on the same head and base. The verifier confirms the timestamps and fork evidence again before admitting the PR. Same-repository checks still require suite creation by the start of the run. [GitHub Checks API](https://docs.github.com/en/rest/checks/runs#create-a-check-run)
+
+For a same-repository PR, compare the latest Sonar run's start and completion with the suite's creation and update times. The suite must span the run, and the Sonar analysis date must match the run's start. A second successful run can reuse the first suite ID. If GitHub still reports the earlier suite update time, leave the PR queued. Wait for publication and retry the queue audit. If GitHub accepts a rerequest for the Sonar check, it queues the suite and notifies the SonarQube Cloud App. The App decides whether to rerun analysis. A retry offered in SonarQube Cloud is a separate option. Request at most one retry and wait for both the run and the suite to publish current evidence before rerunning the queue audit. [GitHub Checks API](https://docs.github.com/en/rest/checks/runs#rerequest-a-check-run)
+
+If the same head remains held, record the two check IDs, suite ID, head and base SHAs, and Sonar analysis date for the provider. A subsequent substantive PR update starts a fresh verification cycle on its own head. In #2007, the second analysis on the original head retained stale suite times. The next code change received a fresh suite that spanned the run and passed the complete audit. [Original timing evidence](https://github.com/ben-ranford/lopper/issues/2023) · [Recovered check](https://github.com/ben-ranford/lopper/runs/143674986714)
 
 The suppression audit scans existing as well as newly added source and configuration, including ShellCheck directives. Tracking metadata is not a waiver. Proven literal detector fixtures remain data; executable fixtures and candidate allowlists are not blanket exemptions. Marker-bearing Python formatted strings with replacement fields also hold for review because comments inside those fields can affect executable expressions; ordinary literals and escaped-brace-only fixtures remain data. Unknown marker-bearing syntax or configuration exclusions produce an actionable ambiguity hold. Repository-wide cleanup and disposition of existing fixture exclusions are separate work, so the controller may correctly hold otherwise green PRs until that policy is settled.
 
@@ -217,7 +233,15 @@ jobs:
 
 On pull requests, `ci.yml` also runs lopper delta analysis against the PR base and posts/updates a bot comment.
 SonarCloud's repository integration reports its quality gate independently; `ci.yml` does not publish a custom SonarQube PR comment.
-When running locally with `act`, target the Linux-backed jobs explicitly (for example `act pull_request -W .github/workflows/ci.yml --job verify`), because Docker-based `act` environments do not provide hosted macOS runners.
+Run both Linux verification jobs locally:
+
+```bash
+act pull_request -W .github/workflows/ci.yml --job verify-checks
+act pull_request -W .github/workflows/ci.yml --job verify-tests
+```
+
+Docker selects the native runner image for the host, including Linux arm64 on Apple Silicon and Linux amd64 on x86-64. A personal act configuration can override the architecture. If checkout reports `Input required and not supplied: token`, append `-s GITHUB_TOKEN` and supply a token with read access to repository contents through act's secret prompt. GitHub runs the macOS and Windows jobs and combines their results with both Linux results in the required `verify` check.
+
 
 ## First-party GitHub Action
 
@@ -225,9 +249,9 @@ Lopper ships the `Scan with Lopper` composite GitHub Action at the repository ro
 
 Pin both the action ref and the `version` input for fully reproducible CI. The default `version: action` uses the matching concrete action tag when the workflow references a full release tag such as `v1.7.0`; when the workflow references a floating action tag such as `v1` or `v1.7`, it resolves the newest stable Lopper release in that series; otherwise it resolves the latest stable release. The action intentionally does not expose a raw `extra-args` passthrough, so shell values are never re-parsed by `eval` or another shell.
 
-The action supports Linux, macOS and Windows runners on amd64 and arm64. On Windows it uses Git for Windows Bash, downloads the published ZIP, and installs `lopper.exe`; the analysis step invokes that exact installed binary. Self-hosted Windows runners need the standard Git for Windows utilities, including `unzip` and `cygpath`. Floating versions also require Python 3 (`python3`, or `python` on Windows). Paths containing spaces are supported.
+The action supports Linux, macOS and Windows runners on amd64 and arm64. On Windows it uses Git for Windows Bash, downloads the published ZIP, and installs `lopper.exe`; the analysis step invokes that exact installed binary. Windows runners need Git Bash with `cygpath`. When `unzip` is unavailable, the installer uses Python 3 to extract the executable and three runtime hooks. Floating versions require Python 3 (`python3`, or `python` on Windows). Paths containing spaces are supported.
 
-The required hosted `windows-2025` proof job verifies the floating and fixed Windows installer paths against published releases. It authenticates the pinned provider source before running `setup-python`. Before provisioning the provider, it verifies the runner's completed CPython 3.15.2 x64 cache entry and checks the interpreter version. The provider then builds and joins each permitted proof process to its owner, checks provider custody before and after, and runs the Windows installer tests plus the PR regression proof. This is a hosted native Windows check; local cross-compilation does not replace it.
+The required hosted `windows-2025` proof job verifies the floating and fixed Windows installer paths against published releases. It authenticates the pinned provider source before running `setup-python`. Before provisioning the provider, it verifies the runner's completed CPython 3.15.3 x64 cache entry and checks the interpreter version. The provider then builds and joins each permitted proof process to its owner, checks provider custody before and after, and runs the Windows installer tests plus the PR regression proof. This is a hosted native Windows check; local cross-compilation does not replace it.
 
 The standard release workflow publishes the semver action ref and updates the floating action refs with every stable release.
 
@@ -424,6 +448,9 @@ jobs:
 
 Inline suppression tracking:
 
+- For process substitution and case terminators, the scanner uses the `.bash`, `.ksh`, or `.zsh` extension. A `.sh` file can select one of these dialects through a direct `/bin` or `/usr/bin` shebang or `/usr/bin/env` followed by the shell name. Other `.sh` files use the portable case terminator `;;` outside expanding here-documents. Bash 4 and later support `;&` and `;;&`. The ksh93 and zsh dialects support `;&`, and zsh also supports `;|`. All three recognize `<(...)` and `>(...)` as process substitutions. Bash and zsh can attach adjacent text to the substitution word. In ksh93 the closing parenthesis ends the word, so an adjacent unquoted `#` begins a comment. Within an expanding here-document, process substitution uses the conservative scan.
+- In Bash 3.2 and 5.3, an attached hash in an assignment such as `items=(day)#text` is part of the value. The scanner applies this rule to Bash and plain `.sh` files for compatibility with macOS `/bin/sh`. It recognizes unquoted variable names, optional numeric indices and `+=` in an assignment position. A space or list separator before the hash starts a comment. In zsh 5.9 and ksh93 the attached hash starts a comment. An explicit dash shebang selects the conservative boundary rule because dash rejects array assignment syntax.
+- For shell files, an unquoted `time` in command position can introduce a pipeline. The scanner recognizes a single unquoted `-p` after `time` for Bash and portable `.sh` input. For ksh and zsh it recognizes the bare keyword. Quoting, escaping, and external command arguments keep their usual word boundaries.
 - New inline analysis suppressions must include same-line metadata: `rationale=<why this exception is needed>; owner=<GitHub handle or team>; remove-when=<specific removal condition>`.
 - `make suppression-check` defaults to read-only detection. It validates the metadata and, when `SUPPRESSION_TRACKING_OUTPUT` is set, writes a bounded `lopper-inline-suppressions-v1` JSON artifact whose fingerprint is stable across ordinary line moves while retaining the current line as display metadata. Successful clean scans explicitly write an empty `suppressions` array. Requested evidence is cleared before scanning and published atomically only after success; a missing or unrelated branch base fails instead of leaving stale evidence or silently skipping the scan.
 - GitHub Actions jobs that execute PR-controlled code must not provide issue-write credentials to `make ci` or `make suppression-check`. The repository CI `verify-checks` job uploads the bounded suppression artifact as tokenless detection evidence, and the separate trusted `.github/workflows/inline-suppression-tracking.yml` workflow recomputes authoritative records from the PR diff before using `issues: write` to create or update one tracking issue per suppression fingerprint.

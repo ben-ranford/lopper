@@ -639,7 +639,7 @@ func bindingsInFile(file *ast.File) []constBinding {
 
 func bindingsInDecl(decl ast.Decl) []constBinding {
 	gen, ok := decl.(*ast.GenDecl)
-	if !ok || gen.Tok != token.CONST {
+	if !ok || (gen.Tok != token.CONST && gen.Tok != token.VAR) {
 		return nil
 	}
 	return bindingsInGenDecl(gen)
@@ -658,6 +658,10 @@ func bindingsInGenDecl(gen *ast.GenDecl) []constBinding {
 		if len(value.Values) > 0 {
 			previous = exprs
 		}
+		if gen.Tok == token.VAR {
+			// A variable in another build variant makes this name nonconstant.
+			exprs = nil
+		}
 		bindings = append(bindings, namedBindings(value.Names, exprs, iotaValue)...)
 		iotaValue++
 	}
@@ -674,35 +678,50 @@ func valueExprs(value *ast.ValueSpec, previous []ast.Expr) []ast.Expr {
 func namedBindings(names []*ast.Ident, exprs []ast.Expr, iotaValue int64) []constBinding {
 	var bindings []constBinding
 	for i, name := range names {
-		if name == nil || i >= len(exprs) {
+		if name == nil || name.Name == "_" {
 			continue
 		}
-		bindings = append(bindings, constBinding{name: name.Name, expr: exprs[i], iota: iotaValue})
+		binding := constBinding{name: name.Name, iota: iotaValue}
+		if i < len(exprs) {
+			binding.expr = exprs[i]
+		}
+		bindings = append(bindings, binding)
 	}
 	return bindings
 }
 
 func resolveConstBindings(bindings []constBinding) map[string]int64 {
-	values := map[string]int64{}
-	for resolvePending(bindings, values) {
+	pending := make(map[string][]constBinding)
+	for _, binding := range bindings {
+		pending[binding.name] = append(pending[binding.name], binding)
 	}
-	return values
+	values := make(map[string]int64)
+	for {
+		before := len(pending)
+		for name, variants := range pending {
+			if value, ok := commonConstValue(variants, values); ok {
+				values[name] = value
+				delete(pending, name)
+			}
+		}
+		if len(pending) == before {
+			return values
+		}
+	}
 }
 
-func resolvePending(bindings []constBinding, values map[string]int64) bool {
-	progress := false
-	for _, binding := range bindings {
-		if _, done := values[binding.name]; done {
-			continue
+// The scan includes every build tag and platform. Publish a value only after
+// every declaration agrees, so aliases cannot inherit a tentative limit.
+func commonConstValue(variants []constBinding, known map[string]int64) (int64, bool) {
+	var common int64
+	for i, variant := range variants {
+		value, ok := evalInt(variant.expr, known, variant.iota)
+		if !ok || (i > 0 && value != common) {
+			return 0, false
 		}
-		value, ok := evalInt(binding.expr, values, binding.iota)
-		if !ok {
-			continue
-		}
-		values[binding.name] = value
-		progress = true
+		common = value
 	}
-	return progress
+	return common, true
 }
 
 func evalInt(expr ast.Expr, known map[string]int64, iotaValue int64) (int64, bool) {

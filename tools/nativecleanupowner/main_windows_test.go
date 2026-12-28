@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const expectedSetupDiagnosticLimit = 512
+const expectedHelperDiagnosticLimit = 512
 
 // These controls use this test binary as a finite child. They do not provision
 // SMB, invoke the PowerShell helper, or replace the real runtime ownership API.
@@ -28,8 +28,8 @@ func TestFiniteRawChild(t *testing.T) {
 		os.Exit(3)
 	}
 	stderr := "separate raw stderr\n"
-	if os.Getenv("NATIVE_OWNER_LONG_SETUP_DIAGNOSTIC") == "1" {
-		stderr += strings.Repeat("x", expectedSetupDiagnosticLimit) + "outside diagnostic prefix"
+	if os.Getenv("NATIVE_OWNER_LONG_HELPER_DIAGNOSTIC") == "1" {
+		stderr += strings.Repeat("x", expectedHelperDiagnosticLimit) + "outside diagnostic prefix"
 	}
 	if _, err := io.WriteString(os.Stderr, stderr); err != nil {
 		os.Exit(3)
@@ -263,7 +263,7 @@ func TestSetupFailureStartsReserveBeforeVerifier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "NATIVE_OWNER_FINITE_CHILD=1", "NATIVE_OWNER_LONG_SETUP_DIAGNOSTIC=1"}
+	d.env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "NATIVE_OWNER_FINITE_CHILD=1", "NATIVE_OWNER_LONG_HELPER_DIAGNOSTIC=1"}
 	r := d.ownedCommand(context.Background(), "setup", exe, "-test.run=^TestFiniteRawChild$")
 	if !r.Joined || !r.CollectedExit || r.Status != 7 || d.cleanupStarted.IsZero() {
 		t.Fatalf("setup error did not enter original cleanup before verifier: %+v", r)
@@ -272,20 +272,60 @@ func TestSetupFailureStartsReserveBeforeVerifier(t *testing.T) {
 	if !errors.As(r.Err, &exitErr) || !d.retentionRequired {
 		t.Fatalf("setup diagnostic lost original exit or did not retain allocation: %+v", r)
 	}
-	raw, err := os.ReadFile(r.Stderr)
-	if err != nil || len(raw) <= expectedSetupDiagnosticLimit || !strings.HasSuffix(string(raw), "outside diagnostic prefix") {
-		t.Fatalf("full setup stderr was not retained: %d bytes, %v", len(raw), err)
-	}
-	want := fmt.Sprintf("helper stderr prefix %q", raw[:expectedSetupDiagnosticLimit])
-	if !strings.Contains(r.Err.Error(), want) || strings.Contains(r.Err.Error(), "outside diagnostic prefix") || strings.ContainsRune(r.Err.Error(), '\n') {
-		t.Fatalf("setup error did not report the bounded stderr as a single line: %v", r.Err)
-	}
+	assertBoundedHelperDiagnostic(t, r)
 	first := d.cleanupStarted
 	d.cleanupStarted = first.Add(-cleanupReserve + commandAllowance)
 	if _, err := d.launchBudget(); err == nil {
 		t.Fatal("post-error verifier received execution budget")
 	}
 }
+func assertBoundedHelperDiagnostic(t *testing.T, r commandResult) {
+	t.Helper()
+	raw, err := os.ReadFile(r.Stderr)
+	if err != nil || len(raw) <= expectedHelperDiagnosticLimit || !strings.HasSuffix(string(raw), "outside diagnostic prefix") {
+		t.Fatalf("full helper stderr was not retained: %d bytes, %v", len(raw), err)
+	}
+	want := fmt.Sprintf("helper stderr prefix %q", raw[:expectedHelperDiagnosticLimit])
+	if !strings.Contains(r.Err.Error(), want) || strings.Contains(r.Err.Error(), "outside diagnostic prefix") || strings.ContainsRune(r.Err.Error(), '\n') {
+		t.Fatalf("helper error did not report the bounded stderr as a single line: %v", r.Err)
+	}
+}
+
+func assertHelperExitDiagnostic(t *testing.T, phase string, r commandResult) {
+	t.Helper()
+	var exit *exec.ExitError
+	if !r.CollectedExit || !errors.As(r.Err, &exit) || exit.ExitCode() != 7 {
+		t.Fatalf("missing collected helper exit: %+v", r)
+	}
+	if !strings.HasPrefix(r.Err.Error(), phase+": ") {
+		t.Fatalf("missing helper phase in %q", r.Err)
+	}
+	assertBoundedHelperDiagnostic(t, r)
+}
+
+func TestWindowsProofPostSubjectHelperDiagnostic(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"verify", "audit", "finally"} {
+		t.Run(phase, func(t *testing.T) {
+			d := nativeTestDriver(t)
+			d.env = []string{"SystemRoot=" + os.Getenv("SystemRoot")}
+			subject := d.execute(context.Background(), "subject", d.cfg.Root, d.env, exe, "-test.run=^TestFiniteRawChild$")
+			if subject.Err != nil || !subject.Joined || subject.Status != 0 {
+				t.Fatalf("subject did not finish successfully: %+v", subject)
+			}
+			d.env = append(d.env, "NATIVE_OWNER_FINITE_CHILD=1", "NATIVE_OWNER_LONG_HELPER_DIAGNOSTIC=1")
+			r := d.ownedCommand(context.Background(), phase, exe, "-test.run=^TestFiniteRawChild$")
+			assertHelperExitDiagnostic(t, phase, r)
+			if phase == "finally" && (!d.retentionRequired || d.emitOriginalControl() == nil) {
+				t.Fatal("failed teardown released the fixture")
+			}
+		})
+	}
+}
+
 func TestAuditOnlyCollectedSubjectRejectionAllowsTeardown(t *testing.T) {
 	for _, r := range []commandResult{{Status: 3, Joined: true, Err: errors.New("timer")}, {Status: 1, Joined: true, CollectedExit: true, Err: errors.New("custody")}, {Status: 3, CollectedExit: true, Err: errors.New("drain")}, {Status: 0, Joined: true, Err: errors.New("late")}} {
 		if auditTeardownAllowed(r) {

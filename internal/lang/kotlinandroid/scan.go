@@ -129,13 +129,14 @@ func scanKotlinAndroidSourceFile(repoPath, path string, lookups dependencyLookup
 	if err != nil {
 		return err
 	}
-	filePackage := parsePackage(content)
-	imports := parseImports(content, relativePath, filePackage, lookups, result)
+	source := shared.NewJVMSourceLines(content, relativePath)
+	filePackage := source.Package(parsePackage)
+	imports := parseSourceImports(source, filePackage, lookups, result)
 	result.Files = append(result.Files, fileScan{
 		ScannedFile: shared.ScannedFile{
 			Path:    relativePath,
 			Imports: imports,
-			Usage:   countUsage(content, imports),
+			Usage:   source.CountUsage(imports, countUsage),
 		},
 		Package: filePackage,
 	})
@@ -179,28 +180,19 @@ func parsePackage(content []byte) string {
 	return ""
 }
 
-func parseImports(content []byte, filePath, filePackage string, lookups dependencyLookups, result *scanResult) []importBinding {
-	sanitized := shared.MaskJVMImportSource(content, filePath)
+func parseSourceImports(source shared.JVMSourceLines, filePackage string, lookups dependencyLookups, result *scanResult) []importBinding {
 	parser := kotlinAndroidImportParser{
 		filePackage: filePackage,
 		lookups:     lookups,
 		result:      result,
 	}
-	return shared.ParseImportLines(sanitized, filePath, parser.parseLine)
+	return source.ParseImports(parser.importRecord)
 }
 
 type kotlinAndroidImportParser struct {
 	filePackage string
 	lookups     dependencyLookups
 	result      *scanResult
-}
-
-func (p *kotlinAndroidImportParser) parseLine(line string, _ int) []shared.ImportRecord {
-	record, ok := p.importRecord(line)
-	if !ok {
-		return nil
-	}
-	return []shared.ImportRecord{record}
 }
 
 func (p *kotlinAndroidImportParser) importRecord(line string) (shared.ImportRecord, bool) {

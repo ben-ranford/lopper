@@ -26,6 +26,16 @@ type AnalysisOptions struct {
 	MinUsagePercentForRecommendations *int
 	RemovalCandidateWeights           *report.RemovalCandidateWeights
 	IncludeRegistryProvenance         bool
+	// DeferSummary lets the analysis service summarize after it merges and annotates dependencies.
+	DeferSummary bool
+}
+
+// AdapterSummary computes the standalone report summary when the caller needs it.
+func (o *AnalysisOptions) AdapterSummary(dependencies []report.DependencyReport) *report.Summary {
+	if o.DeferSummary {
+		return nil
+	}
+	return report.ComputeSummary(dependencies)
 }
 
 // Request is kept as a compatibility alias for older adapter tests and callers.

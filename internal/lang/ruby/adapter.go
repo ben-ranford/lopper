@@ -38,6 +38,6 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (report.Res
 		CoverageGaps: append([]report.CoverageGap{}, scan.CoverageGaps...),
 		Warnings:     append(scan.Warnings, warnings...),
 	}
-	result.Summary = report.ComputeSummary(result.Dependencies)
+	result.Summary = req.AdapterSummary(result.Dependencies)
 	return result, nil
 }

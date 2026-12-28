@@ -10,6 +10,7 @@ const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_BATCH_BLOBS = 50;
 const MAX_BATCH_BYTES = 4 * 1024 * 1024;
 const SHA = /^[a-f0-9]{40}$/;
+const SHELL_FILENAME = /\.(?:ba|k|z)?sh$/i;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 // Ordinary Markdown/legal documents are treated as documentation. Arbitrary
 // text/golden/testdata paths do not establish inert fixture provenance.
@@ -200,41 +201,39 @@ async function fetchBlobs({ github, owner, repo, entries }) {
 }
 
 function shellFile(path, content) {
-  return /\.(?:ba|k|z)?sh$/i.test(path) || path.startsWith('.githooks/') || /^#![^\n]*\b(?:ba|k|z)?sh\b/.test(content);
+  return SHELL_FILENAME.test(path) || path.startsWith('.githooks/') || /^#![^\n]*\b(?:ba|k|z)?sh\b/.test(content);
 }
 
-// Only a literal heredoc delivered directly to cat is proven inert here.
-// Interpreter input, substitutions, pipes, expansions, and complex delimiters
-// retain their marker text and therefore cannot silently become exemptions.
-function maskLiteralHeredocs(content) {
-  let delimiter;
-  const lines = content.split('\n');
-  const masked = lines.map((line) => {
-    if (delimiter) {
-      if (line === delimiter) delimiter = undefined;
-      return '';
+// Even well-formed shell input may be executable in the program that consumes
+// it. Restrict data masking to direct cat commands without a visible local declaration.
+function auditShellHereDocuments(content, path) {
+  const lines = tracker.splitPhysicalLines(content).map((line) => line.replace(/\r$/, ''));
+  const { payload, comments, executable, incomplete } = tracker.scanShellHereDocuments(lines, undefined, path);
+  if (incomplete) hold('unterminated or unsupported heredoc containing audit input');
+  const ambiguous = [];
+  for (const [index, kind] of payload) {
+    if (kind === 'ambiguous' && hasSuspectMarker(lines[index])) ambiguous.push(index + 1);
+    if (kind === 'executable') lines[index] = executable.get(index);
+    if (kind === 'trusted' || kind === 'delimiter') {
+      const comment = comments.get(index) ?? -1;
+      lines[index] = comment < 0 ? '' : lines[index].slice(comment);
     }
-    const match = /^[ \t]*cat[ \t]+<<[ \t]*(['"])([A-Za-z_]\w*)\1[ \t]*$/.exec(line);
-    if (match) delimiter = match[2];
-    return line;
-  });
-  if (delimiter) hold('unterminated literal heredoc containing audit input');
-  return masked.join('\n');
+  }
+  return { prepared: lines.join('\n'), ambiguous };
 }
 
-function normalizeMarkers(content, path = '') {
+function normalizeMarkers(content, path = '', normalizeBlockContinuation = true) {
   let normalized = /\.go$/i.test(path) ? content.replace(/#nosec\b/gi, 'NOSONAR') : content;
   for (const pattern of EXTRA_MARKER_PATTERNS) normalized = normalized.replace(pattern, 'nolint');
   normalized = normalized
     .replace(/\b(?:nolint|nosec|noqa|eslint-disable|ts-ignore|ts-expect-error)[\w-]*/gi, 'nolint')
-    .replace(/\bnosonar[\w-]*/gi, 'NOSONAR')
     .replace(/@(?:[A-Za-z]+:)?(?:SuppressWarnings|SuppressMessage|Suppress)\b/g, LINE_MARKER)
     .replace(/\[(?:System\.Diagnostics\.CodeAnalysis\.)?SuppressMessage\b/g, BLOCK_MARKER)
     .replace(/#[ \t]*pragma[ \t]+warning[ \t]+disable\b/gi, LINE_MARKER)
     .replace(/#[ \t]*pragma[ \t]+(?:GCC|clang)[ \t]+diagnostic[ \t]+ignored\b/gi, LINE_MARKER)
     .replace(/#[ \t]*nullable[ \t]+disable\b/gi, LINE_MARKER)
-    .replace(/#\s*(?:!\s*)?\[\s*(?:allow|expect)\s*\(/g, `${BLOCK_MARKER}(`)
-    .replace(/^([ \t]*)\*[ \t]+(?=nolint\b)/gm, '$1/* ');
+    .replace(/#\s*(?:!\s*)?\[\s*(?:allow|expect)\s*\(/g, `${BLOCK_MARKER}(`);
+  if (normalizeBlockContinuation) normalized = normalized.replace(/^([ \t]*)\*[ \t]+(?=nolint\b)/gm, '$1/* ');
   return normalized;
 }
 
@@ -412,10 +411,20 @@ function inlineESLintDisable(comment) {
   return inlineRuleColons(content).some((cursor) => disabledValueAt(content, cursor + 1));
 }
 
-function directiveInComment(comment) {
-  // Sonar recognizes its marker anywhere in a comment, including prose.
-  if (/\bNOSONAR\b/i.test(comment) || inlineESLintDisable(comment)) return true;
-  const normalized = normalizeMarkers(comment);
+function directiveRowsInComment(comment, normalizeBlockContinuation) {
+  const offsets = [];
+  if (nonSonarDirectiveInComment(comment, normalizeBlockContinuation)) offsets.push(0);
+  if (tracker.sonarMarkerIndex(comment) !== -1) {
+    for (const [offset, row] of comment.split('\n').entries()) {
+      if (tracker.sonarMarkerIndex(row) !== -1) offsets.push(offset);
+    }
+  }
+  return offsets;
+}
+
+function nonSonarDirectiveInComment(comment, normalizeBlockContinuation) {
+  if (inlineESLintDisable(comment)) return true;
+  const normalized = normalizeMarkers(comment, undefined, normalizeBlockContinuation);
   return /^(?:\/\/|\/\*+|#)\s*@?nolint\b|^[ \t]*\*[ \t]*nolint\b/m.test(normalized);
 }
 
@@ -432,22 +441,60 @@ function commentAt(content, cursor, prefixes, shell) {
 // Supplement the inherited diff lexer's quote heuristic with a bounded walk:
 // quotes inside comments cannot start strings, and ordinary JS/Go quotes do
 // not cross physical lines. Only closed literals are accepted as data.
-function supplementalMarkers(content, path, shell) {
-  const normalized = normalizeMarkers(content, path);
+function supplementalMarkers(content, path, shell, retain) {
+  const normalized = normalizeMarkers(content, path, retain === undefined);
+  const normalizedLines = normalized.split('\n');
   const prefixes = tracker.commentPrefixesFor(shell ? `${path}.sh` : path);
   const lines = [];
   let cursor = 0;
   while (cursor < normalized.length) {
     const commentEnd = commentAt(normalized, cursor, prefixes, shell);
     if (commentEnd !== undefined) {
-      const comment = normalized.slice(cursor, commentEnd);
-      if (directiveInComment(comment)) lines.push(normalized.slice(0, cursor).split('\n').length);
+      const start = cursor;
       cursor = commentEnd;
+      const comment = normalized.slice(start, commentEnd);
+      const offsets = directiveRowsInComment(comment, retain === undefined);
+      if (offsets.length === 0) continue;
+      const prefix = normalized.slice(0, start).split('\n');
+      const line = prefix.length;
+      if (!retain || retain(normalizedLines, line, prefix.at(-1).length)) {
+        for (const offset of offsets) lines.push(line + offset);
+      }
       continue;
     }
     cursor = literalEnd(normalized, cursor, path, shell) ?? cursor + 1;
   }
   return lines;
+}
+
+function lexicalCandidateFilter(content, path, findings) {
+  const positions = [];
+  const lines = content.split('\n');
+  const starts = [0];
+  for (const line of lines) starts.push(starts.at(-1) + line.length + 1);
+  tracker.scanLexicalSourceComments(content, path, ({ index, end, line, inExpression }) => {
+    const offsets = directiveRowsInComment(content.slice(index, end), false);
+    if (inExpression && offsets.length) {
+      hold(`suppression in executable string interpolation in ${path}:${line}; syntax requires review`);
+    }
+    for (const offset of offsets) findings.add(line + offset);
+  }, (start, end) => positions.push([start, end]));
+  positions.sort(([left], [right]) => left - right);
+  return (candidateLines, line, column) => {
+    // Use the original source to confirm a data span. If normalization
+    // altered the candidate's location, preserve the legacy finding.
+    if (candidateLines.length !== lines.length ||
+        candidateLines[line - 1]?.slice(0, column) !== lines[line - 1]?.slice(0, column)) return true;
+    const offset = starts[line - 1] + column;
+    let left = 0;
+    let right = positions.length;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      if (positions[middle][1] <= offset) left = middle + 1;
+      else right = middle;
+    }
+    return left === positions.length || positions[left][0] > offset;
+  };
 }
 
 function supportedBinaryData(path, body) {
@@ -471,6 +518,24 @@ function supportedBinaryData(path, body) {
   }
 }
 
+function sourceMarkerLines(content, path, shell) {
+  const scannerPath = shell && !SHELL_FILENAME.test(path) ? `${path}.sh` : path;
+  const { prepared, ambiguous } = shell ? auditShellHereDocuments(content, scannerPath) : { prepared: content, ambiguous: [] };
+  const normalized = normalizeMarkers(prepared, path);
+  if (shell || !tracker.usesLexicalCommentScan(path)) {
+    return new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell), ...ambiguous]);
+  }
+  const lines = new Set();
+  const retain = lexicalCandidateFilter(prepared, path, lines);
+  const normalizedLines = normalized.split('\n').map((line) => line.replace(/\r$/, ''));
+  for (const [line, column] of tracker.legacyMarkerIndexes(normalizedLines, path)) {
+    if (retain(normalizedLines, line, column)) lines.add(line);
+  }
+  for (const line of tracker.scanFullFileMarkers(prepared, path)) lines.add(line);
+  for (const line of supplementalMarkers(prepared, path, shell, retain)) lines.add(line);
+  return lines;
+}
+
 function scanFile(entry) {
   const { path, body, mode } = entry;
   if (supportedBinaryData(path, body) && mode !== '100755') return [];
@@ -485,13 +550,10 @@ function scanFile(entry) {
   if (DOCUMENT_DATA.test(path) && mode !== '100755' && !shell) return [];
   const config = configFinding(path, content);
   if (config) return [config];
-  if (!hasSuspectMarker(content)) return [];
+  if (!hasSuspectMarker(content) && tracker.clangTidyMarkerIndex(content, path) === -1) return [];
   const source = tracker.isSourceFile(path) || shell;
   if (!source) return [{ file: path, line: 1, reason: 'possible suppression in unsupported syntax requires review' }];
-  const prepared = shell ? maskLiteralHeredocs(content) : content;
-  const normalized = normalizeMarkers(prepared, path);
-  const scannerPath = shell ? `${path}.sh` : path;
-  const lines = new Set([...tracker.scanFullFileMarkers(normalized, scannerPath), ...supplementalMarkers(prepared, path, shell)]);
+  const lines = sourceMarkerLines(content, path, shell);
   return [...lines].map((line) => ({ file: path, line, reason: 'active or ambiguous analysis suppression (tracking metadata does not waive it)' }));
 }
 

@@ -53,7 +53,7 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (report.Res
 	dependencies, warnings := buildRequestedDotNetDependencies(req, scan)
 	result.Dependencies = dependencies
 	result.Warnings = append(result.Warnings, warnings...)
-	result.Summary = report.ComputeSummary(result.Dependencies)
+	result.Summary = req.AdapterSummary(result.Dependencies)
 
 	if len(scan.DeclaredDependencies) == 0 {
 		result.Warnings = append(result.Warnings, "no .NET package dependencies discovered from project manifests")

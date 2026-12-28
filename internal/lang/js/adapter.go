@@ -60,7 +60,7 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (report.Res
 		if len(resolvedRoots) > 1 {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("dependency resolves to multiple node_modules roots: %s", req.Dependency))
 		}
-		result.Summary = report.ComputeSummary(result.Dependencies)
+		result.Summary = req.AdapterSummary(result.Dependencies)
 	case req.TopN > 0:
 		catalog := loadWorkspaceDependencyCatalog(ctx, repoPath, a.workspaceLimits)
 		if err := ctx.Err(); err != nil {
@@ -79,7 +79,7 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (report.Res
 		if len(deps) == 0 {
 			result.Warnings = append(result.Warnings, "no dependency data available for top-N ranking")
 		}
-		result.Summary = report.ComputeSummary(result.Dependencies)
+		result.Summary = req.AdapterSummary(result.Dependencies)
 	default:
 		result.Warnings = append(result.Warnings, "no dependency or top-N target provided")
 	}

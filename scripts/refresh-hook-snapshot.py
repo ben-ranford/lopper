@@ -189,6 +189,8 @@ def legacy_cleanup_token(managed):
 
 
 def cleanup_legacy(managed, expected, identity):
+    if not re.fullmatch(r"\d+:\d+", identity, re.ASCII):
+        raise RefreshError("invalid audited hook identity")
     with config_lock(managed.parent / "config") as (output, _, verify_lock):
         output.close()
         if any(entry.name.startswith("snapshot-") for entry in managed.iterdir()):

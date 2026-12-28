@@ -100,3 +100,21 @@ with patch.object(hook, "verify_file", verify_current):
 		t.Fatalf("refresh left unexpected entries: %v, %v", entries, err)
 	}
 }
+
+func TestHooksCleanupRejectsMalformedIdentity(t *testing.T) {
+	t.Parallel()
+	fixture := newPreflightTimeoutFixture(t, "hooks-uninstall")
+	token, err := hookCommand(fixture.repoDir, "python3", "-B", "scripts/refresh-hook-snapshot.py", "cleanup-legacy")
+	if err != nil {
+		t.Fatalf("read cleanup token: %v\n%s", err, token)
+	}
+	for _, identity := range []string{"1:", ":2", "1:2:3", "1:two", "1:2\n", "1:٢"} {
+		output, err := hookCommand(fixture.repoDir, "python3", "-B", "scripts/refresh-hook-snapshot.py", "cleanup-legacy",
+			"--expected", strings.TrimSpace(token), "--identity", identity)
+		if err == nil || !strings.Contains(output, "invalid audited hook identity") {
+			t.Errorf("cleanup with malformed identity %q: %v\n%s", identity, err, output)
+		}
+		assertPreflightFileEquals(t, fixture.managedHook, fixture.hookBefore)
+		assertPreflightFileEquals(t, fixture.configPath, fixture.configBefore)
+	}
+}

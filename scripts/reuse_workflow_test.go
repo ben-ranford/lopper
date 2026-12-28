@@ -15,9 +15,31 @@ import (
 )
 
 type reuseWorkflowConfig struct {
-	On          map[string]map[string][]string `yaml:"on"`
-	Permissions map[string]string              `yaml:"permissions"`
-	Jobs        map[string]workflowJobConfig   `yaml:"jobs"`
+	On          map[string]yaml.Node         `yaml:"on"`
+	Permissions map[string]string            `yaml:"permissions"`
+	Jobs        map[string]workflowJobConfig `yaml:"jobs"`
+}
+
+func (w *reuseWorkflowConfig) eventFilters(t *testing.T, event string) map[string][]string {
+	t.Helper()
+	node := w.On[event]
+	var filters map[string][]string
+	if err := node.Decode(&filters); err != nil {
+		t.Fatalf("read %s trigger filters: %v", event, err)
+	}
+	return filters
+}
+
+func TestReuseStatusProducerAndDrain(t *testing.T) {
+	t.Parallel()
+	command := exec.Command("python3", "-E", "-S", "-B", "-m", "unittest",
+		"reuse_status_inventory_test", "reuse_status_cursor_test", "reuse_status_reconcile_test",
+		"reuse_status_custody_test", "reuse_status_proof_test")
+	command.Dir = repoPath(t, "scripts")
+	command.Env = gitexec.SanitizedEnv()
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("reuse status producer and drain tests: %v\n%s", err, output)
+	}
 }
 
 func TestReuseWorkflowReceivesEvidenceInvalidationEvents(t *testing.T) {
@@ -29,14 +51,15 @@ func TestReuseWorkflowReceivesEvidenceInvalidationEvents(t *testing.T) {
 		"issue_comment":       {"created", "edited"},
 		"workflow_run":        {"requested", "in_progress", "completed"},
 	} {
+		types := workflow.eventFilters(t, event)["types"]
 		for _, action := range actions {
-			if !slices.Contains(workflow.On[event]["types"], action) {
+			if !slices.Contains(types, action) {
 				t.Fatalf("controller must receive %s/%s to reconsider revision or review evidence", event, action)
 			}
 		}
 	}
-	if !slices.Equal(workflow.On["push"]["branches"], []string{"main"}) ||
-		!slices.Equal(workflow.On["workflow_run"]["workflows"], []string{"Reuse review signal", "ci"}) {
+	if !slices.Equal(workflow.eventFilters(t, "push")["branches"], []string{"main"}) ||
+		!slices.Equal(workflow.eventFilters(t, "workflow_run")["workflows"], []string{"Reuse review signal", "ci"}) {
 		t.Fatal("base invalidation and review wakeups must come from the selected protected sources")
 	}
 	invalidate := workflowJobByName(t, workflow.Jobs, "invalidate-base")
@@ -169,7 +192,7 @@ func TestReuseWorkflowProtectsExecutableSourceAndCredentials(t *testing.T) {
 		}
 	}
 	for event := range workflow.On {
-		if !slices.Contains([]string{"pull_request_target", "workflow_run", "issue_comment", "push", "delete"}, event) {
+		if !slices.Contains([]string{"pull_request_target", "workflow_run", "issue_comment", "push", "delete", "schedule"}, event) {
 			t.Fatalf("controller cannot execute from candidate-owned event %q", event)
 		}
 	}
@@ -498,10 +521,10 @@ func TestReuseWorkflowArtifactLocatorHasNoExecutionAuthority(t *testing.T) {
 		t.Fatal("artifact locator must be a single isolated step after the producer")
 	}
 	assertWorkflowStringValues(t, []workflowStringValue{
-		{label: "direct artifact locator", got: job.Name, want: "suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}"},
+		{label: "direct artifact locator", got: job.Name, want: "suppression-evidence"},
 		{label: "artifact locator event", got: job.If, want: "${{ github.event_name == 'pull_request' }}"},
 	})
-	step := workflowStepByName(t, workflow.Jobs, "suppression-evidence", "Expose exact producer artifact locator")
+	step := workflowStepByName(t, workflow.Jobs, "suppression-evidence", "suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}")
 	assertWorkflowStepEnv(t, step, "artifact locator", map[string]string{
 		"ARTIFACT_ID": "${{ needs.verify-checks.outputs.pr_report_artifact_id }}",
 	})
@@ -518,7 +541,7 @@ func TestReuseWorkflowArtifactLocatorValidatesLiteralIDs(t *testing.T) {
 	t.Parallel()
 	var workflow workflowConfig
 	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
-	step := workflowStepByName(t, workflow.Jobs, "suppression-evidence", "Expose exact producer artifact locator")
+	step := workflowStepByName(t, workflow.Jobs, "suppression-evidence", "suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}")
 	for _, artifactID := range []string{"7", "123456789", "", "0", "-1", "01", " 7", "7\n8", "$(touch injected)", "`touch injected`"} {
 		t.Run(artifactID, func(t *testing.T) {
 			assertReuseArtifactLocatorID(t, step, artifactID, artifactID == "7" || artifactID == "123456789")
@@ -545,7 +568,7 @@ func TestReuseReviewSignalHasNoCandidateExecutionOrWriteAuthority(t *testing.T) 
 	if workflow.Permissions == nil || len(workflow.Permissions) != 0 || len(workflow.On) != 1 {
 		t.Fatal("review wakeups need no token permissions or unrelated triggers")
 	}
-	types := workflow.On["pull_request_review"]["types"]
+	types := workflow.eventFilters(t, "pull_request_review")["types"]
 	for _, action := range []string{"submitted", "edited", "dismissed"} {
 		if !slices.Contains(types, action) {
 			t.Fatalf("review wakeups must process %s so authorization changes are reconsidered", action)
