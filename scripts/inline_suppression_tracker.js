@@ -1215,6 +1215,10 @@ const CPP_RAW_START = /(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/y;
 const RUST_RAW_START = /(?:br|cr|r)(#{0,255})"/y;
 const SOURCE_IDENTIFIER = /[$_\p{ID_Start}][$\p{Join_Control}\p{ID_Continue}]*/uy;
 const RUBY_HEREDOC_START = /<<[-~]?(?:[\p{ID_Start}_'"`])/uy;
+const RUBY_LOCAL_BEFORE_PERCENT = /(?:^|[^.$@:\p{ID_Continue}])([\p{Lowercase_Letter}_]\p{ID_Continue}*)[ \t]*$/du;
+const RUBY_PERCENT_CLOSE = /[ \t]*[;)]/y;
+const RUBY_PERCENT_PLAIN_LINE = /^[ \t\p{L}\p{N}_]*$/u;
+const RUBY_PERCENT_NAME_CONTEXT = /\b(?:alias|def|undef)\b|^__END__[ \t]*$/u;
 const RUBY_PERCENT_PAIRS = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['<', '>']]);
 
 function clangTidyMarkerIndex(content, file) {
@@ -1291,26 +1295,56 @@ function delimiterEnd(content, start, delimiter) {
   return closing < 0 ? undefined : closing + delimiter.length;
 }
 
-function rubyPercentFrame(content, index) {
+function rubyPercentDelimiter(delimiter) {
+  return delimiter !== undefined && !/[\p{L}\p{N}\s]/u.test(delimiter);
+}
+
+function rubyPercentFrame(content, position) {
+  const { index } = position;
   if (content[index] !== '%') return undefined;
   const form = content[index + 1];
   const explicitForm = /[qQwWiIrs]/.test(form ?? '');
   const confirmed = rubyValueContext(content, index);
-  if (!explicitForm && (!confirmed || !RUBY_PERCENT_PAIRS.has(form))) return undefined;
+  if (!explicitForm && (!confirmed || !RUBY_PERCENT_PAIRS.has(form))) {
+    // An unhandled percent opener can leave the ordinary Ruby path uncertain.
+    const delimiter = content[index + (form === 'x' ? 2 : 1)];
+    if (rubyPercentDelimiter(delimiter)) position.rubyCommandPercentUncertain = true;
+    return undefined;
+  }
   const delimiter = content[index + (explicitForm ? 2 : 1)];
-  if (delimiter === undefined || /[\p{L}\p{N}\s]/u.test(delimiter)) return undefined;
+  if (!rubyPercentDelimiter(delimiter)) return undefined;
   return {
     delimiter, end: RUBY_PERCENT_PAIRS.get(delimiter) ?? delimiter, depth: 1,
     confirmed, interpolates: !explicitForm || /[QWIr]/.test(form), width: explicitForm ? 3 : 2,
   };
 }
 
-function rubyValueContext(content, index) {
+function rubyPreviousHorizontalIndex(content, index) {
   let prior = index - 1;
   while (content[prior] === ' ' || content[prior] === '\t') prior -= 1;
+  return prior;
+}
+
+function rubyValueContext(content, index) {
+  const prior = rubyPreviousHorizontalIndex(content, index);
   // A paired delimiter can also follow the modulo operator. Use this form
   // where the preceding token expects another value.
   return prior < 0 || '\n=([{:;,!'.includes(content[prior]);
+}
+
+function rubyCommandPercentOpener(content, { index, startOfLine, rubyCommandPercentUncertain }) {
+  if (rubyCommandPercentUncertain || index - startOfLine > 128 || !content.startsWith('%q!', index)) return false;
+  const prefix = content.slice(startOfLine, index);
+  return /[ \t]$/u.test(prefix) && RUBY_LOCAL_BEFORE_PERCENT.test(prefix);
+}
+
+function provenRubyCommandPercent(content, frame, index) {
+  // Treat a command argument as opaque when remainder would leave bare `!`.
+  if (!frame.commandOpener || !matchAt(RUBY_PERCENT_CLOSE, content, index + 1)) return false;
+  const lines = content.slice(frame.start + frame.width, index).split(/\r?\n/);
+  if (lines.length < 2 || !/^[ \t]*$/.test(lines.pop())) return false;
+  return lines.every((line) => /^[ \t]*#/.test(line) ||
+    (RUBY_PERCENT_PLAIN_LINE.test(line) && !RUBY_PERCENT_NAME_CONTEXT.test(line)));
 }
 
 function advanceRubyPercent(content, index, frame, frames, onData) {
@@ -1324,7 +1358,7 @@ function advanceRubyPercent(content, index, frame, frames, onData) {
   if (char === frame.end) {
     frame.depth -= 1;
     if (frame.depth === 0) {
-      if (frame.confirmed) publishLiteralData(frame, index + 1, onData);
+      if (frame.confirmed || provenRubyCommandPercent(content, frame, index)) publishLiteralData(frame, index + 1, onData);
       frames.pop();
     }
   } else if (char === frame.delimiter) {
@@ -1533,6 +1567,14 @@ function regexCrossesSourceBoundary(content, position, extension, frame, end) {
   return (inside || atEnd) && !hasSimpleJavaScriptAssignment(content, position);
 }
 
+function rubyAmbiguousDelimiterEnd(content, position) {
+  const end = content[position.index] === '`' ? rubyBacktickEnd(content, position) : undefined;
+  // A raw delimiter can leave command or regex context uncertain across lines.
+  if (end === undefined) position.rubyCommandPercentUncertain = true;
+  return content[position.index] === '`' ? end ?? null : undefined;
+
+}
+
 function sourceLiteralEnd(content, position, extension, jsFrame) {
   const { index } = position;
   const char = content[index];
@@ -1541,7 +1583,7 @@ function sourceLiteralEnd(content, position, extension, jsFrame) {
     if (regexCrossesSourceBoundary(content, position, extension, jsFrame, end)) return null;
     return end;
   }
-  if (extension === 'rb' && char === '`') return rubyBacktickEnd(content, position) ?? null;
+  if (extension === 'rb' && '/`'.includes(char)) return rubyAmbiguousDelimiterEnd(content, position);
   if (char !== '"' && char !== "'") return undefined;
   if (char === "'" && NARROW_SINGLE_QUOTE_EXTENSIONS.has(extension)) return index + narrowQuoteWidth(content, index);
   return escapedLiteralEnd(content, index, extension === 'rb' || extension === 'rs');
@@ -1557,10 +1599,12 @@ function advanceSourcePosition(content, position, end) {
   position.index = end;
 }
 
-function advanceRubyCode(content, index, frame, frames) {
-  const percent = rubyPercentFrame(content, index);
+function advanceRubyCode(content, position, frame, frames) {
+  const { index } = position;
+  const percent = rubyPercentFrame(content, position);
   if (percent !== undefined) {
-    frames.push({ ...percent, start: index, data: [] });
+    const commandOpener = frame === undefined && !percent.confirmed && rubyCommandPercentOpener(content, position);
+    frames.push({ ...percent, start: index, data: [], commandOpener });
     return index + percent.width;
   }
   if (frame === undefined) return undefined;
@@ -1622,7 +1666,7 @@ function nextLexicalSourcePosition(content, extension, js, position, frames, onC
     frames.push({ template: true, start: index, data: [] });
     return index + 1;
   }
-  const rubyNext = extension === 'rb' ? advanceRubyCode(content, index, frame, frames) : undefined;
+  const rubyNext = extension === 'rb' ? advanceRubyCode(content, position, frame, frames) : undefined;
   if (rubyNext !== undefined) return rubyNext;
   const rawEnd = rawLiteralEnd(content, index, extension);
   if (rawEnd !== undefined) {
