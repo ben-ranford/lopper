@@ -1,0 +1,28 @@
+name: Read-only protected seed readback
+on:
+  push:
+    branches: [proof/2080-readback-52410242212]
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ben-ranford/lopper
+          ref: 016d967cf15ee3dc373c25fe966053e0fbca7408
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authenticate retained artifacts using protected repository reader
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "016d967cf15ee3dc373c25fe966053e0fbca7408"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          python3 -E -S -B scripts/reuse_status_drain.py inspect-attempt --run-id 52401285063 --attempt 1
+          python3 -E -S -B scripts/reuse_status_drain.py inspect-attempt --run-id 52410242212 --attempt 1
