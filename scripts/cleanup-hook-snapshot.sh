@@ -235,6 +235,9 @@ fi
 managed_hook=$managed_dir/pre-commit
 [ -f "$managed_hook" ] && [ ! -L "$managed_hook" ] || exit 0
 hook_identity=$(file_identity "$managed_hook") || exit 0
+if [ "$guard_legacy" -eq 0 ]; then
+	hook_digest=$(hook_content_digest "$managed_hook") || exit 0
+fi
 LOPPER_CLEANUP_SOURCE_COMMON_DIR=$source_common_dir
 export LOPPER_CLEANUP_SOURCE_COMMON_DIR
 inventory=$(preflight_mktemp) || exit 0
@@ -260,4 +263,4 @@ if [ "$guard_legacy" -eq 1 ]; then
 	run_preflight_git python3 -B "$legacy_helper" cleanup-legacy --expected "$legacy_token" --identity "$hook_identity" || status=$?
 	case "$status" in 129|130|143) exit "$status" ;; *) exit 0 ;; esac
 fi
-claim_hook_snapshot "$managed_dir" "$hook_identity"
+claim_hook_snapshot "$managed_dir" "$hook_identity" "$hook_digest"

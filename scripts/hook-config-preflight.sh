@@ -52,6 +52,22 @@ file_identity() {
  esac
 }
 
+# Hash raw bytes on GNU/Git Bash and macOS, using stdin for path safety.
+hook_content_digest() {
+	content_path=$1
+	if command -v sha256sum >/dev/null 2>&1; then
+		digest=$(sha256sum -b <"$content_path") || return 1
+	else
+		digest=$(shasum -a 256 -b <"$content_path") || return 1
+	fi
+	digest=${digest%% *}
+	case "$digest" in
+		''|*[!0-9a-f]*) return 1 ;;
+		*) [ "${#digest}" -eq 64 ] || return 1 ;;
+	esac
+	printf '%s\n' "$digest"
+}
+
 restore_claimed_hook() {
 	[ -n "$claim_dir" ] || return 0
 	claimed_hook=$claim_dir/pre-commit
@@ -78,6 +94,7 @@ claim_hook_snapshot() (
 	managed_dir=$1
 	managed_hook=$managed_dir/pre-commit
 	hook_identity=$2
+	hook_digest=$3
 	claim_dir=
 	trap restore_claimed_hook EXIT
 	trap 'exit 129' HUP
@@ -90,13 +107,14 @@ claim_hook_snapshot() (
 		exit 0
 	fi
 	# Move one public entry into a private directory on the same filesystem.
-	# Verify the moved entry before unlinking it. A rename at the public path
-	# during inspection or cleanup cannot change the target of the unlink.
+	# Verify the moved entry and its audited contents before unlinking it.
+	# A rename at the public path cannot change the target of the unlink.
 	claim_dir=$(preflight_mktemp -d "$managed_dir/pre-commit.cleanup.XXXXXX") || exit 0
 	claimed_hook=$claim_dir/pre-commit
 	mv -f "$managed_hook" "$claim_dir" || exit 0
 	if [ -L "$claimed_hook" ] || [ ! -f "$claimed_hook" ] ||
-		[ "$(file_identity "$claimed_hook")" != "$hook_identity" ]; then
+		[ "$(file_identity "$claimed_hook")" != "$hook_identity" ] ||
+		[ "$(hook_content_digest "$claimed_hook")" != "$hook_digest" ]; then
 		echo "Retaining managed hook snapshot: path changed during inspection" >&2
 		exit 0
 	fi

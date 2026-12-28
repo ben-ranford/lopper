@@ -177,15 +177,16 @@ def config_lock(config, mode=0o600):
                 pass
 
 
-def legacy_cleanup_token(managed):
+def legacy_cleanup_audit(managed):
     if managed.is_symlink() or not managed.is_dir():
         raise RefreshError("expected a managed hook directory")
     digest = hashlib.sha256()
-    for file in (managed.parent / "config", managed / "pre-commit"):
-        info, contents = regular_contents(file)
+    config = regular_contents(managed.parent / "config")
+    hook = regular_contents(managed / "pre-commit")
+    for info, contents in (config, hook):
         digest.update(repr(stamp(info)).encode("ascii"))
         digest.update(hashlib.sha256(contents).digest())
-    return digest.hexdigest()
+    return digest.hexdigest(), hashlib.sha256(hook[1]).hexdigest()
 
 
 def cleanup_legacy(managed, expected, identity):
@@ -195,7 +196,8 @@ def cleanup_legacy(managed, expected, identity):
         output.close()
         if any(entry.name.startswith("snapshot-") for entry in managed.iterdir()):
             return
-        if legacy_cleanup_token(managed) != expected:
+        token, hook_digest = legacy_cleanup_audit(managed)
+        if token != expected:
             raise RefreshError("managed hook or Git config changed during cleanup")
         verify_active()
         verify_lock()
@@ -203,8 +205,8 @@ def cleanup_legacy(managed, expected, identity):
         # been claimed and checked. Both uninstall paths use the same routine.
         library = Path(__file__).with_name("hook-config-preflight.sh").resolve()
         completed = subprocess.run(
-            ["sh", "-ec", '. "$1"; claim_hook_snapshot "$2" "$3"', "cleanup-legacy",
-             library.as_posix(), managed.as_posix(), identity], stdin=subprocess.DEVNULL)
+            ["sh", "-ec", '. "$1"; claim_hook_snapshot "$2" "$3" "$4"', "cleanup-legacy",
+             library.as_posix(), managed.as_posix(), identity, hook_digest], stdin=subprocess.DEVNULL)
         if completed.returncode:
             return completed.returncode if completed.returncode > 0 else 128 - completed.returncode
         verify_active()
@@ -214,7 +216,8 @@ def cleanup_legacy(managed, expected, identity):
 def guard_legacy_cleanup(expected, identity):
     managed = common_directory() / "lopper-hooks"
     if expected is None:
-        print(legacy_cleanup_token(managed))
+        token, _ = legacy_cleanup_audit(managed)
+        print(token)
     else:
         if not identity:
             raise RefreshError("missing audited hook identity")
