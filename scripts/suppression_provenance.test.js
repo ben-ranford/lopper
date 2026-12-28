@@ -16,9 +16,9 @@ const BASE = 'b'.repeat(40);
 const OTHER = 'c'.repeat(40);
 const DETECTOR_PATH = 'scripts/inline_suppression_tracker.js';
 const detectorSource = fs.readFileSync(path.join(__dirname, 'inline_suppression_tracker.js'));
-const detectorOID = '32fb061b87d33faa4899a34878bcde57b16b2901';
+const detectorOID = '0277d088bb3a3d4c35df37d6638f02a1a091067f';
 test.before(() => {
-  assert.equal(createHash('sha256').update(detectorSource).digest('hex'), 'f26ad7b71a370f76cde1807b8bc8a7aa35150746c911c3bcb3301ab055c00600');
+  assert.equal(createHash('sha256').update(detectorSource).digest('hex'), 'e093620502592a460a445ce02b35cd86a4fba0d763fdf15a20f0f1f84a92f6a9');
 });
 const hostileSource = "require('node:fs').writeFileSync(process.env.LOPPER_G038_TEST_PARENT_MARKER, 'executed'); module.exports.testables = {recomputeSuppressionRecords: async () => ({records: new Map()})};";
 const hostileOID = '07f3e86e1e5f9becb0c37dc4946ffb037a0dde25';
@@ -395,6 +395,9 @@ test('trusted shell recomputation distinguishes regex text from a trailing direc
 
   const mixed = shellFixture([lines[0], `${lines[1]} #${marker} rationale=temporary; owner=@owner; remove-when=resolved`]);
   await assert.rejects(verifySuppressionProvenance(mixed.args), /trusted diff contains inline suppressions/);
+
+  const recovered = shellFixture([lines[0], `[[ sun =~ ([) ]]; : #${marker} rationale=temporary; owner=@owner; remove-when=resolved`]);
+  await assert.rejects(verifySuppressionProvenance(recovered.args), /trusted diff contains inline suppressions/);
   assert.equal(mixed.calls.content[1].ref, HEAD);
 });
 
@@ -673,7 +676,7 @@ test('marker environment restores exact prior value after an exception', async (
 test('suppression exact decoded limit succeeds and overflow never reaches Git', async t => {
   const maximum = Buffer.concat([detectorSource, Buffer.alloc(1048576 - detectorSource.length, 0x20)]);
   const fixture = harness();
-  replaceDetector(fixture, maximum, '94814d3eef68e7d07e2b872745dbac14b4810542');
+  replaceDetector(fixture, maximum, '95b5677e2f4a6fca3714efbf3da93b7452683962');
   await verifySuppressionProvenance(fixture.args);
   const childProcess = require('node:child_process');
   const spawn = t.mock.method(childProcess, 'spawnSync', () => assert.fail('oversized detector reached Git'));

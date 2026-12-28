@@ -25,6 +25,8 @@ func TestCIWorkflowSuspectScanDistinguishesShellRegexOperands(t *testing.T) {
 		{"logic and partial quoting", "build.bash", "", "[[ \"sun" + mark + "\" =~ (\"sun\")" + mark + " && ( moon != sun ) ]];" + mark + metadata, "", true},
 		{"classes and bracket members", "build.bash", "", "[[ \")" + mark + "\" =~ []()[:alpha:]]+" + mark + " ]]", "", false},
 		{"parameter and arithmetic expansion", "build.bash", "value=sun\n", "[[ \"sun2" + mark + "\" =~ (${value}$((1+1)))" + mark + " ]]", "", false},
+		{"malformed class before terminal boundary", "build.bash", "", `[[ sun =~ ([) ]]; : ` + mark + metadata, "", true},
+		{"comment in next command after malformed class", "build.bash", "[[ sun =~ ([) ]]\n", ": " + mark + metadata, "", true},
 		{"genuine same line comment", "build.bash", "", `[[ "sun` + mark + `" =~ (sun)` + mark + ` ]];` + mark + metadata, "", true},
 		{"real comment in command substitution", "build.bash", `[[ sun =~ ($(printf sun` + "\n", `: ` + mark + metadata, ")) ]]\n", true},
 		{"string equality", "build.bash", "", "[[ ( sun == sun )" + mark + metadata, "]]\n", true},

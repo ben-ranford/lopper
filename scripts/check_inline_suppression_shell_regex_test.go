@@ -27,6 +27,8 @@ func TestInlineSuppressionCheckDistinguishesShellRegexOperands(t *testing.T) {
 		`]]`,
 		"(printf '%s' sun)" + mark + metadata,
 		`printf '%s' '[[ =~ ]]' ` + mark + metadata,
+		`[[ sun =~ ([) ]]; : ` + mark + metadata,
+		`: ` + mark + metadata,
 	}
 	writeFile(t, filepath.Join(repo, filename), strings.Join(lines, "\n")+"\n")
 	testutil.RunGit(t, repo, "add", filename)
@@ -36,7 +38,7 @@ func TestInlineSuppressionCheckDistinguishesShellRegexOperands(t *testing.T) {
 		t.Fatalf("local checker failed: %v\n%s", err, output)
 	}
 	records := readSuppressionRecords(t, outputPath).Suppressions
-	want := []int{2, 7, 9, 10}
+	want := []int{2, 7, 9, 10, 11, 12}
 	if len(records) != len(want) {
 		t.Fatalf("got %d annotations, want %d: %s", len(records), len(want), output)
 	}

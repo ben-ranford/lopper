@@ -2236,7 +2236,7 @@ jobs:
                     (c == "$" && (next_char ~ /^[({]$/ || next_char == sprintf("%c", 39))) ||
                     (c ~ /^[<>]$/ && next_char == "(")
                 }
-                function shell_regex_width(s, i, frame,    c, next_char, pair) {
+                function shell_regex_width(s, i, frame,    c, next_char, pair, rest) {
                   c = substr(s, i, 1)
                   next_char = substr(s, i + 1, 1)
                   pair = c next_char
@@ -2250,6 +2250,16 @@ jobs:
                   if (shell_regex_uses_lexer(c, next_char)) {
                     if (shell_regex_class[frame] != "") shell_regex_class[frame] = "body"
                     return 0
+                  }
+                  # Recover only the terminal conditional boundary recognised by Bash and Zsh.
+                  if (shell_regex_class[frame] != "" && shell_regex_groups[frame] == 1 &&
+                      c == ")" && current_shell_dialect ~ /^(bash|sh|zsh)$/) {
+                    rest = substr(s, i + 1)
+                    if (match(rest, /^[ \t]+\]\]/) && shell_word_boundary(substr(rest, RLENGTH + 1, 1))) {
+                      shell_regex_groups[frame] = 0
+                      shell_regex_class[frame] = shell_regex_special[frame] = ""
+                      return 1
+                    }
                   }
                   if (shell_regex_class[frame] != "") return shell_regex_class_width(frame, c, next_char)
                   if (c == "[") shell_regex_class[frame] = "first"

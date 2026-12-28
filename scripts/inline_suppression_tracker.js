@@ -714,6 +714,20 @@ function advanceShellRegexOperand(content, index, frame, dialect, regexHashes) {
     return undefined;
   }
   if (char === '#') regexHashes.add(index);
+  // Bash and Zsh parse a final group closer before an explicit conditional
+  // terminator even when the regex's own bracket class is incomplete. That
+  // malformed regex may return a runtime error without ending the command.
+  // Only recover the established terminal boundary, not arbitrary class data.
+  if (frame.regexClass && frame.regexGroups === 1 && char === ')' &&
+      ['bash', 'sh', 'zsh'].includes(dialect)) {
+    const terminator = /^[ \t]+\]\]/.exec(content.slice(index + 1));
+    if (terminator && shellWordBoundary(content[index + 1 + terminator[0].length])) {
+      frame.regexGroups = 0;
+      frame.regexClass = undefined;
+      frame.regexClassSpecial = undefined;
+      return 1;
+    }
+  }
   if (frame.regexClass) return advanceShellRegexClass(content, index, frame);
   if (char === '[') frame.regexClass = 'first';
   else if (char === '(') frame.regexGroups += 1;

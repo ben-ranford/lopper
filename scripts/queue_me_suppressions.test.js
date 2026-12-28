@@ -391,6 +391,7 @@ test('shell conditional regex text stays data and genuine comments retain exact 
     ['build.bash', [`[[ "sun${hash}" =~ (sun)\\`, `${hash} ]]`, `[[ "sun${hash}" =\\`, `~ (sun)${hash} ]]`], []],
     ['build.bash', ['[\\', `[ "sun${hash}" =~ (sun)${hash} ]\\`, `];${directive}`], [3]],
     ['build.bash', [`[[ "sun ${hash}" =~ (sun ${hash}) ]]`, `[[ "sun`, `${hash}" =~ (sun`, `${hash}) ]]`], []],
+    ['build.bash', [`[[ sun =~ ([) ]]; : ${directive}`, `: ${directive}`], [1, 2]],
     ['build.bash', [`[[ "sun${hash}" =~ [[:alpha:]]+${hash} ]]`, `[[ ")${hash}" =~ []()]+${hash} ]]`, `[[ "]${hash}" =~ (\\])${hash} ]]`], []],
     ['build.bash', [`[[ "sun${hash}" =~ ("sun")${hash} && "moon${hash}" =~ (moon)${hash} ]]`, `[[ "sun moon${hash}" =~ (sun\\ moon)${hash} ]] ${directive}`], [2]],
     ['build.bash', [`value=sun`, `[[ "sun2${hash}" =~ ($(printf "%s" "\${value}")$((1+1)))${hash} ]]`, `[[ "sun${hash}" =~ ($(printf sun ${directive}`, `))${hash} ]]`], [3]],
