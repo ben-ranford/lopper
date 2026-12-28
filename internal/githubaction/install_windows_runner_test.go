@@ -50,6 +50,54 @@ func TestInstallScriptWindowsArchiveRuns(t *testing.T) {
 	}
 }
 
+func TestInstallScriptWindowsWithoutUnzip(t *testing.T) {
+	binary := nativeActionFixture(t)
+	for _, kind := range []string{"valid", "duplicate", "missing", "corrupt"} {
+		t.Run(kind, func(t *testing.T) {
+			fixture := windowsActionFixture(t)
+			initFile := filepath.Join(fixture.dir, "without-unzip.sh")
+			writeExecutable(t, initFile, `command() {
+  if [[ "$1" == -v && "$2" == unzip ]]; then return 1; fi
+  builtin command "$@"
+}
+unzip() { exit 97; }
+`)
+			fixture.env = append(fixture.env, "BASH_ENV="+initFile)
+			archive := filepath.Join(fixture.dir, "archive")
+			switch kind {
+			case "valid":
+				writeWindowsActionArchive(t, archive, binary, "lopper.exe")
+			case "duplicate":
+				root := "lopper_v1.8.12_windows_" + runtime.GOARCH + "/"
+				entries := []actionZIPEntry{{root + "lopper.exe", binary}, {root + "lopper.exe", binary}}
+				for _, hook := range windowsActionRuntimeHooks {
+					entries = append(entries, actionZIPEntry{root + "share/lopper/scripts/runtime/" + hook, []byte("hook")})
+				}
+				writeActionZIP(t, archive, entries)
+			case "missing":
+				writePartialWindowsActionArchive(t, archive, "loader.mjs")
+			case "corrupt":
+				if err := os.WriteFile(archive, []byte("invalid zip"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			output, err := fixture.run(t, "v1.8.12", "", false, "")
+			if kind == "valid" {
+				if err != nil {
+					t.Fatalf("install without unzip: %v\n%s", err, output)
+				}
+				assertWindowsInstalledAction(t, fixture)
+				return
+			}
+			if err == nil || !strings.Contains(output, "Downloaded ZIP") {
+				t.Fatalf("expected ZIP validation failure: %v\n%s", err, output)
+			}
+			assertReleaseRunnerClean(t, fixture.runner)
+			assertReleaseFileAbsent(t, fixture.pathFile)
+		})
+	}
+}
+
 func TestActionFixtureIgnoresEnvironmentOutputPath(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fixture"+filepath.Ext(actionBinaryName(runtime.GOOS)))
 	if err := os.WriteFile(binary, nativeActionFixture(t), 0o700); err != nil {
@@ -263,15 +311,14 @@ func TestInstallScriptRejectsUnsupportedPlatform(t *testing.T) {
 func windowsActionFixture(t *testing.T) releaseResponseFixture {
 	t.Helper()
 	fixture := newReleaseResponseFixture(t, []byte(`[{"tag_name":"v1.8.12"}]`))
-	unzip := strings.TrimSpace(runCommand(t, exec.Command("bash", "-c", "command -v unzip")))
-	writeExecutable(t, filepath.Join(fixture.dir, "bin", "unzip"), `#!/usr/bin/env bash
+	// Observe the staged files before the installer copies them, regardless of extractor.
+	find := strings.TrimSpace(runCommand(t, exec.Command("bash", "-c", "command -v find")))
+	writeExecutable(t, filepath.Join(fixture.dir, "bin", "find"), `#!/usr/bin/env bash
 set -euo pipefail
-"$FIXTURE_UNZIP" "$@"
-if [[ "$1" == -q ]]; then
-  find "${@: -1}" -type f ! -path "$2" -print | sort > "$FIXTURE_EXTRACTED"
-fi
+"$FIXTURE_FIND" "$1" -type f ! -name '*.zip' -print | sort > "$FIXTURE_EXTRACTED"
+exec "$FIXTURE_FIND" "$@"
 `)
-	fixture.env = append(fixture.env, "FIXTURE_UNZIP="+unzip, "FIXTURE_EXTRACTED="+filepath.Join(fixture.dir, "extracted"), "LOPPER_ACTION_OS=Windows_NT", "LOPPER_ACTION_ARCH="+runtime.GOARCH, "FIXTURE_OS=windows", "FIXTURE_ARCHIVE_EXTENSION=zip")
+	fixture.env = append(fixture.env, "FIXTURE_FIND="+find, "FIXTURE_EXTRACTED="+filepath.Join(fixture.dir, "extracted"), "LOPPER_ACTION_OS=Windows_NT", "LOPPER_ACTION_ARCH="+runtime.GOARCH, "FIXTURE_OS=windows", "FIXTURE_ARCHIVE_EXTENSION=zip")
 	if runtime.GOOS != "windows" {
 		// This models path routing only. Native Windows uses real Git Bash cygpath.
 		writeExecutable(t, filepath.Join(fixture.dir, "bin", "cygpath"), `#!/usr/bin/env bash

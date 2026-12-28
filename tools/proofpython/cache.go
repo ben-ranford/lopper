@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 )
 
-const requiredPythonVersion = "3.15.2"
+const requiredPythonVersion = "3.15.3"
 
 func cachedPython(runner, agent string) (string, error) {
 	if runner == "" {
