@@ -181,11 +181,11 @@ func assertTrustedWindowsProviderJob(t *testing.T, workflow workflowConfig, job 
 		t.Fatal("trusted bootstrap Go must be fixed independently of candidate go.mod")
 	}
 	trustedCheckout := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Checkout trusted Python provider O")
-	if trustedCheckout.With["ref"] != "51afd4c7f96a3b07ea865517cb2fd63a94c71eaf" || trustedCheckout.With["persist-credentials"] != "false" {
+	if trustedCheckout.With["ref"] != "3bd5dc2ec4e1c2e5f958fbce86fdfda4020e2ffe" || trustedCheckout.With["persist-credentials"] != "false" {
 		t.Fatal("provider checkout must bind the reviewed trusted O commit without persisted credentials")
 	}
 	setupPython := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Setup trusted cached Python")
-	if setupPython.Uses != "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97" || setupPython.With["python-version"] != "3.15.2" || setupPython.With["architecture"] != "x64" || setupPython.With["check-latest"] != "false" || setupPython.With["update-environment"] != "false" {
+	if setupPython.Uses != "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97" || setupPython.With["python-version"] != "3.15.3" || setupPython.With["architecture"] != "x64" || setupPython.With["check-latest"] != "false" || setupPython.With["update-environment"] != "false" {
 		t.Fatal("setup-python must use the pinned CPython x64 cache without latest lookup or environment mutation")
 	}
 	assertTrustedProviderPreflight(t, workflow)
