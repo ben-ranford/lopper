@@ -1293,7 +1293,7 @@ jobs:
           $go = $goCandidates[0].Source
           if (-not [System.IO.Path]::IsPathFullyQualified($go)) { throw 'Pinned bootstrap Go must resolve to an absolute executable' }
           $goVersion = (& $go version).Trim()
-          if ($LASTEXITCODE -ne 0 -or $goVersion -cne 'go version go1.27.4 windows/amd64') { throw "Unexpected bootstrap Go identity: $goVersion" }
+          if ($LASTEXITCODE -ne 0 -or $goVersion -cne 'go version go1.27.5 windows/amd64') { throw "Unexpected bootstrap Go identity: $goVersion" }
           $goRoot = Split-Path -Parent (Split-Path -Parent $go)
           $goHash = (Get-FileHash -LiteralPath $go -Algorithm SHA256).Hash.ToLowerInvariant()
           $agentCache = [Environment]::GetEnvironmentVariable('AGENT_TOOLSDIRECTORY', 'Process')
@@ -1381,7 +1381,7 @@ jobs:
           if ($null -eq $agentCache) { $agentCache = '' }
           Assert-TrustedProviderSource
           $bootstrapGoVersion = (& $env:TRUSTED_GO version).Trim()
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $env:TRUSTED_GO -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TRUSTED_GO_SHA256 -or $bootstrapGoVersion -cne 'go version go1.27.4 windows/amd64') { throw 'Pinned bootstrap Go identity mismatch before trusted invocation' }
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $env:TRUSTED_GO -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TRUSTED_GO_SHA256 -or $bootstrapGoVersion -cne 'go version go1.27.5 windows/amd64') { throw 'Pinned bootstrap Go identity mismatch before trusted invocation' }
           $result = $null; $bootstrapExit = $null
           try {
             # Literal O is freshly authenticated immediately before the completed-cache check and bootstrap.
