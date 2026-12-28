@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ben-ranford/lopper/internal/testutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -474,18 +475,33 @@ func TestInstallScriptWritesMultilineGitHubOutputSafely(t *testing.T) {
 	writeExecutable(t, filepath.Join(binDir, "curl"), `#!/usr/bin/env bash
 set -euo pipefail
 output=""
+url=""
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     -o)
       shift
       output="${1:-}"
       ;;
+    http://*|https://*)
+      url="$1"
+      ;;
   esac
   shift || true
 done
-if [[ -n "$output" ]]; then
-  printf 'archive' > "$output"
+if [[ -z "$output" ]]; then
+  exit 0
 fi
+if [[ "$url" == */SHA256SUMS ]]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(printf 'archive' | sha256sum | awk 'NR == 1 { print $1 }')"
+  else
+    digest="$(printf 'archive' | shasum -a 256 | awk 'NR == 1 { print $1 }')"
+  fi
+  printf '%s  lopper_v1.6.1_linux_amd64.tar.gz\n' "$digest" > "$output"
+  printf '200'
+  exit 0
+fi
+printf 'archive' > "$output"
 `)
 	writeExecutable(t, filepath.Join(binDir, "tar"), `#!/usr/bin/env bash
 set -euo pipefail
@@ -614,6 +630,7 @@ func TestInstallScriptRejectsUnsafeVersion(t *testing.T) {
 func TestActionScriptsAvoidEval(t *testing.T) {
 	root := repoRoot(t)
 	for _, rel := range []string{
+		filepath.Join("scripts", "github-action", "common.sh"),
 		filepath.Join("scripts", "github-action", "install-lopper.sh"),
 		filepath.Join("scripts", "github-action", "run-lopper.sh"),
 	} {
@@ -697,18 +714,14 @@ func writeStubLopper(t *testing.T, argsFile string) string {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lopper-stub")
 	content := "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\0' \"$@\" > \"$LOPPER_ARGS_FILE\"\n"
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatalf("write stub lopper: %v", err)
-	}
+	testutil.MustInstallFile(t, path, content, 0o755)
 	t.Setenv("LOPPER_ARGS_FILE", argsFile)
 	return path
 }
 
 func writeExecutable(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatalf("write executable %s: %v", path, err)
-	}
+	testutil.MustInstallFile(t, path, content, 0o755)
 }
 
 func runLopperScript(t *testing.T, env []string) []string {

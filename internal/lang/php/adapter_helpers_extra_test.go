@@ -577,15 +577,17 @@ func TestParsePHPImportsBoundsMalformedUseScan(t *testing.T) {
 	for i := 0; i < 2500; i++ {
 		content.WriteString("use Vendor\\Package\\Missing")
 	}
-	content.WriteString("\nuse Vendor\\Package\\Client;\n")
+	content.WriteByte('\n')
+	nextUse := content.Len()
+	content.WriteString("use Vendor\\Package\\Client;\n")
 
-	start := time.Now()
-	parsed := parsePHPImports([]byte(content.String()), "malformed-use.php", resolver)
-	elapsed := time.Since(start)
-
-	if elapsed > time.Second {
-		t.Fatalf("expected malformed use scan to stay bounded, took %s", elapsed)
+	text := content.String()
+	_, resume, valid := scanPHPUseStatementAt(text, len(helpersPHPHeader))
+	if valid || resume != nextUse {
+		t.Fatalf("expected malformed use scan to resume at the next declaration (%d), got offset %d, valid=%t", nextUse, resume, valid)
 	}
+
+	parsed := parsePHPImports([]byte(text), "malformed-use.php", resolver)
 	if parsed.unresolvedCount != 0 {
 		t.Fatalf(helpersUnexpectedUnresolvedFmt, parsed.unresolvedCount)
 	}
@@ -1011,7 +1013,7 @@ func scanVendorLibRepo(t *testing.T, repo string, namespaceToDep map[string]stri
 	return scan
 }
 
-func assertIncompleteScanWarning(t *testing.T, scan scanResult, reason string, warning string) {
+func assertIncompleteScanWarning(t *testing.T, scan scanResult, reason, warning string) {
 	t.Helper()
 	if !usageIncompleteForTest(t, scan) {
 		t.Fatalf("expected %s to mark scan usage incomplete", reason)
@@ -2750,7 +2752,7 @@ func TestLoadComposerLockMappingsSkipsInvalidEntries(t *testing.T) {
 	}
 }
 
-func hasNamespaceDependencyMapping(namespaceToDep map[string]string, namespaceFragment string, dependency string) bool {
+func hasNamespaceDependencyMapping(namespaceToDep map[string]string, namespaceFragment, dependency string) bool {
 	for namespace, current := range namespaceToDep {
 		if strings.Contains(namespace, namespaceFragment) && current == dependency {
 			return true

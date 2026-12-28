@@ -30,6 +30,11 @@ type ImportBinding struct {
 	LocalName  string
 	Kind       ImportKind
 	Location   report.Location
+
+	moduleScope      bool
+	declarationID    uintptr
+	initializerEnd   uint32
+	initializerScope uintptr
 }
 
 type ReExportBinding struct {
@@ -40,12 +45,13 @@ type ReExportBinding struct {
 }
 
 type FileScan struct {
-	Path             string
-	Imports          []ImportBinding
-	UncertainImports []report.ImportUse
-	ReExports        []ReExportBinding
-	IdentifierUsage  map[string]int
-	NamespaceUsage   map[string]map[string]int
+	Path                  string
+	Imports               []ImportBinding
+	UncertainImports      []report.ImportUse
+	ReExports             []ReExportBinding
+	IdentifierUsage       map[string]int
+	NamespaceUsage        map[string]map[string]int
+	importUsageByLocation map[report.Location]importBindingUsage
 }
 
 type ScanResult struct {
@@ -133,15 +139,12 @@ func ScanRepoWithExcludedPaths(ctx context.Context, repoPath string, excludedPat
 func analyzeFile(tree *sitter.Tree, content []byte, relPath string) FileScan {
 	imports, uncertainImports := collectImportBindings(tree, content, relPath)
 	reExports := collectReExportBindings(tree, content, relPath, imports)
-	identifierUsage := collectIdentifierUsage(tree, content)
-	namespaceUsage := collectNamespaceUsage(tree, content)
-
-	return FileScan{
+	file := FileScan{
 		Path:             relPath,
 		Imports:          imports,
 		UncertainImports: uncertainImports,
 		ReExports:        reExports,
-		IdentifierUsage:  identifierUsage,
-		NamespaceUsage:   namespaceUsage,
 	}
+	collectImportUsage(tree, content, &file)
+	return file
 }

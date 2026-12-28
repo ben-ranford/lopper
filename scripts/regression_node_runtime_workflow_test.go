@@ -20,7 +20,10 @@ func TestRegressionNodeRuntimeWorkflow(t *testing.T) {
 		}
 		assertWorkflowStepOrder(t, job, "Setup Go", "Setup regression proof Node", "Provision restricted regression proof runtime", last)
 		setup := workflowStepByName(t, workflow.Jobs, jobName, "Setup regression proof Node")
-		if setup.Uses != "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020" || setup.With["node-version"] != "24" || setup.With["package-manager-cache"] != "false" || setup.If != "" {
+		if version := setup.With["node-version"]; version != "26" {
+			t.Fatalf("%s regression proof Node version = %q, want 26", jobName, version)
+		}
+		if setup.Uses != "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020" || setup.With["package-manager-cache"] != "false" || setup.If != "" {
 			t.Fatal("every native/ACT runner must provision the pinned Node action without repository cache inputs")
 		}
 		provision := workflowStepByName(t, workflow.Jobs, jobName, "Provision restricted regression proof runtime")
@@ -92,7 +95,7 @@ func regressionNodeRuntimePlatformFixture(t *testing.T, name string, windows boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeRoot := "cache/node/24/arm64"
+	nodeRoot := "cache/node/26/arm64"
 	nodePath, npmPath, goName := nodeRoot+"/bin/node", nodeRoot+"/lib/node_modules/npm", "go"
 	if windows {
 		nodePath, npmPath, goName = nodeRoot+"/node.exe", nodeRoot+"/node_modules/npm", "go.exe"
@@ -101,9 +104,9 @@ func regressionNodeRuntimePlatformFixture(t *testing.T, name string, windows boo
 	if name == "node escape" {
 		nodePath = "outside/node"
 	}
-	version := "v24.12.0"
+	version := "v26.0.0"
 	if name == "wrong version" {
-		version = "v26.0.0"
+		version = "v24.12.0"
 	}
 	writeFixtureFile(t, root, nodePath, version)
 	writeFixtureFile(t, root, "go/bin/"+goName, "trusted Go fixture")
@@ -115,8 +118,8 @@ func regressionNodeRuntimePlatformFixture(t *testing.T, name string, windows boo
 	if name == "existing destination" {
 		writeFixtureFile(t, root, "go/bin/"+filepath.Base(nodePath), "do not replace\n")
 	}
-	writeFixtureFile(t, root, "node.exe", "v24.12.0")
-	writeFixtureFile(t, root, "node", "v24.12.0")
+	writeFixtureFile(t, root, "node.exe", "v26.0.0")
+	writeFixtureFile(t, root, "node", "v26.0.0")
 	launcher := filepath.Join(root, "go/bin/"+goName)
 	if name == "launcher selects toolchain" {
 		writeFixtureFile(t, root, "launcher/"+goName, "launcher fixture")
@@ -139,7 +142,7 @@ func replaceRuntimeNpmWithEscape(t *testing.T, root, npmPath string) {
 
 func assertProvisionedNodeRuntime(t *testing.T, root string, output []byte, err error) {
 	t.Helper()
-	if err != nil || !strings.Contains(string(output), "Provisioned Node v24.12.0, npm 11.0.0") {
+	if err != nil || !strings.Contains(string(output), "Provisioned Node v26.0.0, npm 11.0.0") {
 		t.Fatalf("provision valid runtime: %v\n%s", err, output)
 	}
 	npm := filepath.Join(root, "go/bin/node_modules/npm/bin/npm-cli.js")

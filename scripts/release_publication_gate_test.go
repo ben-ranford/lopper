@@ -12,7 +12,7 @@ import (
 )
 
 func TestReleaseSonarEvidence(t *testing.T) {
-	successes := []string{"success", "analysis-delayed", "analysis-empty-delayed", "ce-main-success", "ce-pr-failed", "ce-pr-canceled", "ce-other-branch-failed", "ce-other-branch-canceled", "activity-old-failure", "activity-pr-failure", "activity-pr-canceled", "activity-other-branch-failed", "activity-other-branch-canceled", "historical", "next-page"}
+	successes := []string{"success", "analysis-delayed", "analysis-empty-delayed", "ce-main-success", "ce-pr-failed", "ce-pr-canceled", "ce-other-branch-failed", "ce-other-branch-canceled", "activity-old-failure", "activity-pr-failure", "activity-pr-canceled", "activity-other-branch-failed", "activity-other-branch-canceled", "historical", "history-rollover", "next-page"}
 	for _, scenario := range []string{
 		"success", "ce-main-success", "ce-pr-failed", "ce-pr-canceled", "ce-other-branch-failed", "ce-other-branch-canceled",
 		"analysis-delayed", "analysis-empty-delayed", "analysis-never-ready",
@@ -24,7 +24,7 @@ func TestReleaseSonarEvidence(t *testing.T) {
 		"missing", "stale", "moving", "failed", "pending", "cancelled", "timeout", "api-error", "issues", "accepted", "false-positive", "dispositions-api-error", "dispositions-malformed", "hotspots", "gate-failed", "malformed", "invalid-sha",
 		"hotspots-reviewed-safe", "hotspots-reviewed-fixed", "hotspots-missing-total", "hotspots-missing-items", "hotspots-api-error",
 		"gate-ignored", "gate-ignored-missing", "gate-ignored-null", "gate-ignored-string",
-		"historical", "next-page", "history-missing", "history-issues", "history-accepted", "history-false-positive", "history-missing-disposition", "history-hotspots", "history-wrong-date", "history-api-error", "history-current-issues", "history-current-accepted", "history-current-false-positive", "history-current-hotspots", "history-gate-failed", "history-moving",
+		"historical", "history-rollover", "next-page", "history-missing", "history-issues", "history-accepted", "history-false-positive", "history-missing-disposition", "history-hotspots", "history-wrong-date", "history-api-error", "history-current-issues", "history-current-accepted", "history-current-false-positive", "history-current-hotspots", "history-gate-failed", "history-moving",
 		"history-current-hotspots-reviewed-safe", "history-gate-ignored",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -33,6 +33,8 @@ func TestReleaseSonarEvidence(t *testing.T) {
 			mock := `#!/usr/bin/env bash
 set -eu
 if [[ "$*" != *'ce/activity?'* && "$*" == *'--user'* ]]; then exit 24; fi
+analysis_date=2026-09-23T00:00:00+0000
+if [[ "$SCENARIO" == history-rollover ]]; then analysis_date=2026-09-23T23:59:59+0000; fi
 case "$*" in
  *ce/activity*)
   [[ "$*" == *'--user test-sonar-token:'* ]] || exit 24
@@ -82,7 +84,7 @@ case "$*" in
     latest=newer
     if [[ "$SCENARIO" == history-moving && -f "$STATE" ]]; then latest=changed; fi
     touch "$STATE"
-    printf '{"analyses":[{"key":"%s","revision":"newer"},{"key":"analysis","revision":"%s","date":"2026-09-23T00:00:00+0000"}]}' "$latest" "$SOURCE_SHA" ;;
+    printf '{"analyses":[{"key":"%s","revision":"newer"},{"key":"analysis","revision":"%s","date":"%s"}]}' "$latest" "$SOURCE_SHA" "$analysis_date" ;;
    next-page)
     if [[ "$*" == *'&p=1'* ]]; then
       echo '{"paging":{"total":501},"analyses":[{"key":"newer","revision":"newer"}]}'
@@ -103,13 +105,15 @@ case "$*" in
   esac ;;
  *measures/search_history*)
   case "$SCENARIO" in
-   historical|history-*)
-    [[ "$*" == *'&to=2026-09-23T00%3A00%3A01Z&'* ]] || { echo "exclusive upper bound does not include the exact analysis timestamp: $*" >&2; exit 23; } ;;
+   history-rollover) bounds='&from=2026-09-23T23%3A59%3A59%2B0000&to=2026-09-24T00%3A00%3A00%2B0000&' ;;
+   historical|history-*|next-page) bounds='&from=2026-09-23T00%3A00%3A00%2B0000&to=2026-09-23T00%3A00%3A01%2B0000&' ;;
+   *) exit 23 ;;
   esac
+  [[ "$*" == *"$bounds"* ]] || { echo "expected encoded historical bounds $bounds in: $*" >&2; exit 23; }
   [[ "$SCENARIO" != history-api-error ]] || exit 22
   [[ "$SCENARIO" != history-missing ]] || { echo '{"measures":[]}'; exit; }
   [[ "$*" == *'metrics=violations,accepted_issues,false_positive_issues,security_hotspots&'* ]] || exit 23
-  issues=0; accepted=0; false_positive=0; hotspots=0; date=2026-09-23T00:00:00+0000
+  issues=0; accepted=0; false_positive=0; hotspots=0; date=$analysis_date
   [[ "$SCENARIO" != history-issues ]] || issues=1
   [[ "$SCENARIO" != history-accepted ]] || accepted=1
   [[ "$SCENARIO" != history-false-positive ]] || false_positive=1
@@ -182,21 +186,15 @@ case "$*" in
  *) exit 1 ;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(mock), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "date"), []byte("#!/usr/bin/env bash\necho 1790726400\n"), 0700); err != nil {
-				t.Fatal(err)
-			}
+			writeFileMode(t, filepath.Join(dir, "curl"), mock, 0o700)
+			writeFileMode(t, filepath.Join(dir, "date"), "#!/usr/bin/env bash\necho 1790726400\n", 0o700)
 			sleepMock := `#!/usr/bin/env bash
 set -eu
 [[ "$*" == 15 ]] || exit 23
 printf 'wait\n' >> "$STATE.waits"
 [[ "$SCENARIO" == analysis-never-ready ]] || touch "$STATE.ready"
 `
-			if err := os.WriteFile(filepath.Join(dir, "sleep"), []byte(sleepMock), 0700); err != nil {
-				t.Fatal(err)
-			}
+			writeFileMode(t, filepath.Join(dir, "sleep"), sleepMock, 0o700)
 			sha := strings.Repeat("a", 40)
 			if scenario == "invalid-sha" {
 				sha = "main"
@@ -251,9 +249,7 @@ func TestReleaseSonarPollingDeadline(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			dir := t.TempDir()
 			mock := "#!/usr/bin/env bash\nset -eu\nwhile [[ $# -gt 0 ]]; do\nif [[ $1 == --max-time ]]; then [[ $2 -gt 0 && $2 -le 3 ]] || exit 23; echo capped-request; exit 0; fi\nshift\ndone\nexit 24\n"
-			if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(mock), 0700); err != nil {
-				t.Fatal(err)
-			}
+			writeFileMode(t, filepath.Join(dir, "curl"), mock, 0o700)
 			cmd := exec.Command("bash", "-c", functions+"\n"+scenario.command)
 			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "SOURCE_SHA="+strings.Repeat("a", 40), "SONAR_TOKEN=test-token")
 			output, err := cmd.CombinedOutput()
@@ -304,7 +300,16 @@ func TestDockerPublicationPermissions(t *testing.T) {
 	if len(workflow.Permissions) != 1 || workflow.Permissions["contents"] != "read" {
 		t.Fatal("Docker workflow must default to read-only contents")
 	}
-	assertWorkflowJobPermissions(t, workflowJobByName(t, workflow.Jobs, "build-and-push"), "Docker publisher", map[string]string{"contents": "read", "packages": "write"})
+	assertWorkflowJobPermissions(t, workflowJobByName(t, workflow.Jobs, "build-and-push"), "Docker publisher", map[string]string{
+		"attestations": "write",
+		"contents":     "read",
+		"id-token":     "write",
+		"packages":     "write",
+	})
+	attestImage := workflowStepByName(t, workflow.Jobs, "build-and-push", "Attest GHCR image")
+	if attestImage.Uses != "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" || attestImage.With["push-to-registry"] != "true" || attestImage.With["subject-digest"] != "${{ steps.push.outputs.digest }}" || attestImage.With["predicate-type"] != "https://slsa.dev/provenance/v1" || attestImage.With["predicate-path"] != "${{ runner.temp }}/lopper-release-provenance.json" {
+		t.Fatalf("docker GHCR attestation = %#v", attestImage)
+	}
 	assertWorkflowJobPermissions(t, workflowJobByName(t, workflow.Jobs, "verify-publication-source"), "Docker source gate", map[string]string{"contents": "read"})
 }
 

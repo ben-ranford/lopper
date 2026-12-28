@@ -10,7 +10,6 @@ import (
 	"github.com/ben-ranford/lopper/internal/language"
 	"github.com/ben-ranford/lopper/internal/report"
 	"github.com/ben-ranford/lopper/internal/testutil"
-	"github.com/ben-ranford/lopper/internal/thresholds"
 )
 
 const pkgLodashProvenance = "pkg:lodash"
@@ -145,13 +144,6 @@ func testJSDependencyResolutionGuardsRejectInvalidPaths(t *testing.T) {
 	}); got != "" {
 		t.Fatalf("expected empty resolution for importer outside repo root, got %q", got)
 	}
-
-	if !isPathWithin(filepath.Join(repo, "sub", "a.js"), repo) {
-		t.Fatalf("expected file under repo to be within root")
-	}
-	if isPathWithin(filepath.Dir(repo), repo) {
-		t.Fatalf("expected parent directory to be outside root")
-	}
 }
 
 func testJSDependencyUsageWarningsIncludeWildcardNotes(t *testing.T) {
@@ -187,17 +179,6 @@ func TestResolveSurfaceWarningsBranches(t *testing.T) {
 	joined := strings.Join(warnings, "\n")
 	if !strings.Contains(joined, "wildcard re-exports") {
 		t.Fatalf("expected wildcard warning, got %#v", warnings)
-	}
-}
-
-func TestBuildTopDependenciesNoResolvedDependencies(t *testing.T) {
-	repo := t.TempDir()
-	reports, warnings := buildTopDependencies(repo, ScanResult{}, 5, "", thresholds.Defaults().MinUsagePercentForRecommendations, report.DefaultRemovalCandidateWeights(), false)
-	if len(reports) != 0 {
-		t.Fatalf("expected nil reports when no dependencies are discovered, got %#v", reports)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("did not expect warnings from empty scan result, got %#v", warnings)
 	}
 }
 

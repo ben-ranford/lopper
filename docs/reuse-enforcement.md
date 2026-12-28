@@ -122,8 +122,10 @@ Native `APPROVED` state alone does not establish this explicit agent signoff.
 
 Review is required only when the prospective merge changes policy paths:
 the baseline; duplication script, policy and indexer; helper CLI/rules/catalog;
+the PR metadata validator and its metadata package;
 combined runner, event driver and review validator; Makefile and Go build
-configuration; all `.github` files; local action definitions; checkout
+configuration; all `.github` files; the benchmark gate and transition
+verifier; local action definitions; checkout
 attributes at any depth; and root, `.github` or `docs` CODEOWNERS. A diff with
 rename detection disabled includes deletions and both sides of renames. The
 historical global CODEOWNERS file is not changed or activated by this design.
@@ -234,6 +236,67 @@ its original event, analyze that exact group pair, and require aggregate policy
 authorization. Candidate group YAML and constituent PR signoffs are not trusted
 substitutes. Live group proof remains an explicit future adoption prerequisite.
 
+## Scheduled status writer preparation
+
+The read-only rehearsal for #2080 runs hourly at minute 37 UTC on protected
+`main`. The activation ID stays blank and both scheduled jobs have read-only
+status permissions. The event-driven controller continues to publish statuses.
+
+### Read-only rehearsal
+
+On each first scheduled attempt the writer runs its seed step, uploads an empty
+manifest and a cursor at zero, and uploads a recovery copy of that exact manifest.
+The apply step is explicitly skipped. Record the scheduled run and attempt,
+the immutable workflow revision, the artifact IDs and expiry dates, and
+the terminal job metadata showing that apply was skipped. GitHub can record
+the skip with an empty start time or matching start and completion times.
+For a fresh seed, use the next hourly run. A manual rerun cannot create a seed
+and can remove artifacts from the previous attempt.
+Use the read-only `inspect-attempt` command for the selected attempt from protected
+source to verify the primary and recovery artifacts against provider evidence.
+Confirm a later protected attempt can read the retained evidence. Each seed
+records its own run ID. Before enabling any status writes, verify that the
+selected seed is still the latest one and that the writer accepts the retained history.
+
+### Journal custody
+
+The active writer records its exact batch before it can send a status. It keeps
+the primary manifest for two days and a recovery copy for 30 days, subject to
+repository retention policy. The copy keeps the original artifact ID so a
+retained receipt still binds to that write. An authenticated terminal writer
+receipt advances the cursor even when the separate proof job fails. Failure
+before sending leaves the item eligible for another attempt. An uncertain send
+holds its head until authenticated status history confirms the exact operation.
+
+Each plan checks a bounded, rotating set of held heads. Those heads do not use
+any slots in the unrelated pull request selection. An unavailable or inconclusive
+history keeps the affected head on hold. An exhausted journal bound or loss of
+all retained copies for an attempt that may have applied stops the writer. A
+missing artifact alone cannot prove that no request was sent.
+
+### Admission and writer cutover
+
+Review admission separately before granting the job write permission. The
+`queue-me` controller checks the live pair, review and suppression evidence
+through `scripts/queue_me_reuse.py` in its normal audit and again before the
+guarded merge. The current bridge does not read the scheduled status journal.
+It needs a read-only journal check for the exact head at both boundaries.
+Verify that unresolved writes and unavailable custody hold admission, and that
+unrelated heads can advance. Keep the required status context in force. The
+native status API has no conditional write using the previous status ID. Branch
+protection sees the latest commit status. Review any other allowed route to
+merge to ensure it also checks custody in the activated configuration.
+
+During cutover, pin the authenticated seed run ID in the protected workflow and
+move status write authority from the three event controller jobs
+(`invalidate-base`, `prepare`, and `publish`) to the serialized job. Existing
+runs keep their original permissions. Check that all older write-capable
+attempts are terminal before giving the new job write permission. Verify actual
+scheduled displacement, cursor advance after a terminal writer, and recovery
+from the retained copy in hosted evidence. If the provider does not give enough
+step evidence to prove that a displaced attempt never applied, hold pending
+review of the protected journal.
+
 ## Trusted suppression caller
 
 The controller also invokes the separate #1606 adapter from #1770 in a read-only
@@ -242,10 +305,10 @@ installed on protected `main`. Candidate files and artifacts are data; the adapt
 base detector are trusted executable source. The publisher requires both the
 reuse analysis and suppression jobs to succeed, with matching exact revisions.
 
-CI exports its upload step's artifact ID in the name of a small dependent job,
-`suppression-artifact-<id>`. This is an untrusted locator transported by GitHub's
-current-attempt job metadata, not a claim that candidate CI code is trusted.
-The caller requires a unique completed successful locator job, validates the
+The `suppression-evidence` job keeps the same display name across CI runs.
+Its successful `suppression-artifact-<id>` validation step carries the upload
+step's artifact ID in GitHub's job metadata. Earlier runs carry the ID in the
+job name. The caller requires a unique successful locator, validates the
 artifact through the adapter, and independently scans the diff using the
 protected-base detector. The artifact's run, attempt time window, head,
 repository identities, digest, size and explicit zero-record schema must match.
@@ -279,8 +342,13 @@ base tracker and producer script are all included in the scoped review paths.
 This proves only the protected detector's recognized suppression markers on
 changed lines. It does not prove absence on unchanged files, in the prospective
 merged tree, or for ShellCheck directives. The separate queue audit owns that
-broader policy. Missing fork associations fail closed and remain a live proof
-case. [#1606 closed](https://github.com/ben-ranford/lopper/issues/1606#issuecomment-5971166507)
+broader policy. If GitHub omits a fork CI run's PR association, the reuse
+controller and suppression verifier require the run's recorded local reusable
+workflow to identify the PR merge ref and its immutable merge commit. The commit
+must have the current base and head as its ordered parents, and both CI workflow
+files must match protected policy at the head and merge. Missing or inconsistent
+evidence still fails closed. The queue audit still requires its own recorded
+associations. [#1606 closed](https://github.com/ben-ranford/lopper/issues/1606#issuecomment-5971166507)
 on recorded late-CI completion and protected artifact-provenance evidence. That
 issue-specific result does not close #1612 or establish automatic queue recovery.
 The pending-CI handling in #1817 and the terminal-CI preparation and historical

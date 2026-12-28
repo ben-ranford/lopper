@@ -521,117 +521,6 @@ func TestJSAdapterHelperBranches(t *testing.T) {
 	}
 }
 
-func TestListDependenciesMissingAndBuiltinFiltering(t *testing.T) {
-	repo := t.TempDir()
-	if err := os.WriteFile(filepath.Join(repo, testIndexJS), []byte(""), 0o600); err != nil {
-		t.Fatalf("write index.js: %v", err)
-	}
-	scan := ScanResult{
-		Files: []FileScan{
-			{
-				Path: testIndexJS,
-				Imports: []ImportBinding{
-					{Module: "left-pad", ExportName: "default", LocalName: "leftPad", Kind: ImportDefault},
-					{Module: "node:fs", ExportName: "default", LocalName: "fs", Kind: ImportDefault},
-				},
-			},
-		},
-	}
-	deps, roots, warnings := listDependencies(repo, scan)
-	if len(deps) != 0 {
-		t.Fatalf("expected no existing dependencies, got %#v", deps)
-	}
-	if len(roots) != 0 {
-		t.Fatalf("expected no dependency roots, got %#v", roots)
-	}
-	if len(warnings) == 0 || !strings.Contains(warnings[0], "dependency not found") {
-		t.Fatalf("expected missing dependency warning, got %#v", warnings)
-	}
-}
-
-func TestListDependenciesNestedWorkspaceNodeModules(t *testing.T) {
-	repo := t.TempDir()
-	appDir := filepath.Join(repo, "apps", "api")
-	assertWorkspaceExpressRoot(t, repo, appDir, appDir)
-}
-
-func TestListDependenciesHoistedNodeModulesFromWorkspace(t *testing.T) {
-	repo := t.TempDir()
-	appDir := filepath.Join(repo, "apps", "api")
-	assertWorkspaceExpressRoot(t, repo, appDir, repo)
-}
-
-func assertWorkspaceExpressRoot(t *testing.T, repo, appDir, installRoot string) {
-	t.Helper()
-	srcFile := filepath.Join(appDir, "src", testIndexJS)
-	if err := os.MkdirAll(filepath.Dir(srcFile), 0o755); err != nil {
-		t.Fatalf("mkdir src: %v", err)
-	}
-	if err := os.WriteFile(srcFile, []byte(""), 0o600); err != nil {
-		t.Fatalf("write source: %v", err)
-	}
-	if err := writeDependency(installRoot, "express", testModuleExportsStub); err != nil {
-		t.Fatalf("write express dependency: %v", err)
-	}
-
-	scan := ScanResult{
-		Files: []FileScan{
-			{
-				Path: filepath.Join("apps", "api", "src", testIndexJS),
-				Imports: []ImportBinding{
-					{Module: "express", ExportName: "default", LocalName: "express", Kind: ImportDefault},
-				},
-			},
-		},
-	}
-
-	deps, roots, warnings := listDependencies(repo, scan)
-	if len(warnings) != 0 {
-		t.Fatalf("expected no missing dependency warning, got %#v", warnings)
-	}
-	if len(deps) != 1 || deps[0] != "express" {
-		t.Fatalf("expected express dependency, got %#v", deps)
-	}
-	if got := roots["express"]; got != filepath.Join(installRoot, "node_modules", "express") {
-		t.Fatalf("unexpected resolved dependency root: %q", got)
-	}
-}
-
-func TestListDependenciesWarnsWhenDependencyHasMultipleRoots(t *testing.T) {
-	repo := t.TempDir()
-	apiDir := filepath.Join(repo, "apps", "api")
-	webDir := filepath.Join(repo, "apps", "web")
-
-	if err := writeDependency(apiDir, "express", testModuleExportsStub); err != nil {
-		t.Fatalf("write api express dependency: %v", err)
-	}
-	if err := writeDependency(webDir, "express", testModuleExportsStub); err != nil {
-		t.Fatalf("write web express dependency: %v", err)
-	}
-
-	scan := ScanResult{
-		Files: []FileScan{
-			{
-				Path: filepath.Join("apps", "api", "src", testIndexJS),
-				Imports: []ImportBinding{
-					{Module: "express", ExportName: "default", LocalName: "express", Kind: ImportDefault},
-				},
-			},
-			{
-				Path: filepath.Join("apps", "web", "src", testIndexJS),
-				Imports: []ImportBinding{
-					{Module: "express", ExportName: "default", LocalName: "express", Kind: ImportDefault},
-				},
-			},
-		},
-	}
-	_, _, warnings := listDependencies(repo, scan)
-	joined := strings.Join(warnings, "\n")
-	if !strings.Contains(joined, "dependency resolves to multiple node_modules roots: express") {
-		t.Fatalf("expected multi-root warning, got %#v", warnings)
-	}
-}
-
 func TestAdapterAnalyseDependencyWarnsWhenMultipleRootsAreResolved(t *testing.T) {
 	repo := t.TempDir()
 	apiDir := filepath.Join(repo, "apps", "api")
@@ -672,7 +561,7 @@ func writeDependency(repo, name, entrypoint string) error {
 	return os.WriteFile(filepath.Join(depDir, testIndexJS), []byte(entrypoint), 0o644)
 }
 
-func mustWritePackage(t *testing.T, root string, pkgJSON string) {
+func mustWritePackage(t *testing.T, root, pkgJSON string) {
 	t.Helper()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", root, err)

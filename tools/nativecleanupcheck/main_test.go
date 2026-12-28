@@ -10,7 +10,23 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ben-ranford/lopper/internal/testutil"
 )
+
+func TestFixtureSourcesExistInCheckout(t *testing.T) {
+	for _, relative := range sourcePaths {
+		path := filepath.Join("..", "..", filepath.FromSlash(relative))
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Errorf("fixture source %s: %v", relative, err)
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			t.Errorf("fixture source %s is not a regular file", relative)
+		}
+	}
+}
 
 func passingStream(t *testing.T) []byte {
 	t.Helper()
@@ -200,9 +216,7 @@ func TestCustodyBeforeExecutionAndManifestParsing(t *testing.T) {
 	manifest := filepath.Join(root, "custody.json")
 	marker := filepath.Join(root, "executed")
 	sentinel := []byte("#!/bin/sh\ntouch " + marker + "\n")
-	if err := os.WriteFile(verifier, sentinel, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.MustInstallBytes(t, verifier, sentinel, 0o700)
 	if err := os.WriteFile(manifest, []byte("not json"), 0600); err != nil {
 		t.Fatal(err)
 	}

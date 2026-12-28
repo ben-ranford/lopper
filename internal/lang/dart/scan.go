@@ -1,6 +1,7 @@
 package dart
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/ben-ranford/lopper/internal/lang/shared"
 	"github.com/ben-ranford/lopper/internal/report"
@@ -60,7 +62,7 @@ func scanRepoWithOptions(ctx context.Context, repoPath string, manifests []packa
 	return result, nil
 }
 
-func scanManifestRoot(ctx context.Context, repoPath string, manifest packageManifest, allRoots map[string]struct{}, scannedFiles map[string]struct{}, fileCount *int, result *scanResult) (bool, error) {
+func scanManifestRoot(ctx context.Context, repoPath string, manifest packageManifest, allRoots, scannedFiles map[string]struct{}, fileCount *int, result *scanResult) (bool, error) {
 	if result.SkippedFilesByBound {
 		return true, nil
 	}
@@ -90,7 +92,7 @@ func mergeDeclaredDependencies(dest, incoming map[string]dependencyInfo) {
 	}
 }
 
-func scanPackageRoot(ctx context.Context, repoPath string, manifest packageManifest, allRoots map[string]struct{}, scannedFiles map[string]struct{}, fileCount *int, result *scanResult) error {
+func scanPackageRoot(ctx context.Context, repoPath string, manifest packageManifest, allRoots, scannedFiles map[string]struct{}, fileCount *int, result *scanResult) error {
 	root := manifest.Root
 	if root == "" {
 		root = repoPath
@@ -149,11 +151,11 @@ func scanPackageDir(root, path, name string, allRoots map[string]struct{}) error
 	return nil
 }
 
-func scanPackageFileEntry(repoPath string, path string, depLookup map[string]dependencyInfo, scannedFiles map[string]struct{}, fileCount *int, result *scanResult) error {
+func scanPackageFileEntry(repoPath, path string, depLookup map[string]dependencyInfo, scannedFiles map[string]struct{}, fileCount *int, result *scanResult) error {
 	return scanPackageFileEntryWithOptions(repoPath, path, depLookup, scannedFiles, fileCount, result, false)
 }
 
-func scanPackageFileEntryWithOptions(repoPath string, path string, depLookup map[string]dependencyInfo, scannedFiles map[string]struct{}, fileCount *int, result *scanResult, includeLocalPathImports bool) error {
+func scanPackageFileEntryWithOptions(repoPath, path string, depLookup map[string]dependencyInfo, scannedFiles map[string]struct{}, fileCount *int, result *scanResult, includeLocalPathImports bool) error {
 	if !strings.EqualFold(filepath.Ext(path), ".dart") {
 		return nil
 	}
@@ -185,7 +187,7 @@ func scanDartSourceFileWithOptions(repoPath, path string, depLookup map[string]d
 		return nil
 	}
 
-	content, err := safeio.ReadFileUnder(repoPath, path)
+	content, err := safeio.ReadRegularFileUnderLimit(repoPath, path, maxScannableDartFile)
 	if err != nil {
 		return err
 	}
@@ -193,52 +195,78 @@ func scanDartSourceFileWithOptions(repoPath, path string, depLookup map[string]d
 	if relative, relErr := filepath.Rel(repoPath, path); relErr == nil && strings.TrimSpace(relative) != "" {
 		relativePath = relative
 	}
-	imports := parseDartImportsWithOptions(content, relativePath, depLookup, result.UnresolvedImports, includeLocalPathImports)
+	imports, usageContent := parseDartImportsWithOptions(content, relativePath, depLookup, result.UnresolvedImports, includeLocalPathImports)
 	result.Files = append(result.Files, fileScan{
 		Path:    relativePath,
 		Imports: imports,
-		Usage:   shared.CountUsage(content, imports),
+		Usage:   shared.CountUsage(usageContent, imports),
 	})
 	return nil
 }
 
 func parseDartImports(content []byte, filePath string, depLookup map[string]dependencyInfo, unresolved map[string]int) []importBinding {
-	return parseDartImportsWithOptions(content, filePath, depLookup, unresolved, false)
+	imports, _ := parseDartImportsWithOptions(content, filePath, depLookup, unresolved, false)
+	return imports
 }
 
-func parseDartImportsWithOptions(content []byte, filePath string, depLookup map[string]dependencyInfo, unresolved map[string]int, includeLocalPathImports bool) []importBinding {
-	lines := strings.Split(string(content), "\n")
-	lines = stripBlockCommentLines(lines)
+func parseDartImportsWithOptions(content []byte, filePath string, depLookup map[string]dependencyInfo, unresolved map[string]int, includeLocalPathImports bool) ([]importBinding, []byte) {
+	lines, insideString := stripDartCommentLines(strings.Split(string(content), "\n"))
 	imports := make([]importBinding, 0)
-	for i := 0; i < len(lines); i++ {
-		directive, consumed, ok := collectDirective(lines[i:])
+	var usageContent []byte
+	offset := 0
+	for lineIndex := 0; lineIndex < len(lines); {
+		if insideString[lineIndex] {
+			offset += len(lines[lineIndex]) + 1
+			lineIndex++
+			continue
+		}
+		directive, consumed, ok := collectDirective(lines[lineIndex:])
+		directiveLine := lineIndex
+		lineIndex += consumed
+		if !ok {
+			offset += len(lines[directiveLine]) + 1
+			continue
+		}
+		start := offset
+		offset += len(directive) + 1
+		parsed, ok := parseDartDirective(directive)
 		if !ok {
 			continue
 		}
-		lineIndex := i
-		i += consumed - 1
-		kind, module, clause, ok := parseImportDirective(directive)
-		if !ok {
-			continue
+		if len(usageContent) == 0 {
+			usageContent = bytes.Clone(content)
 		}
+		maskDirective(usageContent[start+parsed.keywordStart : start+parsed.terminator+1])
 
-		dependency := resolveDependencyFromModuleWithOptions(module, depLookup, unresolved, includeLocalPathImports)
+		dependency := resolveDependencyFromModuleWithOptions(parsed.module, depLookup, unresolved, includeLocalPathImports)
 		if dependency == "" {
 			continue
 		}
 		location := report.Location{
 			File:   filePath,
-			Line:   lineIndex + 1,
-			Column: shared.FirstContentColumn(lines[lineIndex]),
+			Line:   directiveLine + 1,
+			Column: shared.FirstContentColumn(lines[directiveLine]),
 		}
-		bindings := buildDirectiveBindings(kind, module, clause, dependency, location)
-		imports = append(imports, locateDirectiveBindings(lines[lineIndex:lineIndex+consumed], bindings)...)
+		bindings := buildDirectiveBindings(parsed.kind, parsed.module, parsed.bindingClause, dependency, location)
+		imports = append(imports, locateDirectiveBindings(directive[:parsed.terminator], bindings, parsed.bindingsStart)...)
 	}
-	return imports
+	if len(usageContent) == 0 {
+		usageContent = content
+	}
+	return imports, usageContent
 }
 
-func locateDirectiveBindings(lines []string, bindings []importBinding) []importBinding {
-	locations := directiveDeclarationLocations(lines, bindings)
+func maskDirective(content []byte) {
+	// This span contains declarations only. Keep newlines for location-based usage counting.
+	for index, value := range content {
+		if value != '\n' {
+			content[index] = ' '
+		}
+	}
+}
+
+func locateDirectiveBindings(directive string, bindings []importBinding, bindingsStart int) []importBinding {
+	locations := directiveDeclarationLocations(directive, bindings, bindingsStart)
 	for i := range bindings {
 		if bindings[i].Wildcard {
 			continue
@@ -257,7 +285,7 @@ type directiveBindingLocation struct {
 	column     int
 }
 
-func directiveDeclarationLocations(lines []string, bindings []importBinding) map[string]directiveBindingLocation {
+func directiveDeclarationLocations(directive string, bindings []importBinding, bindingsStart int) map[string]directiveBindingLocation {
 	wanted := make(map[string]struct{}, len(bindings))
 	for _, binding := range bindings {
 		if !binding.Wildcard && binding.Local != "" {
@@ -265,7 +293,9 @@ func directiveDeclarationLocations(lines []string, bindings []importBinding) map
 		}
 	}
 	locations := make(map[string]directiveBindingLocation, len(wanted))
-	code := string(shared.MaskCommentsAndStringsForFile([]byte(strings.Join(lines, "\n")), "directive.dart"))
+	masked := []byte(directive)
+	maskDirective(masked[:bindingsStart])
+	code := string(masked)
 	addDirectiveAliasLocation(code, locations, wanted)
 	showList := false
 	for lineOffset, line := range strings.Split(code, "\n") {
@@ -342,144 +372,100 @@ func isDartIdentifierByte(value byte) bool {
 	return value == '_' || value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' || value >= '0' && value <= '9'
 }
 
-func stripBlockCommentLines(lines []string) []string {
-	if len(lines) == 0 {
-		return nil
-	}
+func stripDartCommentLines(lines []string) ([]string, []bool) {
+	insideString := make([]bool, len(lines))
 
 	stripped := make([]string, len(lines))
 	commentDepth := 0
+	var quote dartQuote
 	for i, line := range lines {
-		stripped[i], commentDepth = stripBlockCommentLine(line, commentDepth)
+		insideString[i] = quote.mark != ""
+		stripped[i], commentDepth = stripDartCommentLine(line, commentDepth, &quote)
 	}
-	return stripped
+	return stripped, insideString
 }
 
-func stripBlockCommentLine(line string, commentDepth int) (string, int) {
-	if commentDepth == 0 && !strings.Contains(line, "/*") {
-		return line, 0
-	}
-
-	var builder strings.Builder
-	builder.Grow(len(line))
-
-	for i := 0; i < len(line); i++ {
-		if commentDepth == 0 && hasCommentMarker(line, i, '/') {
-			builder.WriteString(line[i:])
-			break
+func stripDartCommentLine(line string, depth int, quote *dartQuote) (string, int) {
+	var masked []byte
+	for i := 0; i < len(line); {
+		start := i
+		if depth == 0 {
+			if end, literal := quote.span(line, i); literal {
+				i = end
+				continue
+			}
+			switch {
+			case strings.HasPrefix(line[i:], "//"):
+				i = len(line)
+			case strings.HasPrefix(line[i:], "/*"):
+				depth = 1
+				i += 2
+			default:
+				i++
+				continue
+			}
 		}
+		i, depth = endDartBlockComment(line, i, depth)
+		if len(masked) == 0 {
+			masked = []byte(line)
+		}
+		maskDirective(masked[start:i])
+	}
+	if len(masked) == 0 {
+		return line, depth
+	}
+	return string(masked), depth
+}
 
-		if hasCommentMarker(line, i, '*') {
-			commentDepth++
-			writeMaskedCommentMarker(&builder)
+func endDartBlockComment(line string, i, depth int) (int, int) {
+	for depth > 0 && i < len(line) {
+		switch {
+		case strings.HasPrefix(line[i:], "/*"):
+			depth++
+			i += 2
+		case strings.HasPrefix(line[i:], "*/"):
+			depth--
+			i += 2
+		default:
 			i++
-			continue
 		}
-
-		if commentDepth > 0 && hasCommentEnd(line, i) {
-			commentDepth--
-			writeMaskedCommentMarker(&builder)
-			i++
-			continue
-		}
-
-		if commentDepth > 0 {
-			builder.WriteByte(' ')
-			continue
-		}
-
-		builder.WriteByte(line[i])
 	}
-
-	return builder.String(), commentDepth
-}
-
-func hasCommentMarker(line string, index int, second byte) bool {
-	return index+1 < len(line) && line[index] == '/' && line[index+1] == second
-}
-
-func hasCommentEnd(line string, index int) bool {
-	return index+1 < len(line) && line[index] == '*' && line[index+1] == '/'
-}
-
-func writeMaskedCommentMarker(builder *strings.Builder) {
-	builder.WriteByte(' ')
-	builder.WriteByte(' ')
+	return i, depth
 }
 
 func collectDirective(lines []string) (string, int, bool) {
-	if len(lines) == 0 || !directiveStartPattern.MatchString(lines[0]) {
+	if len(lines) == 0 {
 		return "", 1, false
 	}
-	if hasDirectiveTerminator(lines[0]) {
-		return lines[0], 1, true
-	}
-
-	directiveSize := len(lines[0])
-	for i := 1; i < len(lines); i++ {
-		if !isDirectiveContinuationLine(lines[i]) {
-			return "", 1, false
-		}
-		directiveSize += 1 + len(lines[i])
-		if hasDirectiveTerminator(lines[i]) {
-			var directive strings.Builder
-			directive.Grow(directiveSize)
-			directive.WriteString(lines[0])
-			for _, line := range lines[1 : i+1] {
-				directive.WriteByte('\n')
-				directive.WriteString(line)
+	var quote dartQuote
+	for i, line := range lines {
+		if quote.mark == "" {
+			keyword, _ := directiveKeyword(line)
+			if (i == 0) != (keyword != "") {
+				break
 			}
-			return directive.String(), i + 1, true
+		}
+		if hasDirectiveTerminator(line, &quote) {
+			return strings.Join(lines[:i+1], "\n"), i + 1, true
 		}
 	}
 	return "", 1, false
 }
 
-func hasDirectiveTerminator(line string) bool {
-	state := directiveTerminatorState{}
+func hasDirectiveTerminator(line string, quote *dartQuote) bool {
 	for i := 0; i < len(line); i++ {
-		character := line[i]
-		if state.consumeQuoted(character) {
+		if end, literal := quote.span(line, i); literal {
+			i = end - 1
 			continue
 		}
-
 		if directiveCommentStarts(line, i) {
 			return false
 		}
-		if character == ';' {
+		if line[i] == ';' {
 			return hasOnlyDirectiveTrailingContent(line[i+1:])
 		}
-		state.openQuote(character)
 	}
 	return false
-}
-
-type directiveTerminatorState struct {
-	quote   byte
-	escaped bool
-}
-
-func (s *directiveTerminatorState) consumeQuoted(character byte) bool {
-	if s.quote == 0 {
-		return false
-	}
-	if s.escaped {
-		s.escaped = false
-		return true
-	}
-	switch character {
-	case '\\':
-		s.escaped = true
-	case s.quote:
-		s.quote = 0
-	}
-	return true
-}
-
-func (s *directiveTerminatorState) openQuote(character byte) {
-	if character == '\'' || character == '"' {
-		s.quote = character
-	}
 }
 
 func directiveCommentStarts(line string, index int) bool {
@@ -491,38 +477,98 @@ func hasOnlyDirectiveTrailingContent(suffix string) bool {
 	return trimmed == "" || strings.HasPrefix(trimmed, "//")
 }
 
-func isDirectiveContinuationLine(line string) bool {
-	if line == "" {
-		return true
-	}
-	return line[0] == ' ' || line[0] == '\t'
-}
-
 func parseImportDirective(line string) (string, string, string, bool) {
-	match := directivePattern.FindStringSubmatch(line)
-	if len(match) != 4 {
-		return "", "", "", false
-	}
-	kind := strings.TrimSpace(strings.ToLower(match[1]))
-	module := strings.TrimSpace(match[2])
-	clause := strings.TrimSpace(match[3])
-	if !isValidDirectiveClause(clause) {
-		return "", "", "", false
-	}
-	return kind, module, clause, true
+	lines, _ := stripDartCommentLines(strings.Split(line, "\n"))
+	parsed, ok := parseDartDirective(strings.Join(lines, "\n"))
+	return parsed.kind, parsed.module, parsed.clause, ok
 }
 
-func isValidDirectiveClause(clause string) bool {
-	remaining := strings.TrimSpace(clause)
+type parsedDartDirective struct {
+	kind, module, clause, bindingClause     string
+	keywordStart, bindingsStart, terminator int
+}
+
+func directiveKeyword(line string) (string, int) {
+	code := strings.TrimLeft(line, " \t\r\n\f")
+	for _, keyword := range []string{"import", "export"} {
+		if rest, ok := strings.CutPrefix(code, keyword); ok && (rest == "" || !isDartIdentifierByte(rest[0])) {
+			return keyword, len(line) - len(code)
+		}
+	}
+	return "", 0
+}
+
+func parseDartDirective(line string) (parsedDartDirective, bool) {
+	keyword, keywordStart := directiveKeyword(line)
+	if keyword == "" {
+		return parsedDartDirective{}, false
+	}
+	keywordEnd := keywordStart + len(keyword)
+	module, used, ok := readDirectiveString(line[keywordEnd:])
+	if !ok || module == "" {
+		return parsedDartDirective{}, false
+	}
+	start := keywordEnd + used
+	clause := strings.TrimLeftFunc(line[start:], unicode.IsSpace)
+	clauseStart := len(line) - len(clause)
+	conditionalEnd, valid := conditionalClausesEnd(clause)
+	if !valid {
+		return parsedDartDirective{}, false
+	}
+	binding, _, found := strings.Cut(clause[conditionalEnd:], ";")
+	end := clauseStart + conditionalEnd + len(binding)
+	if !found || !hasOnlyDirectiveTrailingContent(line[end+1:]) || !validBindingClause(strings.TrimSpace(binding)) {
+		return parsedDartDirective{}, false
+	}
+	return parsedDartDirective{
+		kind:          keyword,
+		module:        module,
+		clause:        strings.TrimSpace(line[start:end]),
+		bindingClause: binding,
+		keywordStart:  keywordStart,
+		bindingsStart: clauseStart + conditionalEnd,
+		terminator:    end,
+	}, true
+}
+
+func conditionalClausesEnd(clause string) (int, bool) {
+	end := 0
+	for {
+		remaining := strings.TrimLeftFunc(clause[end:], unicode.IsSpace)
+		match := directiveConditionStart.FindStringIndex(remaining)
+		if len(match) == 0 {
+			return end, true
+		}
+		remaining = remaining[match[1]:]
+		if value, ok := strings.CutPrefix(remaining, "=="); ok {
+			_, used, valid := readDirectiveString(value)
+			if !valid {
+				return 0, false
+			}
+			remaining = strings.TrimLeftFunc(value[used:], unicode.IsSpace)
+		}
+		after, ok := strings.CutPrefix(remaining, ")")
+		if !ok {
+			return 0, false
+		}
+		uri, used, valid := readDirectiveString(after)
+		if !valid || uri == "" {
+			return 0, false
+		}
+		end = len(clause) - len(after) + used
+	}
+}
+
+func validBindingClause(remaining string) bool {
 	for remaining != "" {
-		switch {
-		case directiveAliasClausePattern.MatchString(remaining):
-			remaining = strings.TrimSpace(directiveAliasClausePattern.ReplaceAllString(remaining, ""))
-		case directiveCombinatorClausePattern.MatchString(remaining):
-			remaining = strings.TrimSpace(directiveCombinatorClausePattern.ReplaceAllString(remaining, ""))
-		default:
+		match := directiveAliasClausePattern.FindStringIndex(remaining)
+		if len(match) == 0 {
+			match = directiveCombinatorClausePattern.FindStringIndex(remaining)
+		}
+		if len(match) == 0 {
 			return false
 		}
+		remaining = strings.TrimSpace(remaining[match[1]:])
 	}
 	return true
 }

@@ -3,7 +3,9 @@ package advisory
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
 	"strconv"
@@ -191,10 +193,19 @@ func decodeStructured(path string, data []byte, target any) error {
 		if err := decoder.Decode(target); err != nil {
 			return fmt.Errorf("invalid JSON advisory source: %w", err)
 		}
+		if err := requireJSONEOF(decoder); err != nil {
+			return fmt.Errorf("invalid JSON advisory source: %w", err)
+		}
 	default:
 		decoder := yaml.NewDecoder(bytes.NewReader(data))
 		if err := decoder.Decode(target); err != nil {
 			return fmt.Errorf("invalid YAML advisory source: %w", err)
+		}
+		var extra yaml.Node
+		if err := decoder.Decode(&extra); err == nil {
+			return fmt.Errorf("invalid YAML advisory source: multiple YAML documents")
+		} else if !errors.Is(err, io.EOF) {
+			return fmt.Errorf("invalid YAML advisory source: read trailing YAML data: %w", err)
 		}
 	}
 	return nil

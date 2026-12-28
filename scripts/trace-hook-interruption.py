@@ -674,17 +674,17 @@ def module_go_version(root):
     return b"go" + match.group(1)
 
 
-# Official go1.27.4 linux-amd64 release from https://go.dev/dl/go1.27.4.linux-amd64.tar.gz.
+# Official go1.27.5 linux-amd64 release from https://go.dev/dl/go1.27.5.linux-amd64.tar.gz.
 # The tarball checksum is the value published by go.dev. The tree digest is SHA256 over
 # sorted "relative-path\0file-sha256\n" records for every regular file in that archive's
 # go/ directory. ubuntu-26.04 image builds run chmod -R 777 /opt, so the toolcache copy
 # is mode 0777; seal_toolcache_toolchain copies it privately and fails closed on mismatch.
-OFFICIAL_GO_VERSION = b"go1.27.4"
-OFFICIAL_GO_URL = "https://go.dev/dl/go1.27.4.linux-amd64.tar.gz"
-OFFICIAL_GO_BYTES = 70680823
+OFFICIAL_GO_VERSION = b"go1.27.5"
+OFFICIAL_GO_URL = "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
+OFFICIAL_GO_BYTES = 70771336
 OFFICIAL_GO_HOSTS = ("dl.google.com", "go.dev")
-OFFICIAL_GO_TARBALL_SHA256 = "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
-OFFICIAL_GO_TREE_SHA256 = "e03103468fede9c84b22d727ed374e563f27de5647a7f7a84cf299ab7b42595e"
+OFFICIAL_GO_TARBALL_SHA256 = "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+OFFICIAL_GO_TREE_SHA256 = "63fbf53bbabe9a74f146100d2ecaa4eaf92d1408e57c570142cd6c9e5e58efcd"
 MAX_ARCHIVE_MEMBERS = 25000
 COMPILER_CUSTODY = "compiler executable custody"
 COMPILER_INTEGRITY = "compiler integrity mismatch"
@@ -692,6 +692,8 @@ ZERO_WRITE = "zero write"
 MAX_TOOLCHAIN_FILES = 20000
 MAX_TOOLCHAIN_BYTES = 300000000
 FIXTURE_MODE = int("777", 8)
+FIXTURE_SETUP_NAME = "setup.sh"
+FIXTURE_INSTALLER_BYTES = b"installer\n"
 
 
 def sealed_file_mode(relative):
@@ -946,12 +948,11 @@ def extract_verified_toolchain(payload, destination, expected_sha, expected_tree
 
 
 def read_official_tarball():
-    import urllib.error
     import urllib.request
     request = urllib.request.Request(OFFICIAL_GO_URL, method="GET")
     try:
         response = urllib.request.urlopen(request, timeout=120)
-    except (OSError, urllib.error.URLError) as error:
+    except OSError as error:
         raise ValueError(COMPILER_INTEGRITY) from error
     with response:
         host = urllib.parse.urlparse(response.geturl()).hostname
@@ -980,9 +981,9 @@ def private_toolchain(source, destination, expected_tree, fetch):
 
 
 def assert_official_pins():
-    if OFFICIAL_GO_TARBALL_SHA256 != "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840":
+    if OFFICIAL_GO_TARBALL_SHA256 != "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91":
         raise AssertionError("official Go tarball pin drifted")
-    if OFFICIAL_GO_TREE_SHA256 != "e03103468fede9c84b22d727ed374e563f27de5647a7f7a84cf299ab7b42595e":
+    if OFFICIAL_GO_TREE_SHA256 != "63fbf53bbabe9a74f146100d2ecaa4eaf92d1408e57c570142cd6c9e5e58efcd":
         raise AssertionError("official Go tree pin drifted")
 
 
@@ -1068,16 +1069,16 @@ def assert_extra_file_uses_official_archive():
         expected = toolchain_tree_digest(source)
         archive = fixture_archive(source)
         digest = hashlib.sha256(archive).hexdigest()
-        extra = source / "setup.sh"
-        extra.write_bytes(b"installer\n")
+        extra = source / FIXTURE_SETUP_NAME
+        extra.write_bytes(FIXTURE_INSTALLER_BYTES)
         os.chmod(extra, FIXTURE_MODE)
         destination = directory / "private"
         private, origin = private_toolchain(source, destination, expected, lambda: (archive, digest))
         if origin != "official-tarball" or private.read_bytes() != b"official-go":
             raise AssertionError("extra installer did not fall back to the official archive")
-        if (destination / "setup.sh").exists() or toolchain_tree_digest(destination) != expected:
+        if (destination / FIXTURE_SETUP_NAME).exists() or toolchain_tree_digest(destination) != expected:
             raise AssertionError("fallback tree is not the official file set")
-        if extra.read_bytes() != b"installer\n" or stat.S_IMODE(extra.lstat().st_mode) != FIXTURE_MODE:
+        if extra.read_bytes() != FIXTURE_INSTALLER_BYTES or stat.S_IMODE(extra.lstat().st_mode) != FIXTURE_MODE:
             raise AssertionError("toolcache installer was modified")
 
 
@@ -1089,8 +1090,8 @@ def assert_unverified_archive_rejected():
         write_fixture_toolchain(source, b"official-go", FIXTURE_MODE)
         expected = toolchain_tree_digest(source)
         archive = bytearray(fixture_archive(source))
-        extra = source / "setup.sh"
-        extra.write_bytes(b"installer\n")
+        extra = source / FIXTURE_SETUP_NAME
+        extra.write_bytes(FIXTURE_INSTALLER_BYTES)
         os.chmod(extra, FIXTURE_MODE)
         archive[min(32, len(archive) - 1)] ^= 1
         digest = hashlib.sha256(bytes(archive) + b"x").hexdigest()
@@ -1127,7 +1128,7 @@ def write_fixture_toolchain(root, go_bytes, mode):
     files = {
         "bin/go": go_bytes,
         "pkg/tool/linux_amd64/compile": b"official-compile",
-        "VERSION": b"go1.27.4\n",
+        "VERSION": b"go1.27.5\n",
     }
     for relative, content in files.items():
         path = root.joinpath(*relative.split("/"))

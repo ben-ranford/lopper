@@ -11,7 +11,10 @@ export async function run(): Promise<void> {
       timeout: 30_000,
     });
 
-    const files = await glob("**/*.test.js", { cwd: __dirname });
+    // The smoke suite uses the host activation. Controller tests dispose it to isolate diagnostics.
+    const smokeSuite = "smoke.test.js";
+    mocha.addFile(path.join(__dirname, smokeSuite));
+    const files = await glob("**/*.test.js", { cwd: __dirname, ignore: smokeSuite });
     for (const file of files) {
       mocha.addFile(path.resolve(__dirname, file));
     }

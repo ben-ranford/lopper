@@ -16,6 +16,9 @@ type CacheOptions struct {
 	Path         string
 	ResolvedPath string
 	ReadOnly     bool
+	// RepositoryWriteRoot is an absolute checkout boundary for a ResolvedPath
+	// shared by nested analysis roots. It does not enable trusted cache reads.
+	RepositoryWriteRoot string
 }
 
 type Request struct {

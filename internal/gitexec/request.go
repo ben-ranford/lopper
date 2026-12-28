@@ -9,11 +9,12 @@ import (
 )
 
 const (
-	filterProbeCommand  = "git hash-object --stdin --__LOPPER_LOCKFILE_FILTER_PROBE__"
-	verifyFlag          = "--verify"
-	nameOnlyFlag        = "--name-only"
-	othersFlag          = "--others"
-	excludeStandardFlag = "--exclude-standard"
+	filterProbeCommand        = "git hash-object --stdin --__LOPPER_LOCKFILE_FILTER_PROBE__"
+	verifyFlag                = "--verify"
+	nameOnlyFlag              = "--name-only"
+	othersFlag                = "--others"
+	excludeStandardFlag       = "--exclude-standard"
+	workspaceChangeDiffFilter = "--diff-filter=ACMRD"
 )
 
 type gitRequest struct {
@@ -175,7 +176,10 @@ func (r *gitRequest) revParse(args []string) bool {
 	if slices.Equal(args, []string{"--is-inside-work-tree"}) || slices.Equal(args, []string{verifyFlag, "--quiet", "HEAD"}) {
 		return !r.hooks
 	}
-	if slices.Equal(args, []string{"--show-toplevel"}) || slices.Equal(args, []string{"--show-prefix"}) {
+	if slices.Equal(args, []string{"--show-prefix"}) {
+		return true
+	}
+	if slices.Equal(args, []string{"--show-toplevel"}) {
 		return r.hooks
 	}
 	return r.hooks && len(args) == 2 && args[0] == verifyFlag && strings.HasSuffix(args[1], "^{commit}") && ValidObjectID(strings.TrimSuffix(args[1], "^{commit}"))
@@ -225,10 +229,11 @@ func validDiff(args []string) bool {
 	if !ok {
 		return false
 	}
-	if slices.Equal(tail, []string{nameOnlyFlag, "--diff-filter=ACMRD", "HEAD~1..HEAD"}) {
+	if slices.Equal(tail, []string{nameOnlyFlag, workspaceChangeDiffFilter, "HEAD~1..HEAD"}) ||
+		slices.Equal(tail, []string{nameOnlyFlag, workspaceChangeDiffFilter, "--no-relative", "HEAD~1..HEAD"}) {
 		return true
 	}
-	if operands, matched := takePrefix(tail, []string{"--name-status", "-z", "--find-renames", "--find-copies", "--diff-filter=ACMRD"}); matched {
+	if operands, matched := takePrefix(tail, []string{"--name-status", "-z", "--find-renames", "--find-copies", workspaceChangeDiffFilter}); matched {
 		return len(operands) == 1 && revisionRange(operands[0])
 	}
 	if len(tail) != 0 && (tail[0] == "HEAD" || tail[0] == "--cached") {

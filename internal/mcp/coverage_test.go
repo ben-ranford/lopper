@@ -207,6 +207,20 @@ func TestRunAnalysisToolErrorBranches(t *testing.T) {
 	}
 }
 
+func TestRunAnalysisRejectsMalformedPolicyAdvisorySource(t *testing.T) {
+	repo := t.TempDir()
+	source := filepath.Join(repo, "advisories.yml")
+	if err := os.WriteFile(source, []byte("advisories: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(Options{Analyzer: &fakeAnalyser{report: sampleReport(repo)}})
+	args := mustJSON(t, analysisToolArguments{RepoPath: repo, AdvisorySourcePath: source, EnableFeatures: []string{report.ReachabilityVulnerabilityPrioritizationPreviewFeature}})
+	result := server.runAnalysisTool(context.Background(), args, analysisToolKindTop)
+	if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, "parse advisory source") {
+		t.Fatalf("expected an advisory load error before publishing effective policy: %+v", result)
+	}
+}
+
 func TestRunAnalysisToolAppliesLocalAdvisories(t *testing.T) {
 	repo := t.TempDir()
 	advisoryPath := filepath.Join(repo, "advisories.yml")
@@ -215,6 +229,8 @@ func TestRunAnalysisToolAppliesLocalAdvisories(t *testing.T) {
 	}
 	reportData := sampleReport(repo)
 	reportData.Dependencies[0].UsedImports = []report.ImportUse{{Name: "default", Module: "lodash", Locations: []report.Location{{File: "app.ts", Line: 1}}}}
+	reportData.Summary = &report.Summary{DependencyCount: 99}
+	reportData.LanguageBreakdown = []report.LanguageSummary{{Language: "preserved", DependencyCount: 77}}
 	server := NewServer(Options{Analyzer: &fakeAnalyser{report: reportData}})
 
 	args := mustJSON(t, analysisToolArguments{
@@ -236,6 +252,12 @@ func TestRunAnalysisToolAppliesLocalAdvisories(t *testing.T) {
 	}
 	if len(payload.Report.Dependencies) != 1 || len(payload.Report.Dependencies[0].Vulnerabilities) != 1 {
 		t.Fatalf("expected annotated vulnerability finding, got %#v", payload.Report.Dependencies)
+	}
+	if payload.Report.Summary == nil || payload.Report.Summary.DependencyCount != 1 || payload.Report.Summary.Vulnerabilities == nil || payload.Report.Summary.Vulnerabilities.ReachableFindings != 1 {
+		t.Fatalf("expected advisory finalization to refresh summary, got %#v", payload.Report.Summary)
+	}
+	if len(payload.Report.LanguageBreakdown) != 1 || payload.Report.LanguageBreakdown[0].Language != "js-ts" {
+		t.Fatalf("expected advisory finalization to refresh language breakdown, got %#v", payload.Report.LanguageBreakdown)
 	}
 	if payload.Report.EffectivePolicy == nil || payload.Report.EffectivePolicy.Vulnerabilities.AdvisorySourcePath != advisoryPath {
 		t.Fatalf("expected advisory policy metadata, got %#v", payload.Report.EffectivePolicy)
@@ -414,7 +436,6 @@ func TestThresholdAndPolicyHelpers(t *testing.T) {
 	assertResolveThresholdsErrors(t, repo)
 	assertResolvedThresholdPolicyValues(t, repo)
 	assertAdvisorySourceResolution(t, repo)
-	assertMCPPolicyTraceHelpers(t)
 }
 
 func TestResolveAnalysisRequestAdvisoryTrustBoundaries(t *testing.T) {
@@ -658,20 +679,7 @@ func assertAdvisorySourceResolution(t *testing.T, repo string) {
 	}
 }
 
-func assertMCPPolicyTraceHelpers(t *testing.T) {
-	t.Helper()
-	if got := prependPolicySource("mcp", []string{"mcp", "defaults"}); !slicesEqual(got, []string{"mcp", "defaults"}) {
-		t.Fatalf("unexpected deduped sources: %#v", got)
-	}
-	if got := mergeMCPPolicyTrace([]report.PolicyMergeTrace{{Field: "existing", Source: "defaults"}}, analysisToolArguments{}); len(got) != 1 || got[0].Source != "defaults" {
-		t.Fatalf("unexpected no-op trace merge: %#v", got)
-	}
-	if got := mergeMCPPolicyTrace(nil, analysisToolArguments{LowConfidenceWarningPercent: intPtr(35)}); len(got) != 1 || got[0].Source != "mcp" {
-		t.Fatalf("unexpected appended trace merge: %#v", got)
-	}
-}
-
-func writeAdvisoryFixture(t *testing.T, dir string, name string) string {
+func writeAdvisoryFixture(t *testing.T, dir, name string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte("advisories:\n  - id: GHSA-outside\n    package: lib\n    ecosystem: npm\n    severity: high\n"), 0o600); err != nil {
@@ -680,7 +688,7 @@ func writeAdvisoryFixture(t *testing.T, dir string, name string) string {
 	return path
 }
 
-func writeConfigAdvisorySource(t *testing.T, repo string, source string) {
+func writeConfigAdvisorySource(t *testing.T, repo, source string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(repo, ".lopper.yml"), []byte("advisories:\n  source: "+source+"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -808,4 +816,24 @@ func withCurrentVersion(t *testing.T, info version.Info) {
 	t.Cleanup(func() {
 		currentVersion = previous
 	})
+}
+
+func TestMCPDenyListProvenanceBeforeNormalization(t *testing.T) {
+	repo := t.TempDir()
+	config := filepath.Join(repo, ".lopper.yml")
+	if err := os.WriteFile(config, []byte("thresholds:\n  license_deny: [MIT]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input  []string
+		source string
+	}{{nil, config}, {[]string{}, config}, {[]string{" "}, "mcp"}} {
+		_, values, _, trace, err := resolveThresholds(repo, analysisToolArguments{LicenseDeny: tc.input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(values.LicenseDenyList) != 1 || values.LicenseDenyList[0] != "MIT" || policyTraceSource(trace, "license.deny") != tc.source {
+			t.Errorf("input %#v: deny = %v, trace = %v", tc.input, values.LicenseDenyList, trace)
+		}
+	}
 }

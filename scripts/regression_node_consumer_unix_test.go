@@ -86,7 +86,7 @@ func nodeConsumerFixture(t *testing.T, compiler bool) (string, []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFixtureFileMode(t, root, "cache/node/24/bin/node", "#!/bin/sh\nexec \"$FIXTURE_REAL_NODE\" \"$@\"\n", 0o755)
+	writeFixtureFileMode(t, root, "cache/node/26/bin/node", "#!/bin/sh\nexec \"$FIXTURE_REAL_NODE\" \"$@\"\n", 0o755)
 	badNode := "#!/bin/sh\nprintf 'SUBSTITUTED_NODE_EXECUTED\\n'\n"
 	writeFixtureFileMode(t, root, "b/bin/node", badNode, 0o755)
 	for _, name := range []string{"a", "b"} {
@@ -100,7 +100,7 @@ func nodeConsumerFixture(t *testing.T, compiler bool) (string, []string) {
 	if compiler {
 		writeFixtureFile(t, root, extension+"/node_modules/typescript/bin/tsc", "// native Node compiler control\n")
 	}
-	writeFixtureFileMode(t, root, "cache/node/24/lib/node_modules/npm/bin/npm-cli.js", `const fs=require('node:fs');fs.mkdirSync('node_modules/typescript/bin',{recursive:true});fs.writeFileSync('node_modules/typescript/bin/tsc','// compiler control');`, 0o755)
+	writeFixtureFileMode(t, root, "cache/node/26/lib/node_modules/npm/bin/npm-cli.js", `const fs=require('node:fs');fs.mkdirSync('node_modules/typescript/bin',{recursive:true});fs.writeFileSync('node_modules/typescript/bin/tsc','// compiler control');`, 0o755)
 	verifyNodeConsumerFixture(t, root)
 	if err := os.Symlink(filepath.Join(root, "a/bin/node_modules/npm/bin/npm-cli.js"), filepath.Join(root, "b/bin/npm")); err != nil {
 		t.Fatal(err)
@@ -159,10 +159,10 @@ func verifyNodeConsumerFixture(t *testing.T, root string) {
 const nodeConsumerBootstrap = `
 const fs=require('node:fs');const path=require('node:path');
 const root=process.env.FIXTURE_ROOT;const outputs={};
-const io={which:async name=>path.join(root,name==='node'?'cache/node/24/bin/node':'a/bin/go')};
+const io={which:async name=>path.join(root,name==='node'?'cache/node/26/bin/node':'a/bin/go')};
 const core={info:console.log,setOutput:(key,value)=>{outputs[key]=value}};
 const fixtureRequire=name=>name==='node:child_process'?{execFileSync:(file,args)=>{
  if(args.join(',')==='env,GOROOT')return path.join(root,'a');
- return args[0]==='--version'?'v24.12.0':'11.0.0';
+ return args[0]==='--version'?'v26.0.0':'11.0.0';
 }}:require(name);
 `

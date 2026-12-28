@@ -81,7 +81,7 @@ func newSummaryFormatter(formatter *report.Formatter) summaryFormatter {
 		formatter = report.NewFormatter()
 	}
 	return func(view summaryDisplayView) (string, error) {
-		return formatter.Format(summaryDisplayViewToReport(view), report.FormatTable)
+		return formatter.FormatTableView(summaryDisplayViewToReport(view))
 	}
 }
 
@@ -140,8 +140,9 @@ func summaryDependencyDetailView(dep summaryDependencyView) detailDependencyView
 	return mapDetailDependencyView(summaryDependencyToReport(dep))
 }
 
-func buildSummaryDisplayView(base summaryReportView, sorted []summaryDependencyView, paged []summaryDependencyView) summaryDisplayView {
-	summaryDeps := summaryViewDependenciesToReport(sorted)
+func buildSummaryDisplayView(base summaryReportView, sorted, paged []summaryDependencyView) summaryDisplayView {
+	filteredReport := report.Report{Dependencies: summaryViewDependenciesToReport(sorted)}
+	report.FinalizeDerivedState(&filteredReport)
 	return summaryDisplayView{
 		UsageUncertainty:    base.UsageUncertainty,
 		Scope:               base.Scope,
@@ -150,8 +151,8 @@ func buildSummaryDisplayView(base summaryReportView, sorted []summaryDependencyV
 		EffectivePolicy:     base.EffectivePolicy,
 		BaselineComparison:  base.BaselineComparison,
 		Warnings:            append([]string(nil), base.Warnings...),
-		Summary:             report.ComputeSummary(summaryDeps),
-		LanguageBreakdown:   report.ComputeLanguageBreakdown(summaryDeps),
+		Summary:             filteredReport.Summary,
+		LanguageBreakdown:   filteredReport.LanguageBreakdown,
 		Dependencies:        append([]summaryDependencyView(nil), paged...),
 	}
 }
@@ -441,7 +442,7 @@ func mapDetailRuntimeUsage(usage *report.RuntimeUsage) *detailRuntimeUsageView {
 	}
 }
 
-func mapDetailViews[Input any, View any](items []Input, mapItem func(Input) View) []View {
+func mapDetailViews[Input, View any](items []Input, mapItem func(Input) View) []View {
 	views := make([]View, 0, len(items))
 	for _, item := range items {
 		views = append(views, mapItem(item))

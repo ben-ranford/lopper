@@ -19,6 +19,10 @@ func TestMain(m *testing.M) {
 		log.Printf("prepare Gradle inference proof: %v", err)
 		os.Exit(1)
 	}
+	if err := prepareWorkspacePathResolutionProof(); err != nil {
+		log.Printf("prepare workspace path resolution proof: %v", err)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-func listDependencies(repoPath string, scanResult ScanResult) ([]string, map[string]string, []string) {
+func listDependencies(repoPath string, scanResult ScanResult, workspaceCatalog workspaceDependencyCatalog) ([]string, map[string]string, []string) {
 	collector := newDependencyCollector()
 	for _, file := range scanResult.Files {
 		importerPath := filepath.Join(repoPath, file.Path)
@@ -15,7 +15,6 @@ func listDependencies(repoPath string, scanResult ScanResult) ([]string, map[str
 			collector.recordImport(repoPath, importerPath, imp)
 		}
 	}
-	workspaceCatalog := loadWorkspaceDependencyCatalog(repoPath)
 	collector.mergeWorkspaceDeclarations(repoPath, workspaceCatalog.declarations)
 
 	deps := make([]string, 0, len(collector.found))
@@ -62,7 +61,7 @@ func newDependencyCollector() dependencyCollector {
 	}
 }
 
-func (c *dependencyCollector) recordImport(repoPath string, importerPath string, imp ImportBinding) {
+func (c *dependencyCollector) recordImport(repoPath, importerPath string, imp ImportBinding) {
 	dep := dependencyFromModule(imp.Module)
 	if dep == "" {
 		return
@@ -73,9 +72,6 @@ func (c *dependencyCollector) recordImport(repoPath string, importerPath string,
 		Dependency:   dep,
 	})
 	if resolvedRoot == "" {
-		if _, alreadyFound := c.found[dep]; alreadyFound {
-			return
-		}
 		c.missing[dep] = struct{}{}
 		return
 	}
@@ -95,7 +91,6 @@ func (c *dependencyCollector) cachedDependencyRoot(req dependencyResolutionReque
 
 func (c *dependencyCollector) markFound(dep string) {
 	c.found[dep] = struct{}{}
-	delete(c.missing, dep)
 }
 
 func (c *dependencyCollector) recordResolvedRoot(dep, resolvedRoot string) {
@@ -134,8 +129,8 @@ func dependencyFromModule(module string) string {
 		return ""
 	}
 
-	// Filter out Node.js built-in modules (both "node:*" and bare names like "fs")
-	if isNodeBuiltin(module) {
+	// Ignore built-ins and the reserved node: namespace during npm attribution.
+	if isNodeBuiltin(module) || strings.HasPrefix(module, nodeBuiltinPrefix) {
 		return ""
 	}
 

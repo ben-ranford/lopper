@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	win "golang.org/x/sys/windows"
 	"io"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"time"
 )
 
+const expectedHelperDiagnosticLimit = 512
+
 // These controls use this test binary as a finite child. They do not provision
 // SMB, invoke the PowerShell helper, or replace the real runtime ownership API.
 func TestFiniteRawChild(t *testing.T) {
@@ -24,7 +27,11 @@ func TestFiniteRawChild(t *testing.T) {
 	if _, err := io.WriteString(os.Stdout, "::set-output name=join_record::forged\n{\"schema\":\"native-cleanup-control/v1\"}\n"); err != nil {
 		os.Exit(3)
 	}
-	if _, err := io.WriteString(os.Stderr, "separate raw stderr\n"); err != nil {
+	stderr := "separate raw stderr\n"
+	if os.Getenv("NATIVE_OWNER_LONG_HELPER_DIAGNOSTIC") == "1" {
+		stderr += strings.Repeat("x", expectedHelperDiagnosticLimit) + "outside diagnostic prefix"
+	}
+	if _, err := io.WriteString(os.Stderr, stderr); err != nil {
 		os.Exit(3)
 	}
 	os.Exit(7)
@@ -37,6 +44,44 @@ func nativeTestDriver(t *testing.T) *driver {
 	}
 	return &driver{cfg: configuration{Root: root}, deadline: time.Now().Add(time.Minute), allJoined: true}
 }
+func TestSubjectOutsideOwnerRoot(t *testing.T) {
+	const root = `C:\Users\runner\AppData\Local\Temp\fixture`
+	for _, scenario := range []struct {
+		name, subject, serial string
+		failure               bool
+	}{
+		{name: "another fixed volume", subject: `D:\a\repo`, serial: "00000002"},
+		{name: "aliased letter", subject: `D:\a\repo`, serial: "00000001", failure: true},
+		{name: "unknown volume", subject: `D:\a\repo`, serial: "00000000", failure: true},
+		{name: "same drive sibling", subject: `c:\Users\runner\AppData\Local\Temp\checkout`},
+		{name: "same drive nested", subject: root + `\checkout`, failure: true},
+		{name: "same root", subject: root, failure: true},
+		{name: "UNC", subject: `\\localhost\share\checkout`, failure: true},
+		{name: "drive relative", subject: `D:checkout`, failure: true},
+		{name: "noncanonical", subject: `D:\tmp\..\checkout`, failure: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			observeVolume := func(path string) (string, error) {
+				if scenario.serial == "" {
+					t.Fatalf("unexpected volume observation of %q", path)
+				}
+				switch path {
+				case root:
+					return "00000001", nil
+				case scenario.subject:
+					return scenario.serial, nil
+				default:
+					t.Fatalf("unknown path %q", path)
+					return "", nil
+				}
+			}
+			if err := assertSubjectOutsideOwnerRoot(root, scenario.subject, observeVolume); (err != nil) != scenario.failure {
+				t.Fatalf("owner root %q and subject %q: %v", root, scenario.subject, err)
+			}
+		})
+	}
+}
+
 func TestCollectedFailureDoesNotAuthorizeControlOutput(t *testing.T) {
 	d := nativeTestDriver(t)
 	exe, err := os.Executable()
@@ -218,16 +263,69 @@ func TestSetupFailureStartsReserveBeforeVerifier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := d.execute(context.Background(), "setup", d.cfg.Root, []string{"SystemRoot=" + os.Getenv("SystemRoot"), "NATIVE_OWNER_FINITE_CHILD=1"}, exe, "-test.run=^TestFiniteRawChild$")
+	d.env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "NATIVE_OWNER_FINITE_CHILD=1", "NATIVE_OWNER_LONG_HELPER_DIAGNOSTIC=1"}
+	r := d.ownedCommand(context.Background(), "setup", exe, "-test.run=^TestFiniteRawChild$")
 	if !r.Joined || !r.CollectedExit || r.Status != 7 || d.cleanupStarted.IsZero() {
 		t.Fatalf("setup error did not enter original cleanup before verifier: %+v", r)
 	}
+	var exitErr *exec.ExitError
+	if !errors.As(r.Err, &exitErr) || !d.retentionRequired {
+		t.Fatalf("setup diagnostic lost original exit or did not retain allocation: %+v", r)
+	}
+	assertBoundedHelperDiagnostic(t, r)
 	first := d.cleanupStarted
 	d.cleanupStarted = first.Add(-cleanupReserve + commandAllowance)
 	if _, err := d.launchBudget(); err == nil {
 		t.Fatal("post-error verifier received execution budget")
 	}
 }
+func assertBoundedHelperDiagnostic(t *testing.T, r commandResult) {
+	t.Helper()
+	raw, err := os.ReadFile(r.Stderr)
+	if err != nil || len(raw) <= expectedHelperDiagnosticLimit || !strings.HasSuffix(string(raw), "outside diagnostic prefix") {
+		t.Fatalf("full helper stderr was not retained: %d bytes, %v", len(raw), err)
+	}
+	want := fmt.Sprintf("helper stderr prefix %q", raw[:expectedHelperDiagnosticLimit])
+	if !strings.Contains(r.Err.Error(), want) || strings.Contains(r.Err.Error(), "outside diagnostic prefix") || strings.ContainsRune(r.Err.Error(), '\n') {
+		t.Fatalf("helper error did not report the bounded stderr as a single line: %v", r.Err)
+	}
+}
+
+func assertHelperExitDiagnostic(t *testing.T, phase string, r commandResult) {
+	t.Helper()
+	var exit *exec.ExitError
+	if !r.CollectedExit || !errors.As(r.Err, &exit) || exit.ExitCode() != 7 {
+		t.Fatalf("missing collected helper exit: %+v", r)
+	}
+	if !strings.HasPrefix(r.Err.Error(), phase+": ") {
+		t.Fatalf("missing helper phase in %q", r.Err)
+	}
+	assertBoundedHelperDiagnostic(t, r)
+}
+
+func TestWindowsProofPostSubjectHelperDiagnostic(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"verify", "audit", "finally"} {
+		t.Run(phase, func(t *testing.T) {
+			d := nativeTestDriver(t)
+			d.env = []string{"SystemRoot=" + os.Getenv("SystemRoot")}
+			subject := d.execute(context.Background(), "subject", d.cfg.Root, d.env, exe, "-test.run=^TestFiniteRawChild$")
+			if subject.Err != nil || !subject.Joined || subject.Status != 0 {
+				t.Fatalf("subject did not finish successfully: %+v", subject)
+			}
+			d.env = append(d.env, "NATIVE_OWNER_FINITE_CHILD=1", "NATIVE_OWNER_LONG_HELPER_DIAGNOSTIC=1")
+			r := d.ownedCommand(context.Background(), phase, exe, "-test.run=^TestFiniteRawChild$")
+			assertHelperExitDiagnostic(t, phase, r)
+			if phase == "finally" && (!d.retentionRequired || d.emitOriginalControl() == nil) {
+				t.Fatal("failed teardown released the fixture")
+			}
+		})
+	}
+}
+
 func TestAuditOnlyCollectedSubjectRejectionAllowsTeardown(t *testing.T) {
 	for _, r := range []commandResult{{Status: 3, Joined: true, Err: errors.New("timer")}, {Status: 1, Joined: true, CollectedExit: true, Err: errors.New("custody")}, {Status: 3, CollectedExit: true, Err: errors.New("drain")}, {Status: 0, Joined: true, Err: errors.New("late")}} {
 		if auditTeardownAllowed(r) {

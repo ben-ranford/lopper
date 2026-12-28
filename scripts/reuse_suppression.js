@@ -3,12 +3,16 @@
 // Only load this module and its provenance adapter from the protected snapshot.
 // CI artifacts and job names remain untrusted evidence, never executable code.
 const https = require('node:https');
+const { assertForkProducer } = require('./suppression_provenance.js');
 
 const WORKFLOW_PATH = '.github/workflows/ci.yml';
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 15000;
 const PAGE_SIZE = 100;
+const { JOB_NAME: stableLocator, artifactStepID } = require('./reuse_suppression_locator');
 const LOCATOR_PREFIX = 'suppression-artifact-';
+const PRODUCER_JOB = 'verify-checks';
+const ARTIFACT_WINDOW_FAILURE = 'Suppression provenance: artifact is outside the selected producer attempt';
 const STACK_DEPTH = 16;
 const NONTERMINAL = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
 
@@ -140,6 +144,22 @@ function requireCurrentEpoch(run, previous) {
   requireEvidence(run.id > previous.id || (run.id === previous.id && run.run_attempt >= previous.run_attempt), 'producer epoch regressed');
 }
 
+function requireSuccessfulProducer(current, selected, previous, snapshot) {
+  requireCurrentEpoch(current, selected);
+  if (previous) requireCurrentEpoch(current, previous);
+  const pending = NONTERMINAL.has(current.status) && current.conclusion === null;
+  requireEvidence(pending || (current.status === 'completed' && current.conclusion === 'success'), 'latest producer is not successful');
+  const knownSuccessful = [selected, previous].some((prior) => prior?.id === current.id &&
+    prior.run_attempt === current.run_attempt && prior.status === 'completed' && prior.conclusion === 'success');
+  requireEvidence(!(pending && knownSuccessful),
+    'successful producer became nonterminal without a new attempt');
+  if (current.run_attempt > selected.run_attempt ||
+      (previous && (current.id !== previous.id || current.run_attempt !== previous.run_attempt))) {
+    throw new CIDeferred(snapshot, 'superseded', current);
+  }
+  if (pending) throw new CIDeferred(snapshot, 'pending', current);
+}
+
 async function latestProducer(github, repo, snapshot, previous) {
   await assertLiveSnapshot(github, repo, snapshot);
   const { data: workflow } = await github.rest.actions.getWorkflow({ ...repo, workflow_id: 'ci.yml' });
@@ -160,44 +180,62 @@ async function latestProducer(github, repo, snapshot, previous) {
     requireEvidence(!previous, 'producer disappeared during verification');
     throw new CIDeferred(snapshot, 'registration');
   }
-  assertSelectedIdentity(selected, workflow, snapshot);
+  const forkWithoutAssociation = (run) => snapshot.head_repository_id !== snapshot.repository_id &&
+    Array.isArray(run.pull_requests) && run.pull_requests.length === 0;
+  // The inventory can omit fork associations. Bind the selected run using its
+  // authenticated detail response before accepting its status or artifacts.
+  if (!forkWithoutAssociation(selected)) assertSelectedIdentity(selected, workflow, snapshot);
   if (previous) requireEvidence(selected.id >= previous.id, 'producer epoch regressed');
   const { data: current } = await github.rest.actions.getWorkflowRun({ ...repo, run_id: selected.id });
-  assertSelectedIdentity(current, workflow, snapshot);
+  assertRunIdentity(current, workflow, snapshot);
   requireEvidence(current.id === selected.id, 'producer changed during selection');
-  requireCurrentEpoch(current, selected);
-  if (previous) requireCurrentEpoch(current, previous);
-  const pending = NONTERMINAL.has(current.status) && current.conclusion === null;
-  requireEvidence(pending || (current.status === 'completed' && current.conclusion === 'success'), 'latest producer is not successful');
-  const knownSuccessful = [selected, previous].some((prior) => prior?.id === current.id &&
-    prior.run_attempt === current.run_attempt && prior.status === 'completed' && prior.conclusion === 'success');
-  requireEvidence(!(pending && knownSuccessful),
-    'successful producer became nonterminal without a new attempt');
-  if (current.run_attempt > selected.run_attempt ||
-      (previous && (current.id !== previous.id || current.run_attempt !== previous.run_attempt))) {
-    throw new CIDeferred(snapshot, 'superseded', current);
+  if (forkWithoutAssociation(current)) {
+    await assertForkProducer(github, repo, current, {
+      repoId: snapshot.repository_id, headRepoId: snapshot.head_repository_id, pullNumber: snapshot.pull_number,
+      policySHA: snapshot.policy_source, baseSHA: snapshot.base, headSHA: snapshot.head,
+    });
+  } else {
+    assertSelectedIdentity(current, workflow, snapshot);
   }
-  if (pending) throw new CIDeferred(snapshot, 'pending', current);
+  requireSuccessfulProducer(current, selected, previous, snapshot);
   // Keep the selected generation immutable across adapter work and rereads.
   return Object.freeze({ ...current });
 }
 
 function locatorID(job, run) {
   requireEvidence(typeof job.name === 'string', 'invalid job name');
-  if (!job.name.startsWith(LOCATOR_PREFIX)) return undefined;
+  if (job.name !== stableLocator && !job.name.startsWith(LOCATOR_PREFIX)) return undefined;
   const match = /^suppression-artifact-([1-9]\d*)$/.exec(job.name);
-  const id = match && Number(match[1]);
+  const id = job.name === stableLocator ? artifactStepID(job) : match && Number(match[1]);
   requireEvidence(positiveID(id), 'invalid artifact locator');
   requireEvidence(job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === run.head_sha, 'locator producer mismatch');
   requireEvidence(job.status === 'completed' && job.conclusion === 'success', 'artifact locator is not successful');
   return id;
 }
 
+function jobTime(value) {
+  const time = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  requireEvidence(Number.isFinite(time), 'invalid producer job time');
+  return value;
+}
+
+// A partial rerun carries successful jobs and their artifact into the new
+// attempt, so the artifact window is bound to the jobs this attempt lists as
+// its producer and locator rather than to the attempt's own start time.
 async function artifactLocator(github, repo, run) {
   const jobs = await collectPages(github.rest.actions.listJobsForWorkflowRunAttempt, { ...repo, run_id: run.id, attempt_number: run.run_attempt }, 'jobs', 10000);
-  const locators = jobs.map((job) => locatorID(job, run)).filter((id) => id !== undefined);
+  const locators = jobs.filter((job) => locatorID(job, run) !== undefined);
   requireEvidence(locators.length === 1, 'missing or ambiguous artifact locator');
-  return locators[0];
+  const producers = jobs.filter((job) => job.name === PRODUCER_JOB);
+  requireEvidence(producers.length === 1, 'missing or ambiguous artifact producer job');
+  const [producer] = producers;
+  const [locator] = locators;
+  requireEvidence(producer.run_id === run.id && producer.run_attempt === run.run_attempt && producer.head_sha === run.head_sha &&
+    producer.status === 'completed' && producer.conclusion === 'success', 'artifact producer job is not successful');
+  const window = { windowStart: jobTime(producer.started_at), windowEnd: jobTime(producer.completed_at) };
+  const completed = Date.parse(window.windowEnd);
+  requireEvidence(Date.parse(window.windowStart) <= completed && completed <= Date.parse(jobTime(locator.completed_at)), 'invalid producer job window');
+  return { artifactId: locatorID(locator, run), window };
 }
 
 function signedArchiveURL(location) {
@@ -291,14 +329,15 @@ function createVerifier(loadVerifier = () => require('./suppression_provenance.j
     try {
       const { repo, snapshot } = inputs(context, supplied);
       const run = await latestProducer(github, repo, snapshot);
-      const artifactId = await artifactLocator(github, repo, run);
+      const { artifactId, window } = await artifactLocator(github, repo, run);
       const archive = await download(repo, artifactId, token);
-      const expected = { policySHA: snapshot.policy_source, repoId: snapshot.repository_id, headRepoId: snapshot.head_repository_id, pullNumber: snapshot.pull_number, headSHA: snapshot.head, baseSHA: snapshot.base, runId: run.id, runAttempt: run.run_attempt };
+      const expected = { policySHA: snapshot.policy_source, repoId: snapshot.repository_id, headRepoId: snapshot.head_repository_id, pullNumber: snapshot.pull_number, headSHA: snapshot.head, baseSHA: snapshot.base, runId: run.id, runAttempt: run.run_attempt, ...window };
       const adapter = loadVerifier();
       let receipt;
       try {
         receipt = await adapter({ github, context: { repo }, expected, artifactId, archive });
       } catch (error) {
+        if (error?.message === ARTIFACT_WINDOW_FAILURE) throw new EvidenceError(ARTIFACT_WINDOW_FAILURE);
         if (typeof adapter.isDeferred !== 'function' || !adapter.isDeferred(error)) throw error;
         // Only the protected adapter's private type can request this reread.
         // A real artifact, source or adapter failure is never reclassified.
@@ -309,7 +348,7 @@ function createVerifier(loadVerifier = () => require('./suppression_provenance.j
       }
       assertReceipt(receipt, receiptFor(snapshot, run, artifactId));
       const current = await latestProducer(github, repo, snapshot, run);
-      requireEvidence(await artifactLocator(github, repo, current) === artifactId, 'artifact locator changed');
+      requireEvidence(JSON.stringify(await artifactLocator(github, repo, current)) === JSON.stringify({ artifactId, window }), 'artifact locator changed');
       return receipt;
     } catch (error) {
       if (error instanceof EvidenceError || error instanceof CIDeferred) throw error;

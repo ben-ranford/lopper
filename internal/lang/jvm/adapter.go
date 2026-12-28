@@ -85,7 +85,7 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (result rep
 	dependencies, warnings := buildRequestedJVMDependencies(req, scanResult)
 	result.Dependencies = dependencies
 	result.Warnings = append(result.Warnings, warnings...)
-	result.Summary = report.ComputeSummary(result.Dependencies)
+	result.Summary = req.AdapterSummary(result.Dependencies)
 
 	if len(declaredDependencies) == 0 {
 		result.Warnings = append(result.Warnings, "no JVM dependencies discovered from pom.xml or build.gradle manifests")

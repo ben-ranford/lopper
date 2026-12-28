@@ -7,7 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"github.com/ben-ranford/lopper/internal/safeio"
 )
 
 const scopedCopyBufferSize = 32 * 1024
@@ -96,20 +97,10 @@ func joinCloseError(target *error, closeFn func() error) {
 }
 
 func pathWithin(root, candidate string) bool {
-	relative, err := filepath.Rel(root, candidate)
-	if err != nil {
-		return false
-	}
-	return relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)))
+	within, err := safeio.LexicallyWithinRoot(root, candidate)
+	return err == nil && within
 }
 
 func isSafeRelativePath(relativePath string) bool {
-	if filepath.IsAbs(relativePath) {
-		return false
-	}
-	cleaned := filepath.Clean(relativePath)
-	if cleaned == "." {
-		return false
-	}
-	return cleaned != ".." && !strings.HasPrefix(cleaned, ".."+string(filepath.Separator))
+	return safeio.IsRelativeDescendant(relativePath)
 }

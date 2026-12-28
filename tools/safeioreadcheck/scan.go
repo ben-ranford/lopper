@@ -4,11 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -85,10 +88,7 @@ func productionGoFiles(root string) ([]string, error) {
 		}
 		name := entry.Name()
 		if entry.IsDir() {
-			if path != root && skipScanDir(name) {
-				return filepath.SkipDir
-			}
-			return nil
+			return checkScanDirectory(root, path)
 		}
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			return nil
@@ -112,12 +112,17 @@ func productionGoFiles(root string) ([]string, error) {
 	return files, nil
 }
 
-func skipScanDir(name string) bool {
-	switch name {
-	case ".git", ".artifacts", ".omx", ".lopper-cache", "vendor", "node_modules", "bin", "dist":
-		return true
+func checkScanDirectory(root, path string) error {
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return err
+	}
+	switch filepath.ToSlash(relative) {
+	case ".git", ".artifacts", ".omx", ".lopper-cache", "vendor", "bin", "dist",
+		"extensions/vscode-lopper/node_modules", "extensions/vscode-lopper/out", "extensions/vscode-lopper/.vscode-test":
+		return filepath.SkipDir
 	default:
-		return false
+		return nil
 	}
 }
 
@@ -131,7 +136,7 @@ func parsePackageFiles(root string, paths []string) ([]rawReference, error) {
 	grouped := map[string][]parsedFile{}
 	var order []string
 	for _, path := range paths {
-		src, err := safeio.ReadFileLimit(path, maxScanFileBytes)
+		src, err := safeio.ReadRegularFileLimit(path, maxScanFileBytes)
 		if err != nil {
 			if errors.Is(err, safeio.ErrFileTooLarge) {
 				return nil, fmt.Errorf("%s exceeds the %d byte scan limit", path, maxScanFileBytes)
@@ -294,111 +299,131 @@ func packageValueName(tok token.Token, spec *ast.ValueSpec) string {
 type referenceRecorder func(function, callee string, pos token.Pos)
 
 type walkFrame struct {
-	pushed bool
+	node     ast.Node
+	pushed   bool
+	iota     int64
+	previous []ast.Expr
 }
 
 func collectReferences(node ast.Node, fn string, names safeioNames, scope *nameScope, record referenceRecorder) {
-	var stack []ast.Node
+	scope.writes = writtenNames(node)
 	var frames []walkFrame
 	ast.Inspect(node, func(current ast.Node) bool {
 		if current == nil {
 			frame := frames[len(frames)-1]
 			frames = frames[:len(frames)-1]
-			stack = stack[:len(stack)-1]
+			finishNode(frame.node, scope)
+			if len(frames) > 0 {
+				frames[len(frames)-1].finishChild(frame.node, scope)
+			}
 			if frame.pushed {
 				scope = scope.parent
 			}
 			return false
 		}
 		var parent ast.Node
-		if len(stack) > 0 {
-			parent = stack[len(stack)-1]
+		if len(frames) > 0 {
+			parent = frames[len(frames)-1].node
 		}
 		pushed := false
 		if child, ok := nestedScope(current, scope); ok {
 			scope = child
 			pushed = true
 		}
-		bindNode(current, scope)
+		if literal, ok := current.(*ast.FuncLit); ok {
+			declareFields(scope, literal.Type.Params)
+			declareFields(scope, literal.Type.Results)
+		}
 		noteReference(current, parent, fn, names, scope, record)
-		stack = append(stack, current)
-		frames = append(frames, walkFrame{pushed: pushed})
+		frames = append(frames, walkFrame{node: current, pushed: pushed})
 		return true
 	})
 }
 
-func nestedScope(node ast.Node, parent *nameScope) (*nameScope, bool) {
-	switch typed := node.(type) {
-	case *ast.BlockStmt, *ast.FuncLit:
-		return newNameScope(parent), true
-	case *ast.IfStmt:
-		return scopeForDefine(typed.Init, parent)
-	case *ast.ForStmt:
-		return scopeForDefine(typed.Init, parent)
-	case *ast.SwitchStmt:
-		return scopeForDefine(typed.Init, parent)
-	case *ast.TypeSwitchStmt:
-		return scopeForDefine(typed.Assign, parent)
-	case *ast.RangeStmt:
-		if typed.Tok == token.DEFINE {
-			return newNameScope(parent), true
+// Only keep a variable's initializer when it cannot be written later in this
+// function. Source order alone cannot account for repeated control flow.
+func writtenNames(root ast.Node) map[string]bool {
+	written := map[string]bool{}
+	ast.Inspect(root, func(node ast.Node) bool {
+		for _, target := range writeTargets(node) {
+			if name, ok := ast.Unparen(target).(*ast.Ident); ok {
+				written[name.Name] = true
+			}
 		}
+		return true
+	})
+	return written
+}
+
+func writeTargets(node ast.Node) []ast.Expr {
+	switch typed := node.(type) {
+	case *ast.AssignStmt:
+		// A short declaration with multiple names can also reassign a binding.
+		if typed.Tok != token.DEFINE || len(typed.Lhs) > 1 {
+			return typed.Lhs
+		}
+	case *ast.RangeStmt:
+		if typed.Tok == token.ASSIGN {
+			return []ast.Expr{typed.Key, typed.Value}
+		}
+	case *ast.IncDecStmt:
+		return []ast.Expr{typed.X}
+	case *ast.UnaryExpr:
+		if typed.Op == token.AND {
+			return []ast.Expr{typed.X}
+		}
+	}
+	return nil
+}
+
+func nestedScope(node ast.Node, parent *nameScope) (*nameScope, bool) {
+	switch node.(type) {
+	case *ast.BlockStmt, *ast.FuncLit, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt,
+		*ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.CaseClause, *ast.CommClause:
+		return newNameScope(parent), true
 	}
 	return parent, false
 }
 
-func scopeForDefine(stmt ast.Stmt, parent *nameScope) (*nameScope, bool) {
-	assign, ok := stmt.(*ast.AssignStmt)
-	if !ok || assign.Tok != token.DEFINE {
-		return parent, false
-	}
-	return newNameScope(parent), true
-}
-
-func bindNode(node ast.Node, scope *nameScope) {
-	switch typed := node.(type) {
+func (f *walkFrame) finishChild(child ast.Node, scope *nameScope) {
+	switch parent := f.node.(type) {
 	case *ast.GenDecl:
-		if typed.Tok == token.CONST || typed.Tok == token.VAR {
-			bindGenDecl(scope, typed)
-		}
-	case *ast.FuncLit:
-		declareFields(scope, typed.Type.Params)
-		declareFields(scope, typed.Type.Results)
-	case *ast.AssignStmt:
-		if typed.Tok == token.DEFINE {
-			declareExprs(scope, typed.Lhs)
+		if spec, ok := child.(*ast.ValueSpec); ok {
+			exprs := spec.Values
+			constant := parent.Tok == token.CONST
+			if constant {
+				exprs = valueExprs(spec, f.previous)
+				f.previous = exprs
+			}
+			bindSpec(scope, spec, exprs, f.iota, constant)
+			f.iota++
 		}
 	case *ast.RangeStmt:
-		if typed.Tok == token.DEFINE {
-			declareExpr(scope, typed.Key)
-			declareExpr(scope, typed.Value)
+		if child == parent.X && parent.Tok == token.DEFINE {
+			declareExpr(scope, parent.Key)
+			declareExpr(scope, parent.Value)
 		}
-	case *ast.IfStmt, *ast.ForStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt:
-		declareDefineInit(scope, defineInit(typed))
 	}
 }
 
-func defineInit(node ast.Node) ast.Stmt {
-	switch typed := node.(type) {
-	case *ast.IfStmt:
-		return typed.Init
-	case *ast.ForStmt:
-		return typed.Init
-	case *ast.SwitchStmt:
-		return typed.Init
-	case *ast.TypeSwitchStmt:
-		return typed.Assign
-	default:
-		return nil
+func finishNode(node ast.Node, scope *nameScope) {
+	if assign, ok := node.(*ast.AssignStmt); ok && assign.Tok == token.DEFINE {
+		bindShortDeclaration(scope, assign)
 	}
 }
 
-func declareDefineInit(scope *nameScope, stmt ast.Stmt) {
-	assign, ok := stmt.(*ast.AssignStmt)
-	if !ok || assign.Tok != token.DEFINE {
+func bindShortDeclaration(scope *nameScope, assign *ast.AssignStmt) {
+	if len(assign.Lhs) != len(assign.Rhs) {
+		declareExprs(scope, assign.Lhs)
 		return
 	}
-	declareExprs(scope, assign.Lhs)
+	known := scope.visibleInts()
+	for i, expr := range assign.Lhs {
+		if ident, ok := expr.(*ast.Ident); ok {
+			value, knownValue := evalInt(assign.Rhs[i], known, 0)
+			scope.declare(ident.Name, value, knownValue && !scope.writes[ident.Name])
+		}
+	}
 }
 
 func noteReference(node, parent ast.Node, fn string, names safeioNames, scope *nameScope, record referenceRecorder) {
@@ -408,7 +433,7 @@ func noteReference(node, parent ast.Node, fn string, names safeioNames, scope *n
 		if !ok {
 			return
 		}
-		if _, known := names.selectors[pkg.Name]; !known {
+		if _, known := names.selectors[pkg.Name]; !known || scope.isDeclared(pkg.Name) {
 			return
 		}
 		if !considerCallee(typed.Sel.Name, parent, typed, scope) {
@@ -416,16 +441,30 @@ func noteReference(node, parent ast.Node, fn string, names safeioNames, scope *n
 		}
 		record(fn, typed.Sel.Name, typed.Pos())
 	case *ast.Ident:
-		if selector, ok := parent.(*ast.SelectorExpr); ok && selector.Sel == typed {
-			return
-		}
-		if !names.dot && !names.samePkg {
+		if (!names.dot && !names.samePkg) || scope.isDeclared(typed.Name) || isBindingName(typed, parent) {
 			return
 		}
 		if !considerCallee(typed.Name, parent, typed, scope) {
 			return
 		}
 		record(fn, typed.Name, typed.Pos())
+	}
+}
+
+func isBindingName(name *ast.Ident, parent ast.Node) bool {
+	switch typed := parent.(type) {
+	case *ast.SelectorExpr:
+		return typed.Sel == name
+	case *ast.AssignStmt:
+		return slices.Contains(typed.Lhs, ast.Expr(name))
+	case *ast.ValueSpec:
+		return slices.Contains(typed.Names, name)
+	case *ast.RangeStmt:
+		return typed.Key == name || typed.Value == name
+	case *ast.Field, *ast.TypeSpec, *ast.LabeledStmt, *ast.BranchStmt:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -437,15 +476,25 @@ func considerCallee(name string, parent, fun ast.Node, scope *nameScope) bool {
 	if !isLimitedRead(name) {
 		return false
 	}
+	legacy := isLegacyLimitedRead(name)
 	call, ok := parent.(*ast.CallExpr)
 	if !ok || call.Fun != fun {
-		return false
+		return legacy
 	}
 	if len(call.Args) == 0 {
 		return true
 	}
 	value, known := evalInt(call.Args[len(call.Args)-1], scope.visibleInts(), 0)
-	return known && value <= 0
+	return (known && value <= 0) || (!known && legacy)
+}
+
+func isLegacyLimitedRead(name string) bool {
+	switch name {
+	case "ReadFileLimit", "ReadFileUnderLimit", "ReadFileWithinRootLimit":
+		return true
+	default:
+		return false
+	}
 }
 
 func isLimitedRead(name string) bool {
@@ -456,10 +505,15 @@ type nameScope struct {
 	parent *nameScope
 	names  map[string]bool
 	ints   map[string]int64
+	writes map[string]bool
 }
 
 func newNameScope(parent *nameScope) *nameScope {
-	return &nameScope{parent: parent, names: map[string]bool{}, ints: map[string]int64{}}
+	scope := &nameScope{parent: parent, names: map[string]bool{}, ints: map[string]int64{}}
+	if parent != nil {
+		scope.writes = parent.writes
+	}
+	return scope
 }
 
 func packageScope(consts map[string]int64) *nameScope {
@@ -480,6 +534,15 @@ func (s *nameScope) declare(name string, value int64, ok bool) {
 		return
 	}
 	delete(s.ints, name)
+}
+
+func (s *nameScope) isDeclared(name string) bool {
+	for scope := s; scope != nil; scope = scope.parent {
+		if scope.names[name] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *nameScope) visibleInts() map[string]int64 {
@@ -530,24 +593,7 @@ func declareExpr(scope *nameScope, expr ast.Expr) {
 	scope.declare(ident.Name, 0, false)
 }
 
-func bindGenDecl(scope *nameScope, gen *ast.GenDecl) {
-	iotaValue := int64(0)
-	var previous []ast.Expr
-	for _, spec := range gen.Specs {
-		value, ok := spec.(*ast.ValueSpec)
-		if !ok {
-			continue
-		}
-		exprs := valueExprs(value, previous)
-		if len(value.Values) > 0 {
-			previous = exprs
-		}
-		bindSpec(scope, value, exprs, iotaValue)
-		iotaValue++
-	}
-}
-
-func bindSpec(scope *nameScope, spec *ast.ValueSpec, exprs []ast.Expr, iotaValue int64) {
+func bindSpec(scope *nameScope, spec *ast.ValueSpec, exprs []ast.Expr, iotaValue int64, constant bool) {
 	known := scope.visibleInts()
 	for index, name := range spec.Names {
 		if name == nil {
@@ -558,7 +604,7 @@ func bindSpec(scope *nameScope, spec *ast.ValueSpec, exprs []ast.Expr, iotaValue
 		if index < len(exprs) {
 			value, ok = evalInt(exprs[index], known, iotaValue)
 		}
-		scope.declare(name.Name, value, ok)
+		scope.declare(name.Name, value, ok && (constant || !scope.writes[name.Name]))
 	}
 }
 
@@ -612,6 +658,10 @@ func bindingsInGenDecl(gen *ast.GenDecl) []constBinding {
 		if len(value.Values) > 0 {
 			previous = exprs
 		}
+		if gen.Tok == token.VAR {
+			// A variable in another build variant makes this name nonconstant.
+			exprs = nil
+		}
 		bindings = append(bindings, namedBindings(value.Names, exprs, iotaValue)...)
 		iotaValue++
 	}
@@ -628,35 +678,50 @@ func valueExprs(value *ast.ValueSpec, previous []ast.Expr) []ast.Expr {
 func namedBindings(names []*ast.Ident, exprs []ast.Expr, iotaValue int64) []constBinding {
 	var bindings []constBinding
 	for i, name := range names {
-		if name == nil || i >= len(exprs) {
+		if name == nil || name.Name == "_" {
 			continue
 		}
-		bindings = append(bindings, constBinding{name: name.Name, expr: exprs[i], iota: iotaValue})
+		binding := constBinding{name: name.Name, iota: iotaValue}
+		if i < len(exprs) {
+			binding.expr = exprs[i]
+		}
+		bindings = append(bindings, binding)
 	}
 	return bindings
 }
 
 func resolveConstBindings(bindings []constBinding) map[string]int64 {
-	values := map[string]int64{}
-	for resolvePending(bindings, values) {
+	pending := make(map[string][]constBinding)
+	for _, binding := range bindings {
+		pending[binding.name] = append(pending[binding.name], binding)
 	}
-	return values
+	values := make(map[string]int64)
+	for {
+		before := len(pending)
+		for name, variants := range pending {
+			if value, ok := commonConstValue(variants, values); ok {
+				values[name] = value
+				delete(pending, name)
+			}
+		}
+		if len(pending) == before {
+			return values
+		}
+	}
 }
 
-func resolvePending(bindings []constBinding, values map[string]int64) bool {
-	progress := false
-	for _, binding := range bindings {
-		if _, done := values[binding.name]; done {
-			continue
+// The scan includes every build tag and platform. Publish a value only after
+// every declaration agrees, so aliases cannot inherit a tentative limit.
+func commonConstValue(variants []constBinding, known map[string]int64) (int64, bool) {
+	var common int64
+	for i, variant := range variants {
+		value, ok := evalInt(variant.expr, known, variant.iota)
+		if !ok || (i > 0 && value != common) {
+			return 0, false
 		}
-		value, ok := evalInt(binding.expr, values, binding.iota)
-		if !ok {
-			continue
-		}
-		values[binding.name] = value
-		progress = true
+		common = value
 	}
-	return progress
+	return common, true
 }
 
 func evalInt(expr ast.Expr, known map[string]int64, iotaValue int64) (int64, bool) {
@@ -671,9 +736,8 @@ func evalInt(expr ast.Expr, known map[string]int64, iotaValue int64) (int64, boo
 		return evalIdentInt(typed, known, iotaValue)
 	case *ast.BinaryExpr:
 		return evalBinaryInt(typed, known, iotaValue)
-	case *ast.CallExpr:
-		return evalCallInt(typed, known, iotaValue)
 	default:
+		// Call expressions need type information, including integer conversions.
 		return 0, false
 	}
 }
@@ -690,6 +754,9 @@ func evalBasicInt(lit *ast.BasicLit) (int64, bool) {
 }
 
 func evalUnaryInt(expr *ast.UnaryExpr, known map[string]int64, iotaValue int64) (int64, bool) {
+	if expr.Op == token.ADD {
+		return evalInt(expr.X, known, iotaValue)
+	}
 	if expr.Op != token.SUB {
 		return 0, false
 	}
@@ -697,7 +764,7 @@ func evalUnaryInt(expr *ast.UnaryExpr, known map[string]int64, iotaValue int64) 
 	if !ok {
 		return 0, false
 	}
-	return -value, true
+	return constant.Int64Val(constant.UnaryOp(token.SUB, constant.MakeInt64(value), 0))
 }
 
 func evalIdentInt(ident *ast.Ident, known map[string]int64, iotaValue int64) (int64, bool) {
@@ -719,12 +786,8 @@ func evalBinaryInt(expr *ast.BinaryExpr, known map[string]int64, iotaValue int64
 
 func applyBinaryInt(op token.Token, left, right int64) (int64, bool) {
 	switch op {
-	case token.ADD:
-		return left + right, true
-	case token.SUB:
-		return left - right, true
-	case token.MUL:
-		return left * right, true
+	case token.ADD, token.SUB, token.MUL:
+		return constant.Int64Val(constant.BinaryOp(constant.MakeInt64(left), op, constant.MakeInt64(right)))
 	case token.QUO:
 		return applyQuotient(left, right)
 	case token.SHL, token.SHR:
@@ -735,7 +798,7 @@ func applyBinaryInt(op token.Token, left, right int64) (int64, bool) {
 }
 
 func applyQuotient(left, right int64) (int64, bool) {
-	if right == 0 {
+	if right == 0 || (left == math.MinInt64 && right == -1) {
 		return 0, false
 	}
 	return left / right, true
@@ -745,30 +808,7 @@ func applyShift(op token.Token, left, right int64) (int64, bool) {
 	if right < 0 || right >= 63 {
 		return 0, false
 	}
-	if op == token.SHL {
-		return left << right, true
-	}
-	return left >> right, true
-}
-
-func evalCallInt(expr *ast.CallExpr, known map[string]int64, iotaValue int64) (int64, bool) {
-	if len(expr.Args) != 1 || !isIntConversion(expr.Fun) {
-		return 0, false
-	}
-	return evalInt(expr.Args[0], known, iotaValue)
-}
-
-func isIntConversion(expr ast.Expr) bool {
-	ident, ok := expr.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	switch ident.Name {
-	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64":
-		return true
-	default:
-		return false
-	}
+	return constant.Int64Val(constant.Shift(constant.MakeInt64(left), op, uint(right)))
 }
 
 func assignIndexes(refs []rawReference) []Reference {

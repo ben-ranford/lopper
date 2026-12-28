@@ -2,7 +2,7 @@
   "name": "vscode-lopper",
   "displayName": "Lopper",
   "description": "VS Code diagnostics, dependency explorer details, baseline workflows, runtime trace analysis, and safe JS/TS quick fixes across Lopper adapters, including Kotlin Android and PowerShell.",
-  "version": "1.8.10",
+  "version": "1.8.13",
   "publisher": "BenRanford",
   "license": "MIT",
   "repository": {
@@ -374,17 +374,26 @@
   },
   "dependencies": {
     "adm-zip": "^0.6.0",
-    "tar": "^7.4.3"
+    "tar": "^8.0.0"
   },
   "devDependencies": {
-    "@vscode/vsce": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.0.0",
     "@types/adm-zip": "^0.6.0",
     "@types/vscode": "^1.90.0",
     "@vscode/test-electron": "^3.0.0",
-    "glob": "^13.0.0",
+    "glob": "^15.0.0",
     "mocha": "^12.0.0",
     "typescript": "^7.0.0"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.10"
+    },
+    "mocha": {
+      "minimatch": "^11.0.10",
+      "glob": "$glob"
+    }
   }
 }

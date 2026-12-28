@@ -14,20 +14,33 @@ type Config struct {
 }
 
 type ConfigDashboard struct {
-	Repos         []ConfigRepo    `yaml:"repos"`
-	BaselineStore string          `yaml:"baseline_store"`
-	Output        string          `yaml:"output"`
-	Ownership     ConfigOwnership `yaml:"ownership"`
+	Repos         []ConfigRepo         `yaml:"repos"`
+	BaselineStore string               `yaml:"baseline_store"`
+	Output        string               `yaml:"output"`
+	Ownership     ConfigOwnership      `yaml:"ownership"`
+	Analysis      AnalysisOptions      `yaml:"analysis"`
+	Notifications *ConfigNotifications `yaml:"notifications"`
 }
 
 type ConfigRepo struct {
-	Path     string `yaml:"path"`
-	Name     string `yaml:"name"`
-	Language string `yaml:"language"`
-	RepoURL  string `yaml:"repoUrl"`
-	Branch   string `yaml:"branch"`
-	Tag      string `yaml:"tag"`
-	Commit   string `yaml:"commit"`
+	Path     string          `yaml:"path"`
+	Name     string          `yaml:"name"`
+	Language string          `yaml:"language"`
+	RepoURL  string          `yaml:"repoUrl"`
+	Branch   string          `yaml:"branch"`
+	Tag      string          `yaml:"tag"`
+	Commit   string          `yaml:"commit"`
+	Analysis AnalysisOptions `yaml:"analysis"`
+}
+
+type ConfigNotifications struct {
+	On    *string            `yaml:"on"`
+	Slack ConfigChannelRules `yaml:"slack"`
+	Teams ConfigChannelRules `yaml:"teams"`
+}
+
+type ConfigChannelRules struct {
+	On *string `yaml:"on"`
 }
 
 type ConfigOwnership struct {
@@ -65,13 +78,15 @@ func ResolveConfigPath(configDir, value string) string {
 	return filepath.Join(configDir, trimmed)
 }
 
+const maxDashboardConfigBytes = 8 * 1024 * 1024
+
 func LoadConfig(path string) (LoadedConfig, error) {
 	trimmedPath := strings.TrimSpace(path)
 	if trimmedPath == "" {
 		return LoadedConfig{}, fmt.Errorf("dashboard config path is required")
 	}
 
-	data, err := safeio.ReadFile(trimmedPath)
+	data, err := safeio.ReadRegularFileLimit(trimmedPath, maxDashboardConfigBytes)
 	if err != nil {
 		return LoadedConfig{}, err
 	}

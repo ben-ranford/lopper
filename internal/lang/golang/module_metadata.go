@@ -244,7 +244,7 @@ func normalizedDirSet(dirs map[string]struct{}) map[string]struct{} {
 	return normalized
 }
 
-func unionDirSet(primary map[string]struct{}, extra map[string]struct{}) map[string]struct{} {
+func unionDirSet(primary, extra map[string]struct{}) map[string]struct{} {
 	if len(primary) == 0 && len(extra) == 0 {
 		return nil
 	}
@@ -496,7 +496,7 @@ func readGoWorkUseEntries(repoPath string) ([]string, error) {
 	if !exists {
 		return nil, nil
 	}
-	content, err := safeio.ReadFileUnder(repoPath, workPath)
+	content, err := safeio.ReadRegularFileUnderLimit(repoPath, workPath, maxGoModBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -759,19 +759,8 @@ func resolveRepoBoundedPath(repoPath, value string) (string, bool) {
 	}
 	resolved = filepath.Clean(resolved)
 
-	repoAbs, err := filepath.Abs(repoPath)
-	if err != nil {
-		return "", false
-	}
 	resolvedAbs, err := filepath.Abs(resolved)
-	if err != nil {
-		return "", false
-	}
-	relativeToRepo, err := filepath.Rel(repoAbs, resolvedAbs)
-	if err != nil {
-		return "", false
-	}
-	if relativeToRepo == ".." || strings.HasPrefix(relativeToRepo, ".."+string(filepath.Separator)) {
+	if err != nil || !shared.IsPathWithin(repoPath, resolvedAbs) {
 		return "", false
 	}
 	return resolvedAbs, true

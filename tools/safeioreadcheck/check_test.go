@@ -69,6 +69,15 @@ import sio "github.com/ben-ranford/lopper/internal/safeio"
 func aliased(path string) {
 	_, _ = sio.ReadFile(path)
 }
+
+func aliasParameter(path string, sio struct{ ReadFile func(string) ([]byte, error) }) {
+	_, _ = sio.ReadFile(path)
+}
+
+func aliasInitializer(path string) {
+	var sio, _ = sio.ReadFile(path)
+	_ = sio
+}
 `,
 		"dot.go": `package sample
 
@@ -76,6 +85,17 @@ import . "github.com/ben-ranford/lopper/internal/safeio"
 
 func dotted(path string) {
 	_, _ = ReadFile(path)
+}
+
+func dottedParameter(path string, ReadFile func(string) ([]byte, error)) {
+	_, _ = ReadFile(path)
+}
+
+func dottedLocal(path string, reader func(string) ([]byte, error)) {
+	var ReadFile = reader
+	_, _ = ReadFile(path)
+	ReadFileUnder := reader
+	_, _ = ReadFileUnder(path)
 }
 `,
 		"blank.go": `package sample
@@ -110,6 +130,17 @@ const (
 func useIota(root, path string) {
 	_, _ = safeio.ReadFileUnderLimit(root, path, iotaZero)
 	_, _ = safeio.ReadFileUnderLimit(root, path, iotaOne)
+}
+
+var sharedLimit int64 = 12
+
+func dynamicLimit(root, path string) {
+	_, _ = safeio.ReadFileUnderLimit(root, path, sharedLimit)
+	_, _ = safeio.ReadRegularFileUnderLimit(root, path, sharedLimit)
+}
+
+func unevaluatedLimit(root, path string) {
+	_, _ = safeio.ReadFileUnderLimit(root, path, 2 ^ 2)
 }
 `,
 		"methods.go": `package sample
@@ -164,6 +195,14 @@ func hidden(path string) {
 	_, _ = safeio.ReadFile(path)
 }
 `,
+		"internal/dist/read.go": `package dist
+
+import "github.com/ben-ranford/lopper/internal/safeio"
+
+func read(path string) {
+	_, _ = safeio.ReadFile(path)
+}
+`,
 		".artifacts/generated.go": `package generated
 
 import "github.com/ben-ranford/lopper/internal/safeio"
@@ -193,16 +232,23 @@ func generated(path string) {
 		"unbounded.go\tloadLimited\tsafeio.ReadFileUnderLimit\t4",
 		"unbounded.go\tloadLimited\tsafeio.ReadFileUnderLimit\t5",
 		"unbounded.go\tloadLimited\tsafeio.ReadFileUnderLimit\t6",
+		"unbounded.go\tloadLimited\tsafeio.ReadFileUnderLimit\t7",
+		"unbounded.go\tloadLimited\tsafeio.ReadFileUnderLimit\t8",
 		"unbounded.go\tloadLimited\tsafeio.ReadFileLimit\t1",
 		"unbounded.go\tbox.read\tsafeio.ReadFile\t1",
 		"alias.go\taliased\tsafeio.ReadFile\t1",
+		"alias.go\taliasInitializer\tsafeio.ReadFile\t1",
 		"dot.go\tdotted\tsafeio.ReadFile\t1",
 		"values.go\tvar:readFile\tsafeio.ReadFile\t1",
 		"values.go\tuseIota\tsafeio.ReadFileUnderLimit\t1",
+		"values.go\tdynamicLimit\tsafeio.ReadFileUnderLimit\t1",
+		"values.go\tunevaluatedLimit\tsafeio.ReadFileUnderLimit\t1",
 		"methods.go\tpair.read\tsafeio.ReadFile\t1",
 		"methods.go\tpair.readUnder\tsafeio.ReadFileUnder\t1",
 		"methods.go\treceiver.raw\tsafeio.ReadFile\t1",
 		"same/read.go\tReadFileUnder\tsafeio.ReadFileUnderLimit\t1",
+		"same/read.go\tReadFileUnderLimit\tsafeio.ReadFileLimit\t1",
+		"internal/dist/read.go\tread\tsafeio.ReadFile\t1",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("reads = %d, want %d\n%s", len(got), len(want), strings.Join(keys(got), "\n"))
@@ -221,7 +267,10 @@ func TestLocalConstantsCannotBypassZeroLimit(t *testing.T) {
 
 import "github.com/ben-ranford/lopper/internal/safeio"
 
-const packageLimit = 1 << 20
+const (
+	packageLimit int64 = 1 << 20
+	zeroLimit int64 = 0
+)
 
 func zero(path string) {
 	const limit = 0
@@ -251,7 +300,7 @@ func afterBlock(path string) {
 }
 
 func param(path string, packageLimit int64) {
-	_, _ = safeio.ReadFileLimit(path, packageLimit)
+	_, _ = safeio.ReadRegularFileLimit(path, packageLimit)
 }
 
 func localIota(path string) {
@@ -261,6 +310,94 @@ func localIota(path string) {
 	)
 	_, _ = safeio.ReadFileLimit(path, zero)
 	_, _ = safeio.ReadFileLimit(path, one)
+}
+
+func shortDeclaration(path string) {
+	limit := zeroLimit
+	_, _ = safeio.ReadFileLimit(path, limit)
+}
+
+func shortInitializer(path string) {
+	const limit int64 = 0
+	if limit := +limit; limit == 0 {
+		_, _ = safeio.ReadFileLimit(path, limit)
+	}
+}
+
+func shortPositive(path string) {
+	limit := +packageLimit
+	_, _ = safeio.ReadFileLimit(path, limit)
+}
+
+func defaultVarLimit(path string) {
+	var (
+		positive = packageLimit
+		limit int64
+	)
+	_, _ = safeio.ReadFileLimit(path, positive)
+	_, _ = safeio.ReadFileLimit(path, limit)
+}
+
+func scopedSwitch(path string, first bool) {
+	limit := zeroLimit
+	switch first {
+	case true:
+		limit := packageLimit
+		_, _ = safeio.ReadRegularFileLimit(path, limit)
+	default:
+		_, _ = safeio.ReadRegularFileLimit(path, limit)
+	}
+}
+
+func scopedTypeSwitch(path string, value any) {
+	limit := zeroLimit
+	switch limit := packageLimit; value.(type) {
+	default:
+		_, _ = safeio.ReadRegularFileLimit(path, limit)
+	}
+	_, _ = safeio.ReadRegularFileLimit(path, limit)
+}
+
+func scopedSelect(path string, ready <-chan struct{}) {
+	limit := zeroLimit
+	select {
+	case <-ready:
+		limit := packageLimit
+		_, _ = safeio.ReadRegularFileLimit(path, limit)
+	default:
+		_, _ = safeio.ReadRegularFileLimit(path, limit)
+	}
+}
+
+func loopBound(path string, count int) {
+	limit := packageLimit
+	for range count {
+		_, _ = safeio.ReadFileLimit(path, limit)
+		limit = packageLimit / 2
+	}
+}
+
+func stableLoopBound(path string, count int) {
+	limit := packageLimit
+	for range count {
+		_, _ = safeio.ReadFileLimit(path, limit)
+	}
+}
+
+func updatedLimit(path string, next int64, values []int64) {
+	limit := zeroLimit
+	limit = next
+	_, _ = safeio.ReadRegularFileLimit(path, limit)
+	other := zeroLimit
+	other++
+	_, _ = safeio.ReadRegularFileLimit(path, other)
+	addressed := zeroLimit
+	_ = &addressed
+	_, _ = safeio.ReadRegularFileLimit(path, addressed)
+	iterated := zeroLimit
+	for _, iterated = range values {
+		_, _ = safeio.ReadRegularFileLimit(path, iterated)
+	}
 }
 `,
 	})
@@ -278,6 +415,13 @@ func localIota(path string) {
 		"local.go\tshadowsPackage\tsafeio.ReadFileLimit\t1",
 		"local.go\tafterBlock\tsafeio.ReadFileLimit\t1",
 		"local.go\tlocalIota\tsafeio.ReadFileLimit\t1",
+		"local.go\tshortDeclaration\tsafeio.ReadFileLimit\t1",
+		"local.go\tshortInitializer\tsafeio.ReadFileLimit\t1",
+		"local.go\tdefaultVarLimit\tsafeio.ReadFileLimit\t1",
+		"local.go\tscopedSwitch\tsafeio.ReadRegularFileLimit\t1",
+		"local.go\tscopedTypeSwitch\tsafeio.ReadRegularFileLimit\t1",
+		"local.go\tscopedSelect\tsafeio.ReadRegularFileLimit\t1",
+		"local.go\tloopBound\tsafeio.ReadFileLimit\t1",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("reads = %#v", got)
@@ -449,18 +593,28 @@ func TestEvalIntCoversArithmeticEdges(t *testing.T) {
 	}{
 		{expr: "1 + 2", want: 3, ok: true},
 		{expr: "n - 1", want: 2, ok: true},
+		{expr: "5 / 2", want: 2, ok: true},
 		{expr: "8 >> 1", want: 4, ok: true},
+		{expr: "9223372036854775807 + 1", ok: false},
+		{expr: "(-9223372036854775807 - 1) - 1", ok: false},
+		{expr: "((1 << 61) * 5) / 2", ok: false},
+		{expr: "(1 << 61) << 3", ok: false},
+		{expr: "-(-9223372036854775807 - 1)", ok: false},
+		{expr: "(-9223372036854775807 - 1) / -1", ok: false},
 		{expr: "1 << 63", ok: false},
 		{expr: "1 >> -1", ok: false},
 		{expr: "1 / 0", ok: false},
 		{expr: "1 & 1", ok: false},
 		{expr: "1.5", ok: false},
 		{expr: "missing", ok: false},
-		{expr: "int32(4)", want: 4, ok: true},
+		{expr: "int32(4)", ok: false},
+		{expr: "int64(uint8(n))", ok: false},
 		{expr: "notInt(4)", ok: false},
 		{expr: "byte", ok: false},
 		{expr: "9223372036854775808", ok: false},
-		{expr: "+1", ok: false},
+		{expr: "+1", want: 1, ok: true},
+		{expr: "+0", want: 0, ok: true},
+		{expr: "^1", ok: false},
 		{expr: "-missing", ok: false},
 		{expr: "1 + missing", ok: false},
 		{expr: "(int64)(1)", ok: false},

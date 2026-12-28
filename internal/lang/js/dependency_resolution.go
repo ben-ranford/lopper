@@ -4,7 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
+
+	"github.com/ben-ranford/lopper/internal/lang/shared"
 )
 
 type dependencyResolutionRequest struct {
@@ -32,7 +33,7 @@ func resolveDependencyRootFromDir(repoPath, startDir, dependency string) string 
 	if err != nil {
 		return ""
 	}
-	if !isPathWithin(absStart, absRepo) {
+	if !shared.IsPathWithin(absRepo, absStart) {
 		return ""
 	}
 
@@ -53,7 +54,7 @@ func resolveDependencyRootFromDir(repoPath, startDir, dependency string) string 
 	return ""
 }
 
-func resolveDependencyRootsFromDeclarationDirs(repoPath string, dependency string, declarationDirs map[string]struct{}) []string {
+func resolveDependencyRootsFromDeclarationDirs(repoPath, dependency string, declarationDirs map[string]struct{}) []string {
 	rootsSet := make(map[string]struct{})
 	for dir := range declarationDirs {
 		if resolved := resolveDependencyRootFromDir(repoPath, dir, dependency); resolved != "" {
@@ -69,7 +70,7 @@ func resolveDependencyRootsFromDeclarationDirs(repoPath string, dependency strin
 	return roots
 }
 
-func resolveDependencyRootsFromScan(repoPath string, dependency string, scanResult ScanResult) []string {
+func resolveDependencyRootsFromScan(repoPath, dependency string, scanResult ScanResult) []string {
 	rootsSet := make(map[string]struct{})
 	for _, file := range scanResult.Files {
 		for _, imp := range file.Imports {
@@ -108,15 +109,4 @@ func resolveDependencyRootAtDir(rootDir, dependency string) (string, bool) {
 		return "", false
 	}
 	return root, true
-}
-
-func isPathWithin(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	if rel == ".." {
-		return false
-	}
-	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

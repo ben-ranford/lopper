@@ -436,7 +436,7 @@ func (d *sourceDiscoverer) discoverFile(path string) error {
 	if !isSourceFile(path) || isGeneratedSource(path) {
 		return nil
 	}
-	content, relativePath, err := shared.ReadSourceFile(d.repoPath, path)
+	content, relativePath, err := shared.ReadSourceFile(d.repoPath, path, maxDotNetSourceBytes)
 	if err != nil {
 		return err
 	}
@@ -520,8 +520,8 @@ func parsePackageVersions(repoPath, manifestPath string) ([]string, error) {
 	return parseManifestDependencies(repoPath, manifestPath, "PackageVersion")
 }
 
-func parseManifestDependencies(repoPath, manifestPath string, elementName string) ([]string, error) {
-	content, err := safeio.ReadFileUnder(repoPath, manifestPath)
+func parseManifestDependencies(repoPath, manifestPath, elementName string) ([]string, error) {
+	content, err := safeio.ReadRegularFileUnderLimit(repoPath, manifestPath, maxDotNetManifestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -675,8 +675,8 @@ func isSourceFileName(lowerName string) bool {
 	return strings.HasSuffix(lowerName, csharpSourceExt) || strings.HasSuffix(lowerName, fsharpSourceExt)
 }
 
-func addSolutionRoots(repoPath string, solutionPath string, roots map[string]struct{}) error {
-	content, err := safeio.ReadFileUnder(repoPath, solutionPath)
+func addSolutionRoots(repoPath, solutionPath string, roots map[string]struct{}) error {
+	content, err := safeio.ReadRegularFileUnderLimit(repoPath, solutionPath, maxDotNetManifestBytes)
 	if err != nil {
 		return err
 	}
@@ -700,19 +700,7 @@ func addSolutionRoots(repoPath string, solutionPath string, roots map[string]str
 }
 
 func isRepoBoundedPath(repoPath, candidatePath string) bool {
-	repoAbs, err := filepath.Abs(repoPath)
-	if err != nil {
-		return false
-	}
-	candidateAbs, err := filepath.Abs(candidatePath)
-	if err != nil {
-		return false
-	}
-	relativeToRepo, err := filepath.Rel(repoAbs, candidateAbs)
-	if err != nil {
-		return false
-	}
-	return relativeToRepo != ".." && !strings.HasPrefix(relativeToRepo, ".."+string(filepath.Separator))
+	return shared.IsPathWithin(repoPath, candidatePath)
 }
 
 var (

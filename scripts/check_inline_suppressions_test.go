@@ -833,7 +833,7 @@ func TestInlineSuppressionCheckDetectsMarkerImmediatelyAfterAClosedString(t *tes
 	}
 }
 
-func assertSuppressionDetectedForNarrowSingleQuoteSource(t *testing.T, path string, wrapperStart string, wrapperEnd string, line string) {
+func assertSuppressionDetectedForNarrowSingleQuoteSource(t *testing.T, path, wrapperStart, wrapperEnd, line string) {
 	t.Helper()
 
 	repoDir := newInlineSuppressionRepo(t)
@@ -948,7 +948,7 @@ func TestInlineSuppressionCheckSeedsQuoteStateAcrossADiffContextGap(t *testing.T
 	}
 }
 
-func assertSuppressionCheckPassesForSourceNamed(t *testing.T, filename string, source string) {
+func assertSuppressionCheckPassesForSourceNamed(t *testing.T, filename, source string) {
 	t.Helper()
 
 	repoDir := newInlineSuppressionRepo(t)
@@ -977,7 +977,7 @@ func TestInlineSuppressionCheckRequiresAFreeStandingHashInAHashOnlyLanguage(t *t
 	assertSuppressionCheckPassesForSourceNamed(t, "build.sh", "echo foo#nolint\n")
 }
 
-func assertSuppressionDetectedForFileAndLine(t *testing.T, filename string, line string) {
+func assertSuppressionDetectedForFileAndLine(t *testing.T, filename, line string) {
 	t.Helper()
 
 	repoDir := newInlineSuppressionRepo(t)
@@ -1278,6 +1278,16 @@ func esacBoundaryCases() []shellBoundaryCase {
 
 func shellBoundaryCases() []shellBoundaryCase {
 	return append([]shellBoundaryCase{
+		{"function body", "value=$(choose() case choice in\n", "choice)#", "printf selected;; esac; choose)\n", true},
+		{"function body with blanks", "value=$(choose \t( ) case choice in\n", "choice)#", "printf selected;; esac; choose)\n", true},
+		{"function body on next line", "value=$(choose ()\ncase choice in\n", "choice)#", "printf selected;; esac; choose)\n", true},
+		{"completed function", "", "value=$(choose() case choice in choice) printf selected;; esac; choose)#", "", false},
+		{"later outer pattern", "value=$(case x in first) case y in inside) :;; esac;;\n", "x)#", "printf selected;; esac)\n", true},
+		{"later outer optional pattern", "value=$(case x in (first) case y in (inside) :;; esac;;\n", "(x)#", "printf selected;; esac)\n", true},
+		{"three nested cases", "value=$(case x in first) case y in middle) case z in inner) :;; esac;; esac;;\n", "x)#", "printf selected;; esac)\n", true},
+		{"nested plus subshell", "value=$(case x in first) (case y in inner) :;; esac);;\n", "x)#", "printf selected;; esac)\n", true},
+		{"inside inner pattern", "value=$(case x in x) case y in\n", "y)#", "printf selected;; esac;; esac)\n", true},
+		{"nested case suffix", "", "value=$(case x in x) case y in y) printf selected;; esac;; other) :;; esac)#", "", false},
 		{"command", "", "v=$(printf hi)#", "", false},
 		{"arithmetic", "", "v=$((1+2))#", "", false},
 		{"nested command", "", "v=$(printf %s $(printf hi))#", "", false},
@@ -1345,29 +1355,80 @@ func shellBoundaryCases() []shellBoundaryCase {
 	}, append(subshellBoundaryCases(), esacBoundaryCases()...)...)
 }
 
+type namedShellBoundary struct {
+	file string
+	shellBoundaryCase
+}
+
+func readShellBoundaryCases(t *testing.T, fixturePath string) []namedShellBoundary {
+	t.Helper()
+	var fixtures []struct {
+		File        string
+		Name        string
+		Prefix      string
+		Target      string
+		Suffix      string
+		WantComment bool
+	}
+	readJSONConfig(t, fixturePath, &fixtures)
+
+	cases := make([]namedShellBoundary, 0, len(fixtures))
+	for _, fixture := range fixtures {
+		cases = append(cases, namedShellBoundary{
+			file: fixture.File,
+			shellBoundaryCase: shellBoundaryCase{
+				name: fixture.Name, prefix: fixture.Prefix, target: fixture.Target,
+				suffix: fixture.Suffix, wantComment: fixture.WantComment,
+			},
+		})
+	}
+	return cases
+}
+
+func shellFileBoundaryCases(t *testing.T) []namedShellBoundary {
+	t.Helper()
+	var cases []namedShellBoundary
+	for _, tc := range shellBoundaryCases() {
+		cases = append(cases, namedShellBoundary{"build.sh", tc})
+	}
+	cases = append(cases, readShellBoundaryCases(t, "scripts/testdata/shell_array_boundaries.json")...)
+	cases = append(cases, readShellBoundaryCases(t, "scripts/testdata/shell_dialect_boundaries.json")...)
+	return append(cases,
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed case", "value=$(time case choice in\n", "choice)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.ksh", shellBoundaryCase{"timed group", "value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"timed pipeline", "value=$(:; time -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.sh", shellBoundaryCase{"continued timing option", "value=$(time \\\n -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true}},
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"unrecognized timing option", "", "value=$(time -p case x in literal)#", "", false}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"external time", "", "value=$(command time printf %s case)#", "", false}},
+		namedShellBoundary{"build.sh", shellBoundaryCase{"quoted time", "", "value=$(\"time\" printf %s case)#", "", false}},
+		namedShellBoundary{"build.zsh", shellBoundaryCase{"timed command suffix", "", "value=$(time case x in x) :;; esac)#", "", false}},
+		namedShellBoundary{"build.bash", shellBoundaryCase{"quoted timing option", "", "value=$(printf %s \"time\" \"-p\" case)#", "", false}},
+	)
+}
+
 func TestInlineSuppressionCheckIgnoresShellClosingParenHash(t *testing.T) {
 	t.Parallel()
-	for _, tc := range shellBoundaryCases() {
+	for _, tc := range shellFileBoundaryCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			repoDir := newInlineSuppressionRepo(t)
 			outputPath := filepath.Join(repoDir, ".artifacts", "inline-suppressions.json")
 			line := tc.target + "nolint rationale=temporary parser false positive; owner=@security; remove-when=parser fixed"
-			writeFile(t, filepath.Join(repoDir, "build.sh"), tc.prefix+tc.target+"old\n"+tc.suffix)
-			testutil.RunGit(t, repoDir, "add", "build.sh")
+			writeFile(t, filepath.Join(repoDir, tc.file), tc.prefix+tc.target+"old\n"+tc.suffix)
+			testutil.RunGit(t, repoDir, "add", tc.file)
 			testutil.RunGit(t, repoDir, "commit", "-m", "add shell source")
-			writeFile(t, filepath.Join(repoDir, "build.sh"), tc.prefix+line+"\n"+tc.suffix)
-			testutil.RunGit(t, repoDir, "add", "build.sh")
+			writeFile(t, filepath.Join(repoDir, tc.file), tc.prefix+line+"\n"+tc.suffix)
+			testutil.RunGit(t, repoDir, "add", tc.file)
 			output, err := runSuppressionCheckWithEnv(repoDir, "SUPPRESSION_TRACKING_OUTPUT="+outputPath)
 			if err != nil {
 				t.Fatalf("shell check failed: %v\n%s", err, output)
 			}
-			assertShellSuppressionRecords(t, outputPath, line, tc.wantComment)
+			assertShellSuppressionRecords(t, outputPath, tc.file, line, tc.wantComment)
 		})
 	}
 }
 
-func assertShellSuppressionRecords(t *testing.T, outputPath, line string, wantComment bool) {
+func assertShellSuppressionRecords(t *testing.T, outputPath, file, line string, wantComment bool) {
 	t.Helper()
 	if _, statErr := os.Stat(outputPath); os.IsNotExist(statErr) && !wantComment {
 		return
@@ -1380,7 +1441,7 @@ func assertShellSuppressionRecords(t *testing.T, outputPath, line string, wantCo
 	if len(records) != want {
 		t.Fatalf("got %d records, want %d: %#v", len(records), want, records)
 	}
-	if want == 1 && (records[0].Content != line || records[0].Fingerprint != suppressionFingerprint("build.sh", line, 1)) {
+	if want == 1 && (records[0].Content != line || records[0].Fingerprint != suppressionFingerprint(file, line, 1)) {
 		t.Fatalf("source content or fingerprint changed: %#v", records[0])
 	}
 }
@@ -1510,11 +1571,25 @@ func newInlineSuppressionRepo(t *testing.T) string {
 		t.Fatalf("read script: %v", err)
 	}
 	writeFileMode(t, filepath.Join(scriptDir, "check-inline-suppressions.sh"), string(scriptData), 0o755)
+	trackerData, err := os.ReadFile(filepath.Join(cwd, "inline_suppression_tracker.js"))
+	if err != nil {
+		t.Fatalf("read suppression tracker: %v", err)
+	}
+	writeFile(t, filepath.Join(scriptDir, "inline_suppression_tracker.js"), string(trackerData))
+	cliName := "inline_suppression_tracker_cli.mjs"
+	cliData, err := os.ReadFile(filepath.Join(cwd, cliName))
+	// The regression proof can apply this test to a base with the shell-only checker.
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read suppression tracker CLI: %v", err)
+	}
+	if err == nil {
+		writeFile(t, filepath.Join(scriptDir, cliName), string(cliData))
+	}
 
 	testutil.RunGit(t, repoDir, "init", "-b", "main")
 	testutil.RunGit(t, repoDir, "config", "user.name", "Test User")
 	testutil.RunGit(t, repoDir, "config", "user.email", "test@example.com")
-	testutil.RunGit(t, repoDir, "add", "scripts/check-inline-suppressions.sh")
+	testutil.RunGit(t, repoDir, "add", "scripts")
 	testutil.RunGit(t, repoDir, "commit", "-m", "baseline")
 
 	return repoDir
@@ -1532,7 +1607,7 @@ func runSuppressionCheckWithEnv(repoDir string, env ...string) (string, error) {
 	return string(output), err
 }
 
-func runCommand(t *testing.T, dir string, name string, args ...string) string {
+func runCommand(t *testing.T, dir, name string, args ...string) string {
 	t.Helper()
 
 	cmd := exec.Command(name, args...)
@@ -1568,7 +1643,7 @@ func withoutGitEnv() []string {
 	return filtered
 }
 
-func writeFile(t *testing.T, path string, content string) {
+func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	writeFileMode(t, path, content, 0o644)
 }
@@ -1583,41 +1658,9 @@ func readFile(t *testing.T, path string) string {
 	return string(content)
 }
 
-func writeFileMode(t *testing.T, path string, content string, mode os.FileMode) {
+func writeFileMode(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", dir, err)
-	}
-	tempFile, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		t.Fatalf("create temp file for %s: %v", path, err)
-	}
-	tempPath := tempFile.Name()
-	t.Cleanup(func() {
-		if err := os.Remove(tempPath); err != nil && !os.IsNotExist(err) {
-			t.Errorf("remove temp file %s: %v", tempPath, err)
-		}
-	})
-	if _, err := tempFile.WriteString(content); err != nil {
-		if closeErr := tempFile.Close(); closeErr != nil {
-			t.Fatalf("write %s: %v; close after write failure: %v", tempPath, err, closeErr)
-		}
-		t.Fatalf("write %s: %v", tempPath, err)
-	}
-	if err := tempFile.Chmod(mode); err != nil {
-		if closeErr := tempFile.Close(); closeErr != nil {
-			t.Fatalf("chmod %s: %v; close after chmod failure: %v", tempPath, err, closeErr)
-		}
-		t.Fatalf("chmod %s: %v", tempPath, err)
-	}
-	if err := tempFile.Close(); err != nil {
-		t.Fatalf("close %s: %v", tempPath, err)
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		t.Fatalf("rename %s to %s: %v", tempPath, path, err)
-	}
+	testutil.MustInstallFile(t, path, content, mode)
 }
 
 func newMockGH(t *testing.T) (string, string) {

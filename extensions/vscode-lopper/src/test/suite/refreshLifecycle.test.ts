@@ -1,7 +1,9 @@
 import * as assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { chmod, mkdtemp, rename, rm, rmdir, utimes, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mock } from "node:test";
 import * as vscode from "vscode";
 
 import { binaryFileSignature } from "../../binaryIdentity";
@@ -28,6 +30,216 @@ type TestController = ReturnType<typeof __testing.createController>;
 suite("refresh lifecycle", () => {
   setup(() => {
     deactivate();
+  });
+
+  test("explicit commands stop when their workspace root is unavailable", async function () {
+    this.timeout(30_000);
+
+    await withHarness(async (harness) => {
+      const target = vscode.workspace.workspaceFolders?.[1];
+      assert.ok(target, "expected a second workspace folder");
+      await vscode.window.showTextDocument(harness.document);
+      const analyses: vscode.WorkspaceFolder[] = [];
+      const messages: string[] = [];
+      const runner: WorkspaceAnalysisRunner = {
+        analyseWorkspace: async (folder) => {
+          analyses.push(folder);
+          return makeAnalysis(harness, { dependencyCount: 0, usedPercent: 0 });
+        },
+        exportWorkspace: async () => assert.fail("unexpected export"),
+        applyCodemod: async () => assert.fail("unexpected codemod"),
+      };
+      const controller = __testing.createController(runner, { registerWithVSCode: true, resolveLanguage: async () => "js-ts" });
+      const realpath = realpathSync.native;
+      const prompt = () => assert.fail("an unavailable explicit target must stop before asking for input");
+      const mocks = [
+        mock.method(realpathSync, "native", (candidate: string) => {
+          if (candidate === target.uri.fsPath) {
+            throw Object.assign(new Error("fixture workspace unavailable"), { code: "EACCES" });
+          }
+          return realpath(candidate);
+        }),
+        mock.method(vscode.window, "showInformationMessage", async (message: string) => {
+          messages.push(message);
+          return undefined;
+        }),
+        mock.method(vscode.window, "showInputBox", prompt),
+        mock.method(vscode.window, "showQuickPick", prompt),
+        mock.method(vscode.window, "showOpenDialog", prompt),
+        mock.method(vscode.window, "showSaveDialog", prompt),
+        mock.method(vscode.window, "showWorkspaceFolderPick", prompt),
+      ];
+      try {
+        const commands = [
+          "lopper.refreshWorkspace", "lopper.refreshWorkspace.force", "lopper.refreshWorkspace.package",
+          "lopper.refreshWorkspace.repo", "lopper.refreshWorkspace.changedPackages", "lopper.refreshWorkspace.runtime",
+          "lopper.saveBaseline", "lopper.compareBaseline", "lopper.exportAnalysis.json",
+        ];
+        for (const command of commands) {
+          await vscode.commands.executeCommand(command, target.uri.fsPath);
+        }
+        await vscode.commands.executeCommand("lopper.analyseDependency", "fixture", target.uri.fsPath);
+        await vscode.commands.executeCommand("lopper.applyCodemod", "fixture", target.uri.fsPath);
+        assert.equal(analyses.length, 0);
+        assert.equal(messages.length, commands.length + 2);
+        assert.ok(messages.every((message) => message === "The selected workspace folder is unavailable for Lopper."));
+
+        await vscode.commands.executeCommand("lopper.refreshWorkspace");
+        await vscode.commands.executeCommand("lopper.refreshWorkspace.force", harness.folder.uri.fsPath);
+        assert.deepEqual(analyses.map((folder) => folder.uri.fsPath), [harness.folder.uri.fsPath, harness.folder.uri.fsPath]);
+      } finally {
+        for (const stub of mocks) {
+          stub.mock.restore();
+        }
+        controller.dispose();
+      }
+    });
+  });
+
+  test("rejects a listed root after removal or replacement with a file", async function () {
+    this.timeout(30_000);
+
+    await withHarness(async (harness) => {
+      const folder = vscode.workspace.workspaceFolders?.[1];
+      assert.ok(folder, "expected a second workspace folder");
+      const document = await workspaceDocument(folder);
+      await vscode.window.showTextDocument(document);
+      const range = new vscode.Range(0, 0, 0, 10);
+      const codeActions = () => vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+        "vscode.executeCodeActionProvider", document.uri, range,
+      );
+      const lopperActions = async () => (await codeActions() ?? []).filter(
+        (action) => action.title.includes("scope-lib/chunk") || action.title.includes("Apply Lopper codemod"),
+      );
+      const root = folder.uri.fsPath;
+      const holdingDirectory = await mkdtemp(path.join(path.dirname(root), "lopper-offline-"));
+      const parkedRoot = path.join(holdingDirectory, "workspace");
+      const analyses: vscode.WorkspaceFolder[] = [];
+      const pending = new Map<vscode.WorkspaceFolder, { analysis: WorkspaceAnalysis; result: Deferred<WorkspaceAnalysis>; signal: AbortSignal }>();
+      let deferAnalysis = false;
+      const controller = __testing.createController({
+        analyseWorkspace: async (selected, options) => {
+          analyses.push(selected);
+          const analysis = makeAnalysis({ ...harness, folder: selected }, { dependencyCount: 1, usedPercent: 50 });
+          attachScopeLibCodemod(analysis);
+          if (!deferAnalysis) {
+            return analysis;
+          }
+          assert.ok(options?.signal);
+          const result = deferred<WorkspaceAnalysis>();
+          pending.set(selected, { analysis, result, signal: options.signal });
+          return result.promise;
+        },
+        exportWorkspace: async () => assert.fail("unexpected export"),
+        applyCodemod: async () => assert.fail("unexpected codemod"),
+      }, { registerWithVSCode: true, resolveLanguage: async () => "js-ts" });
+      const messages: string[] = [];
+      const information = mock.method(vscode.window, "showInformationMessage", async (message: string) => {
+        messages.push(message);
+        return undefined;
+      });
+      const force = (target: vscode.WorkspaceFolder) => vscode.commands.executeCommand(
+        "lopper.refreshWorkspace.force", target.uri.fsPath,
+      );
+      let running: Thenable<unknown>[] = [];
+      try {
+        await force(folder);
+        await force(harness.folder);
+        assert.ok((await lopperActions()).length > 0, "expected a cached codemod action");
+        assert.equal(await hasLopperQuickFixHover(document, range.start), true, "expected cached hover for the target");
+        const healthyDiagnostics = vscode.languages.getDiagnostics(harness.document.uri);
+        assert.ok(healthyDiagnostics.some((item) => item.source === "lopper"), "expected healthy workspace diagnostics");
+
+        deferAnalysis = true;
+        running = [force(folder), force(harness.folder)];
+        await waitForAssertion(() => assert.equal(pending.size, 2));
+        await rename(root, parkedRoot);
+        try {
+          for (const replace of [false, true]) {
+            if (replace) {
+              await writeFile(root, "workspace replaced by a regular file", "utf8");
+            }
+            assert.ok(vscode.workspace.workspaceFolders?.some((listed) => listed.uri.toString() === folder.uri.toString()));
+            assert.deepEqual(await lopperActions(), []);
+            await force(folder);
+            assert.equal(pending.get(folder)?.signal.aborted, true, "explicit refresh should abort the unavailable root");
+            assert.equal(pending.get(harness.folder)?.signal.aborted, false, "explicit refresh should preserve the healthy run");
+            assert.equal(vscode.languages.getDiagnostics(document.uri).some((item) => item.source === "lopper"), false);
+            assert.equal(await hasLopperQuickFixHover(document, range.start), false);
+            assert.deepEqual(vscode.languages.getDiagnostics(harness.document.uri), healthyDiagnostics);
+            assert.equal(analyses.length, 4, "unavailable explicit refresh must avoid dispatch and fallback");
+          }
+          assert.deepEqual(messages, Array(2).fill("The selected workspace folder is unavailable for Lopper."));
+          deferAnalysis = false;
+          for (const item of pending.values()) {
+            item.result.resolve(item.analysis);
+          }
+          await waitForPromise(Promise.all(running), "existing analysis after an unavailable refresh");
+          assert.equal(vscode.languages.getDiagnostics(document.uri).some((item) => item.source === "lopper"), false);
+          await vscode.commands.executeCommand("lopper.refreshWorkspace");
+          assert.equal(analyses.at(-1), harness.folder);
+        } finally {
+          await rm(root, { force: true });
+          await rename(parkedRoot, root);
+        }
+      } finally {
+        for (const item of pending.values()) {
+          item.result.resolve(item.analysis);
+        }
+        await Promise.all(running);
+        information.mock.restore();
+        controller.dispose();
+        await rmdir(holdingDirectory);
+      }
+    });
+  });
+
+  test("reports an unavailable single workspace on Command Palette refresh", async function () {
+    this.timeout(30_000);
+
+    await withHarness(async (harness) => {
+      const folder = harness.folder;
+      await vscode.window.showTextDocument(harness.document);
+      const controller = __testing.createController({
+        analyseWorkspace: async () => {
+          const analysis = makeAnalysis(harness, { dependencyCount: 1, usedPercent: 50 });
+          attachScopeLibCodemod(analysis);
+          return analysis;
+        },
+        exportWorkspace: async () => assert.fail("unexpected export"),
+        applyCodemod: async () => assert.fail("unexpected codemod"),
+      }, { registerWithVSCode: true, resolveLanguage: async () => "js-ts" });
+      const messages: string[] = [];
+      const realpath = realpathSync.native;
+      const mocks: Array<{ mock: { restore(): void } }> = [
+        mock.getter(vscode.workspace, "workspaceFolders", () => [folder]),
+        mock.method(vscode.window, "showInformationMessage", async (message: string) => {
+          messages.push(message);
+          return undefined;
+        }),
+      ];
+      const location = new vscode.Position(0, 0);
+      try {
+        await vscode.commands.executeCommand("lopper.refreshWorkspace");
+        assert.equal(await hasLopperQuickFixHover(harness.document, location), true);
+        mocks.push(mock.method(realpathSync, "native", (candidate: string) => {
+          if (candidate === folder.uri.fsPath) {
+            throw Object.assign(new Error("fixture workspace unavailable"), { code: "EACCES" });
+          }
+          return realpath(candidate);
+        }));
+        await vscode.commands.executeCommand("lopper.refreshWorkspace");
+        assert.deepEqual(messages, ["The selected workspace folder is unavailable for Lopper."],
+          "Command Palette refresh should explain why the single workspace cannot be refreshed");
+        assert.equal(vscode.languages.getDiagnostics(harness.document.uri).some((item) => item.source === "lopper"), false);
+        assert.equal(await hasLopperQuickFixHover(harness.document, location), false);
+      } finally {
+        for (const stub of mocks) {
+          stub.mock.restore();
+        }
+        controller.dispose();
+      }
+    });
   });
 
   test("initializes workspace folders in order without overlapping automatic scans", async function () {
@@ -886,6 +1098,19 @@ suite("refresh lifecycle", () => {
 	          },
 	          async (controller) => {
 	            await refresh(controller, harness);
+	            const realpath = realpathSync.native;
+	            const mockedRealpath = mock.method(realpathSync, "native", (target: string) => {
+	              if (target === harness.folder.uri.fsPath) {
+	                throw Object.assign(new Error("fixture workspace unavailable"), { code: "EACCES" });
+	              }
+	              return realpath(target);
+	            });
+	            try {
+	              await controller.applyCodemod("scope-lib", harness.folder.uri.fsPath, { skipConfirmation: true });
+	              assert.equal(applyCalls, 0, "an unavailable target must not fall back to another workspace");
+	            } finally {
+	              mockedRealpath.mock.restore();
+	            }
 	            await controller.applyCodemod("scope-lib", harness.folder.uri.fsPath, { skipConfirmation: true });
 
 	            assert.equal(applyCalls, 1);
@@ -990,6 +1215,13 @@ function primaryWorkspaceFolder(): vscode.WorkspaceFolder {
   const folder = vscode.workspace.workspaceFolders?.[0];
   assert.ok(folder, "expected workspace folder for lifecycle tests");
   return folder;
+}
+
+async function hasLopperQuickFixHover(document: vscode.TextDocument, position: vscode.Position): Promise<boolean> {
+  const hovers = await vscode.commands.executeCommand<vscode.Hover[]>("vscode.executeHoverProvider", document.uri, position);
+  return (hovers ?? []).some((hover) => hover.contents.some((entry) =>
+    entry instanceof vscode.MarkdownString && entry.value.includes("Safe quick fix available"),
+  ));
 }
 
 async function workspaceDocument(folder: vscode.WorkspaceFolder): Promise<vscode.TextDocument> {

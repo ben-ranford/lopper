@@ -54,7 +54,11 @@ func (s *Service) runCandidateOnRootsWithMaven(ctx context.Context, req Request,
 	warnings := make([]string, 0)
 	analyzedRoots := make([]string, 0)
 	rootSeen := make(map[string]struct{})
-	roots, rootWarnings := scopedCandidateRootsForRequest(req, candidate.Detection.Roots, repoPath)
+	workspacePath := repoPath
+	if len(trueRepoPathOverride) > 0 {
+		workspacePath = trueRepoPathOverride[0]
+	}
+	roots, rootWarnings := scopedCandidateRootsForRequest(req, candidate.Detection.Roots, repoPath, workspacePath)
 	warnings = append(warnings, rootWarnings...)
 	isolationRoots := normalizedIsolationRoots(repoPath, roots, req.ScopeMode)
 	for _, root := range roots {
@@ -105,6 +109,7 @@ func (s *Service) runCandidateRoot(ctx context.Context, req Request, scope candi
 	}
 	exclusions := cache.cacheAnalysisExclusions(scope.root, req, trueRepoPathOverride...)
 	current, err := candidate.Adapter.Analyse(ctx, language.AnalysisOptions{
+		DeferSummary:                      true,
 		RepoPath:                          scope.root,
 		ScopeMode:                         req.ScopeMode,
 		IsolatedProjectRoots:              scope.isolationRoots,
@@ -255,7 +260,7 @@ func applyLanguageID(dependencies []report.DependencyReport, languageID string) 
 	}
 }
 
-func adjustRelativeLocations(repoPath string, analyzedRoot string, dependencies []report.DependencyReport) {
+func adjustRelativeLocations(repoPath, analyzedRoot string, dependencies []report.DependencyReport) {
 	prefix, err := filepath.Rel(repoPath, analyzedRoot)
 	if err != nil || prefix == "." || prefix == "" {
 		return
@@ -267,7 +272,7 @@ func adjustRelativeLocations(repoPath string, analyzedRoot string, dependencies 
 	}
 }
 
-func adjustRelativeCoverageGaps(repoPath string, analyzedRoot string, gaps []report.CoverageGap) {
+func adjustRelativeCoverageGaps(repoPath, analyzedRoot string, gaps []report.CoverageGap) {
 	prefix, err := filepath.Rel(repoPath, analyzedRoot)
 	if err != nil || prefix == "." || prefix == "" {
 		return

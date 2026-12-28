@@ -32,6 +32,8 @@ type pullRequestTargetTriggerWorkflow struct {
 	On pullRequestTargetWorkflowOn `yaml:"on"`
 }
 
+const markedCommentAction = "ben-ranford/lopper/.github/actions/sync-pr-comment@faf433277e6a360cdf3cedb240e7b18f4acfa114"
+
 type workflowActionCheck struct {
 	jobName   string
 	stepName  string
@@ -59,9 +61,9 @@ func TestCIWorkflowPinsPrivilegedVerifyActions(t *testing.T) {
 		{"verify-checks", "Upload PR report inputs", "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", "verify PR report upload"},
 		{"verify-checks", "Upload binary artifact", "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", "verify binary upload"},
 		{"publish-pr-reports", "Download PR report inputs", "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", "PR report download"},
-		{"publish-pr-reports", "Comment memory benchmark report on PR", "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3", "memory benchmark comment"},
-		{"publish-pr-reports", "Comment lopper report on PR", "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3", "lopper report comment"},
-		{"publish-pr-reports", "Comment on coverage failure", "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3", "coverage failure comment"},
+		{"publish-pr-reports", "Comment memory benchmark report on PR", markedCommentAction, "memory benchmark comment"},
+		{"publish-pr-reports", "Comment lopper report on PR", markedCommentAction, "lopper report comment"},
+		{"publish-pr-reports", "Comment on coverage failure", markedCommentAction, "coverage failure comment"},
 	} {
 		step := workflowStepByName(t, workflow.Jobs, check.jobName, check.stepName)
 		if step.Uses != check.wantUses {
@@ -168,7 +170,7 @@ func TestCIWorkflowIsolatesPRPublicationCredentials(t *testing.T) {
 		"pull-requests": "write",
 	})
 	assertWorkflowStringValues(t, []workflowStringValue{
-		{label: "PR report publication guard", got: publication.If, want: "${{ always() && github.event_name == 'pull_request' && needs.verify.outputs.pr_report_artifact_id != '' }}"},
+		{label: "PR report publication guard", got: publication.If, want: "${{ !cancelled() && github.event_name == 'pull_request' && needs.verify.outputs.pr_report_artifact_id != '' }}"},
 	})
 	assertWorkflowJobEnvEmpty(t, publication, "PR report publication")
 	assertWorkflowJobOmitsCheckout(t, publication, "PR report publication")
@@ -347,7 +349,7 @@ func TestCIWorkflowIsolatesSuppressionValidationFromCheckedOutCode(t *testing.T)
 	assertWorkflowStepOrder(t, aggregate, "Require every verification job", "Verify inline suppression tracking issues were published")
 }
 
-func assertWorkflowMarkerOrder(t *testing.T, script string, beforeMarker string, afterMarker string) {
+func assertWorkflowMarkerOrder(t *testing.T, script, beforeMarker, afterMarker string) {
 	t.Helper()
 
 	beforeIndex := strings.Index(script, beforeMarker)
@@ -360,7 +362,7 @@ func assertWorkflowMarkerOrder(t *testing.T, script string, beforeMarker string,
 	}
 }
 
-func assertCIArtifactAction(t *testing.T, step workflowStepConfig, label string, wantUses string, wantInputs map[string]string) {
+func assertCIArtifactAction(t *testing.T, step workflowStepConfig, label, wantUses string, wantInputs map[string]string) {
 	t.Helper()
 	if step.Uses != wantUses {
 		t.Fatalf("%s action = %q, want %q", label, step.Uses, wantUses)
@@ -372,7 +374,7 @@ func assertCIArtifactAction(t *testing.T, step workflowStepConfig, label string,
 	}
 }
 
-func shellArrayValues(t *testing.T, script string, name string) []string {
+func shellArrayValues(t *testing.T, script, name string) []string {
 	t.Helper()
 	marker := name + "=("
 	start := strings.Index(script, marker)
@@ -393,7 +395,7 @@ func shellArrayValues(t *testing.T, script string, name string) []string {
 	return values
 }
 
-func assertWorkflowStepAbsent(t *testing.T, jobs map[string]workflowJobConfig, jobName string, stepName string) {
+func assertWorkflowStepAbsent(t *testing.T, jobs map[string]workflowJobConfig, jobName, stepName string) {
 	t.Helper()
 
 	job, ok := jobs[jobName]
@@ -494,6 +496,21 @@ func TestCIWorkflowRunsRegressionProofGateInVerifyJob(t *testing.T) {
 	assertPinnedNodeConsumerEnvironment(t, proof)
 	assertWorkflowStepRunContainsAll(t, proof, "regression proof step", []string{
 		`"${LOPPER_PROOF_GO}" run ./tools/regressionproof --repo . --body-file "$PR_BODY_FILE" --title "$PR_TITLE" --base-sha "$PR_BASE_SHA" --regression-exempt-label "$PR_REGRESSION_EXEMPT_LABEL"`,
+	})
+}
+
+func TestCIWorkflowBindsBenchmarkReceiptTestsToSelectedGo(t *testing.T) {
+	t.Parallel()
+
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	receipts := workflowStepByName(t, workflow.Jobs, "verify-checks", "Test report benchmark qualification receipts")
+	assertWorkflowStringValues(t, []workflowStringValue{
+		{label: "receipt test Go root", got: receipts.Env["GOROOT"], want: "${{ steps.proof_runtime.outputs.go_root }}"},
+		{label: "receipt test offline modules", got: receipts.Env["GOPROXY"], want: "off"},
+	})
+	assertWorkflowStepRunContainsAll(t, receipts, "benchmark qualification receipts", []string{
+		`PATH="${GOROOT:?}/bin:$PATH" python3 -B -m unittest scripts/verify_report_qualification_test.py`,
 	})
 }
 
@@ -744,13 +761,13 @@ func assertScenarioUsesDistinctMergeBase(t *testing.T, scenario prBaseScenario) 
 	}
 }
 
-func assertActFetchStepResolvesImmutableBase(t *testing.T, scenario prBaseScenario, script string, runLabel string) {
+func assertActFetchStepResolvesImmutableBase(t *testing.T, scenario prBaseScenario, script, runLabel string) {
 	t.Helper()
 
 	assertFetchStepResolvesImmutableBase(t, scenario, script, runLabel, defaultShellEnv())
 }
 
-func assertFetchStepResolvesImmutableBase(t *testing.T, scenario prBaseScenario, script string, runLabel string, baseEnv []string) {
+func assertFetchStepResolvesImmutableBase(t *testing.T, scenario prBaseScenario, script, runLabel string, baseEnv []string) {
 	t.Helper()
 
 	githubEnv := filepath.Join(t.TempDir(), "github.env")
@@ -895,7 +912,8 @@ func TestCIWorkflowFetchStepDoesNotReinterpretOrdinaryPRBranchMergeAsCheckoutMer
 func assertRunStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, script string, cfg prBaseWorkflowJobConfig) {
 	t.Helper()
 
-	fakeBin := filepath.Join(t.TempDir(), "fakebin")
+	fixtureGOPATH := t.TempDir()
+	fakeBin := filepath.Join(fixtureGOPATH, "bin")
 	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
 		t.Fatalf("create fake bin dir: %v", err)
 	}
@@ -903,6 +921,7 @@ func assertRunStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, scrip
 	writeExecutableFile(t, filepath.Join(fakeBin, "make"), buildFakeMakeScript(makeLog, cfg.buildChannel != ""))
 
 	env := map[string]string{
+		"GOPATH":            fixtureGOPATH,
 		"GH_EVENT_NAME":     "pull_request",
 		"LOPPER_CI_MAKE":    filepath.Join(fakeBin, "make"),
 		"MEMORY_BENCH_BASE": scenario.baseSHA,
@@ -936,7 +955,7 @@ func assertRunStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, scrip
 	assertImmutableBaseValue(t, makeEnvText, scenario.baseSHA, scenario.headParentSHA, scenario.driftSHA, cfg.runLabel+" run step")
 }
 
-func assertLopperStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, script string, runLabel string) {
+func assertLopperStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, script, runLabel string) {
 	t.Helper()
 
 	lopperLog := filepath.Join(t.TempDir(), "lopper.log")
@@ -968,7 +987,7 @@ func buildFakeLopperScript(logPath string) string {
 	return "#!/bin/sh\nset -eu\nrepo=''\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --repo)\n      repo=\"$2\"\n      shift 2\n      ;;\n    *)\n      shift\n      ;;\n  esac\ndone\nprintf 'repo=%s\\nsha=%s\\n' \"$repo\" \"$(git -C \"$repo\" rev-parse HEAD)\" >> " + shellQuote(logPath) + "\nprintf '{}\\n'\n"
 }
 
-func assertImmutableBaseValue(t *testing.T, text string, wantBaseSHA string, forbiddenHeadParentSHA string, forbiddenDriftSHA string, label string) {
+func assertImmutableBaseValue(t *testing.T, text, wantBaseSHA, forbiddenHeadParentSHA, forbiddenDriftSHA, label string) {
 	t.Helper()
 
 	if !strings.Contains(text, wantBaseSHA) {
@@ -1033,11 +1052,11 @@ func shellQuote(path string) string {
 // the per-file suspect scan loop body out of the real "verify" gate's run
 // script, for tests that execute that body directly against a synthetic
 // file_json fixture.
-func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsBlock string, loopBody string) {
+func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsBlock, loopBody string) {
 	t.Helper()
 
 	const varsStart = `no_prefix="no"`
-	const varsEnd = `slash_style_file_pattern='\.(c|cc|cjs|cpp|cs|cxx|go|h|hh|hpp|java|js|jsx|kt|kts|mjs|rs|swift|ts|tsx)$'` + "\n"
+	const varsEnd = "# GitHub's pull-files endpoint returns at most 3000 files"
 	varsStartIdx := strings.Index(gate.Run, varsStart)
 	if varsStartIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup")
@@ -1046,19 +1065,25 @@ func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsB
 	if varsEndRelIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup end marker")
 	}
-	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx+len(varsEnd)]
+	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx]
+	if program := gate.Env["LOPPER_FALLBACK_AWK"]; program != "" {
+		varsBlock = "LOPPER_FALLBACK_AWK=" + shellQuote(program) + "\n" + varsBlock
+	}
 
-	const loopBodyStart = `filename="$(echo "${file_json}" | jq -r '.filename')"`
-	const loopBodyEnd = `rm -f "${content_tmp}"` + "\n"
-	loopStartIdx := strings.Index(gate.Run, loopBodyStart)
+	const loopHeader = "while IFS= read -r file_json; do\n"
+	// The outer loop's output redirection identifies its end even when the
+	// scan removes the temporary blob early inside a conditional.
+	const loopBodyEnd = "\n" + `done > "${suspect_pairs_file}"`
+	loopStartIdx := strings.Index(gate.Run, loopHeader)
 	if loopStartIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the per-file suspect scan loop body")
 	}
+	loopStartIdx += len(loopHeader)
 	loopEndRelIdx := strings.Index(gate.Run[loopStartIdx:], loopBodyEnd)
 	if loopEndRelIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the per-file suspect scan loop body end marker")
 	}
-	loopBody = gate.Run[loopStartIdx : loopStartIdx+loopEndRelIdx+len(loopBodyEnd)]
+	loopBody = gate.Run[loopStartIdx : loopStartIdx+loopEndRelIdx+1]
 
 	return varsBlock, loopBody
 }
@@ -1121,6 +1146,36 @@ func TestPRMetadataWorkflowPassesMaintainerExemptionLabel(t *testing.T) {
 	assertWorkflowStepRunContainsAll(t, validation, "PR metadata validation", []string{
 		`--regression-exempt-label "$PR_REGRESSION_EXEMPT_LABEL"`,
 	})
+}
+
+func TestPRMetadataWorkflowValidatesHeadUsingBasePolicy(t *testing.T) {
+	t.Parallel()
+
+	const path = ".github/workflows/pr-metadata.yml"
+	var workflow workflowConfig
+	readYAMLConfig(t, path, &workflow)
+	checkout := workflowStepByName(t, workflow.Jobs, "validate", "Checkout PR metadata policy from the base")
+	validation := workflowStepByName(t, workflow.Jobs, "validate", "Validate PR title and template")
+	assertWorkflowStringValues(t, []workflowStringValue{
+		{label: "checkout repository", got: checkout.With["repository"], want: "${{ github.repository }}"},
+		{label: "checkout base", got: checkout.With["ref"], want: "${{ github.event.pull_request.base.sha }}"},
+		{label: "checkout credentials", got: checkout.With["persist-credentials"], want: "false"},
+		{label: "declaration head", got: validation.Env["PR_HEAD_SHA"], want: "${{ github.event.pull_request.head.sha }}"},
+	})
+	assertWorkflowStepRunContainsAll(t, validation, "PR metadata validation", []string{
+		`^[0-9a-f]{40}$`,
+		`go run ./tools/prcheck`,
+	})
+	var settings struct {
+		Concurrency struct {
+			Group            string `yaml:"group"`
+			CancelInProgress bool   `yaml:"cancel-in-progress"`
+		} `yaml:"concurrency"`
+	}
+	readYAMLConfig(t, path, &settings)
+	if settings.Concurrency.Group != "pr-metadata-${{ github.event.pull_request.number }}" || !settings.Concurrency.CancelInProgress {
+		t.Fatalf("metadata concurrency must cancel superseded runs for the same PR, got %+v", settings.Concurrency)
+	}
 }
 
 func assertPullRequestTriggerTypes(t *testing.T, workflowPath string) {
