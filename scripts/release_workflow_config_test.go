@@ -3924,8 +3924,8 @@ func TestMakefileBenchGateUsesDefaultEnforcementOnlyWhenUnset(t *testing.T) {
 func TestGoToolchainPinsAvoidKnownVulnerableRelease(t *testing.T) {
 	t.Parallel()
 
-	// GO-2026-6859 is fixed in Go 1.27.4. Go 1.27.3 and the older 1.26 floor are below it.
-	securityFloor := [3]int{1, 27, 4}
+	// Go 1.27.5 fixes GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+	securityFloor := [3]int{1, 27, 5}
 	type toolchainPin struct {
 		name    string
 		content string
