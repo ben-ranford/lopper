@@ -1,0 +1,50 @@
+name: Native amd64 act validation
+on:
+  push:
+    branches: [proof/2013-native-amd64-016d967c]
+permissions: {}
+jobs:
+  verify-local-command:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify native host and install act
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "016d967cf15ee3dc373c25fe966053e0fbca7408"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = ".github/workflows/act-runner-validation.yml"
+          git rev-parse HEAD^
+          test "$(uname -m)" = x86_64
+          docker version --format '{{.Server.Arch}}' | grep -Fx amd64
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error --proto '=https' \
+            https://github.com/nektos/act/releases/download/v0.2.99/act_Linux_x86_64.tar.gz -o act.tar.gz
+          echo '244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd  act.tar.gz' | sha256sum --check
+          tar -xzf act.tar.gz act
+          ./act --version
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Run the documented Linux verification command
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          checks=0
+          act pull_request -W .github/workflows/ci.yml --job verify-checks -s GITHUB_TOKEN || checks=$?
+          if [ "$checks" -ne 0 ]; then
+            for container in $(docker ps -aq --filter name=act-ci-verify-checks-); do
+              if docker cp "$container:$PWD/.artifacts/coverage-default.out" "$RUNNER_TEMP/local-coverage.out"; then
+                awk '$1 ~ /tools\/regressionproof\// && $3 == 0' "$RUNNER_TEMP/local-coverage.out"
+              fi
+            done
+          fi
+          tests=0
+          act pull_request -W .github/workflows/ci.yml --job verify-tests -s GITHUB_TOKEN || tests=$?
+          printf "Native amd64 act: verify-checks exit=%s; verify-tests exit=%s\n" "$checks" "$tests"
+          test "$checks" -eq 0 && test "$tests" -eq 0
