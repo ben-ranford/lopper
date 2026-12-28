@@ -297,6 +297,7 @@ async function revalidateBranchUpdate({
       `Default branch ${defaultBranch} moved from ${shortSHA(defaultBranchSHA)} to ${shortSHA(branch.commit.sha)} before updating the pull request branch.`,
     );
   }
+  return pull;
 }
 
 async function syncStatusComment(
@@ -519,6 +520,20 @@ async function mergeNow(github, pullRequestId, expectedHeadOid) {
   );
 }
 
+async function submitGuardedMerge(input, pullRequestId, pull, branchGuard) {
+  if (pull.stack != null) {
+    // Only the final advance job has the protected checkout and can submit a merge.
+    const { mergeStackBase } = require('./queue_me_stack');
+    const current = await revalidateBranchUpdate(branchGuard);
+    return mergeStackBase(input, pull, current);
+  }
+  const merged = await mergeNow(input.github, pullRequestId, input.headSHA);
+  if (merged?.mergePullRequest?.pullRequest?.merged !== true) {
+    throw new Error('GitHub did not confirm the guarded squash merge.');
+  }
+  return 'merged';
+}
+
 async function reconcileEventPull({
   github,
   context,
@@ -641,11 +656,12 @@ async function mergeVerifiedQueuedPull({
   }
   try {
     await revalidateEvidence(input, evidence);
-    await revalidateBranchUpdate({
+    const branchGuard = {
       github, owner, repo, pullNumber: candidate.number, defaultBranch,
       defaultBranchSHA, queueLabel, expectedHeadSHA: update.headSHA,
       requireSameRepository: false,
-    });
+    };
+    const pull = await revalidateBranchUpdate(branchGuard);
     const state = await pullState(github, owner, repo, candidate.number);
     if (state.headRefOid !== update.headSHA) {
       throw new Error(`Pull request head moved from ${shortSHA(update.headSHA)} to ${shortSHA(state.headRefOid)} while advancing the queue.`);
@@ -663,9 +679,11 @@ async function mergeVerifiedQueuedPull({
     // Revalidate shared mutable review/producer/pair evidence at the last
     // supported boundary, after the ordinary final live eligibility reads.
     await revalidateEvidence(input, evidence);
-    const merged = await mergeNow(github, state.id, update.headSHA);
-    if (merged?.mergePullRequest?.pullRequest?.merged !== true) {
-      throw new Error('GitHub did not confirm the guarded squash merge.');
+    const outcome = await submitGuardedMerge(input, state.id, pull, branchGuard);
+    if (outcome !== 'merged') {
+      await syncStatusComment(github, owner, repo, candidate.number,
+        `## Queue status\n\n${auditSummary}\n\nStack merge is ${outcome}. Waiting for GitHub to confirm completion.`);
+      return;
     }
     await syncStatusComment(github, owner, repo, candidate.number,
       `## Queue status\n\n${auditSummary}\n\nGitHub accepted the exact-head guarded squash merge after all repository requirements passed.`);
