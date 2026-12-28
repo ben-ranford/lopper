@@ -1231,7 +1231,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
-          ref: 51afd4c7f96a3b07ea865517cb2fd63a94c71eaf
+          ref: b219cf67285ffbd8a9fe14ec0950b4eba49ed40c
           path: .trusted-provider-o
           persist-credentials: false
 
@@ -1239,7 +1239,7 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           # Bootstrap Go is fixed independently of candidate go.mod.
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           check-latest: false
 
       - *ci_proof_node_setup
@@ -1256,8 +1256,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $trusted = Join-Path $env:GITHUB_WORKSPACE '.trusted-provider-o'
-          $expectedCommit = '51afd4c7f96a3b07ea865517cb2fd63a94c71eaf'
-          $expectedTree = 'd74a3ca86981a65497dc6fd3fe9dd659f169b995'
+          $expectedCommit = 'b219cf67285ffbd8a9fe14ec0950b4eba49ed40c'
+          $expectedTree = '0e50f5e75b2a7e94339c186ac5c40e5c619f5342'
           $bootstrap = Join-Path $trusted 'scripts/proof-python/provision.ps1'
           $verify = Join-Path $trusted 'scripts/proof-python/verify.ps1'
           $bootstrapSha256 = 'b74f65b784b648ddcd6dfa23836d77b6231a3c6272b0b972577d4d878b895391'
@@ -1293,7 +1293,7 @@ jobs:
           $go = $goCandidates[0].Source
           if (-not [System.IO.Path]::IsPathFullyQualified($go)) { throw 'Pinned bootstrap Go must resolve to an absolute executable' }
           $goVersion = (& $go version).Trim()
-          if ($LASTEXITCODE -ne 0 -or $goVersion -cne 'go version go1.27.4 windows/amd64') { throw "Unexpected bootstrap Go identity: $goVersion" }
+          if ($LASTEXITCODE -ne 0 -or $goVersion -cne 'go version go1.27.5 windows/amd64') { throw "Unexpected bootstrap Go identity: $goVersion" }
           $goRoot = Split-Path -Parent (Split-Path -Parent $go)
           $goHash = (Get-FileHash -LiteralPath $go -Algorithm SHA256).Hash.ToLowerInvariant()
           $agentCache = [Environment]::GetEnvironmentVariable('AGENT_TOOLSDIRECTORY', 'Process')
@@ -1338,7 +1338,7 @@ jobs:
         id: setup_python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
-          python-version: '3.15.2'
+          python-version: '3.15.3'
           architecture: x64
           check-latest: false
           update-environment: false
@@ -1358,8 +1358,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $trusted = Join-Path $env:GITHUB_WORKSPACE '.trusted-provider-o'
-          $expectedCommit = '51afd4c7f96a3b07ea865517cb2fd63a94c71eaf'
-          $expectedTree = 'd74a3ca86981a65497dc6fd3fe9dd659f169b995'
+          $expectedCommit = 'b219cf67285ffbd8a9fe14ec0950b4eba49ed40c'
+          $expectedTree = '0e50f5e75b2a7e94339c186ac5c40e5c619f5342'
           $expectedBootstrap = Join-Path $trusted 'scripts/proof-python/provision.ps1'
           $expectedVerify = Join-Path $trusted 'scripts/proof-python/verify.ps1'
           function Assert-TrustedProviderSource {
@@ -1371,17 +1371,17 @@ jobs:
           }
           # O script hashes come from literals, not the bootstrap's output.
           if ($env:TRUSTED_BOOTSTRAP_SHA256 -cne 'b74f65b784b648ddcd6dfa23836d77b6231a3c6272b0b972577d4d878b895391' -or $env:TRUSTED_VERIFY_SHA256 -cne '1eaa2b86f6e5c65ec49edfe320160b36b7777369c1fd5cc50257725121d2ca46') { throw 'Trusted O hash bindings differ from reviewed literals' }
-          $cache = Join-Path $env:RUNNER_TOOL_CACHE 'Python/3.15.2/x64'
+          $cache = Join-Path $env:RUNNER_TOOL_CACHE 'Python/3.15.3/x64'
           $marker = $cache + '.complete'
           $python = Join-Path $cache 'python.exe'
           if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Completed CPython cache entry disappeared after setup-python' }
           $pythonVersion = (& $python --version 2>&1 | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $pythonVersion -cne 'Python 3.15.2') { throw "Unexpected cached Python identity: $pythonVersion" }
+          if ($LASTEXITCODE -ne 0 -or $pythonVersion -cne 'Python 3.15.3') { throw "Unexpected cached Python identity: $pythonVersion" }
           $agentCache = [Environment]::GetEnvironmentVariable('AGENT_TOOLSDIRECTORY', 'Process')
           if ($null -eq $agentCache) { $agentCache = '' }
           Assert-TrustedProviderSource
           $bootstrapGoVersion = (& $env:TRUSTED_GO version).Trim()
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $env:TRUSTED_GO -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TRUSTED_GO_SHA256 -or $bootstrapGoVersion -cne 'go version go1.27.4 windows/amd64') { throw 'Pinned bootstrap Go identity mismatch before trusted invocation' }
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $env:TRUSTED_GO -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TRUSTED_GO_SHA256 -or $bootstrapGoVersion -cne 'go version go1.27.5 windows/amd64') { throw 'Pinned bootstrap Go identity mismatch before trusted invocation' }
           $result = $null; $bootstrapExit = $null
           try {
             # Literal O is freshly authenticated immediately before the completed-cache check and bootstrap.
@@ -1449,8 +1449,8 @@ jobs:
           $releaseToken = Join-Path $env:TEMP 'lopper-release-lookup-token'
           [System.IO.File]::WriteAllText($releaseToken, $env:LOPPER_GITHUB_TOKEN)
           $trusted = Join-Path $env:GITHUB_WORKSPACE '.trusted-provider-o'
-          $expectedCommit = '51afd4c7f96a3b07ea865517cb2fd63a94c71eaf'
-          $expectedTree = 'd74a3ca86981a65497dc6fd3fe9dd659f169b995'
+          $expectedCommit = 'b219cf67285ffbd8a9fe14ec0950b4eba49ed40c'
+          $expectedTree = '0e50f5e75b2a7e94339c186ac5c40e5c619f5342'
           $bootstrap = Join-Path $trusted 'scripts/proof-python/provision.ps1'
           $verify = Join-Path $trusted 'scripts/proof-python/verify.ps1'
           function Assert-TrustedProviderInvocation {
@@ -1530,8 +1530,8 @@ jobs:
           $proofArgs = @('run', './tools/regressionproof', '--repo', '.', '--body-file', $env:PR_ACTION_BODY_FILE, '--title', $env:PR_TITLE, '--base-sha', $env:PR_BASE_SHA, '--regression-exempt-label', $env:PR_REGRESSION_EXEMPT_LABEL, '--target-os', 'windows')
           $ErrorActionPreference = 'Stop'
           $trusted = Join-Path $env:GITHUB_WORKSPACE '.trusted-provider-o'
-          $expectedCommit = '51afd4c7f96a3b07ea865517cb2fd63a94c71eaf'
-          $expectedTree = 'd74a3ca86981a65497dc6fd3fe9dd659f169b995'
+          $expectedCommit = 'b219cf67285ffbd8a9fe14ec0950b4eba49ed40c'
+          $expectedTree = '0e50f5e75b2a7e94339c186ac5c40e5c619f5342'
           $bootstrap = Join-Path $trusted 'scripts/proof-python/provision.ps1'
           $verify = Join-Path $trusted 'scripts/proof-python/verify.ps1'
           function Assert-TrustedProviderInvocation {

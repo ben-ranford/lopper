@@ -9,7 +9,7 @@ if [ "${GO+x}" != x ]; then
 fi
 : "${GO_BIN:=}"
 if [ "${GO_TOOLCHAIN+x}" != x ]; then
-	GO_TOOLCHAIN="go1.27.4"
+	GO_TOOLCHAIN="go1.27.5"
 fi
 if [ "${BENCH_COUNT+x}" != x ]; then
 	BENCH_COUNT="3"
@@ -105,9 +105,9 @@ run_configured_go_env() {
 		# GO is a trusted Make command fragment. Parse it in a child shell so quoted
 		# executable paths and wrapper arguments survive the environment boundary.
 		eval "set -- $configured_go"
-		while [ "$#" -gt 0 ]; do
-			case "$1" in
-				[A-Za-z_]=*|[A-Za-z_][A-Za-z0-9_]*=*) export "$1"; shift ;;
+		for go_arg do
+			case "$go_arg" in
+				[A-Za-z_]=*|[A-Za-z_][A-Za-z0-9_]*=*) export "$go_arg"; shift ;;
 				*) break ;;
 			esac
 		done
