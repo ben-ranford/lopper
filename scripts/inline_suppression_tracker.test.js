@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
+const { readFileSync } = require('node:fs');
 const { execFileSync, spawnSync } = require('node:child_process');
 const test = require('node:test');
 const shellDialectBoundaryCases = require('./testdata/shell_dialect_boundaries.json');
@@ -1819,6 +1820,20 @@ test('accepts a missing patch with complete marker-free bytes at the exact head'
   assert.deepEqual(harness.reads, [{ path: patchlessFilename, ref: patchlessHeadSHA }, { sha: patchlessBlobSHA }]);
   assert.equal(harness.calls.gets.length, 3);
   assert.deepEqual(harness.calls.infos, ['No inline suppression records were produced.']);
+  assert.deepEqual(harness.calls.created, []);
+  assert.deepEqual(harness.calls.updated, []);
+});
+
+test('generated native detector fits the unchanged complete patchless evidence boundary', async () => {
+  const filename = 'scripts/inline_suppression_tracker.js';
+  const bytes = readFileSync(require.resolve('./inline_suppression_tracker.js'));
+  assert.ok(bytes.length <= 512 * 1024);
+  const harness = makeVerifiedPatchlessHarness({ bytes,
+    files: [{ filename, status: 'modified', sha: patchlessBlobSHA }],
+    contents: { path: filename },
+  });
+  await trackInlineSuppressions(harness.args);
+  assert.deepEqual(harness.reads, [{ path: filename, ref: patchlessHeadSHA }, { sha: patchlessBlobSHA }]);
   assert.deepEqual(harness.calls.created, []);
   assert.deepEqual(harness.calls.updated, []);
 });

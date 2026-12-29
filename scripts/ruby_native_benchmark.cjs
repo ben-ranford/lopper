@@ -22,7 +22,8 @@ assert.ok(Object.hasOwn(bodies, place));
 assert.ok(['provider', 'full', 'queue'].includes(mode));
 const source = setup + bodies[place] + marker + '\n';
 const body = Buffer.from(source);
-const expected = place === 'unaffected' ? 1 : place === 'many' ? 501 : 2;
+const counts = { unaffected: 1, early: 2, late: 2, many: 501, quoted: 2 };
+const expected = counts[place];
 const childPeaks = [];
 function scan() {
   if (mode === 'full') return tracker.scanFullFileMarkers(source, 'fixture.rb').length;

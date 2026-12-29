@@ -39,7 +39,7 @@ jobs:
         shell: bash
         run: |
           npm pack @ruby/prism@1.8.2 --ignore-scripts --pack-destination "$RUNNER_TEMP"
-          python3 scripts/embed_ruby_prism.py "$RUNNER_TEMP/ruby-prism-1.8.2.tgz"
+          python3 scripts/embed_ruby_prism.py < "$RUNNER_TEMP/ruby-prism-1.8.2.tgz"
       - name: Set up the independent native reference
         uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38
         with:

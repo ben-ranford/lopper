@@ -31,7 +31,7 @@ const nativeScript = [
   'positions = []; stack = [r.value]',
   'while n = stack.pop',
   '  name = n.class.name.split("::").last',
-  '  if name.match?(/(?:PatternNode|MatchPredicateNode|MatchRequiredNode|LocalVariableTargetNode|LocalVariableReadNode|LocalVariableWriteNode|StringNode|RegularExpressionNode|XStringNode|SymbolNode)\\z/)',
+  String.raw`  if name.match?(/(?:PatternNode|MatchPredicateNode|MatchRequiredNode|LocalVariableTargetNode|LocalVariableReadNode|LocalVariableWriteNode|StringNode|RegularExpressionNode|XStringNode|SymbolNode)\z/)`,
   '    positions << [name, n.location.start_offset, n.location.length]',
   '  end',
   '  stack.concat(n.child_nodes.compact.reverse)',
@@ -54,7 +54,7 @@ for (const fixture of corpus.fixtures) {
     // Upstream 1.8.2 compactChildNodes drops some child arrays.
     stack.push(...node.childNodes().filter(Boolean).reverse());
   }
-  const reference = spawnSync('ruby', ['-rprism', '-rjson', '-e', nativeScript], {
+  const reference = spawnSync('/opt/hostedtoolcache/Ruby/4.0.10/x64/bin/ruby', ['-rprism', '-rjson', '-e', nativeScript], {
     input: source, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024,
   });
   assert.equal(reference.status, 0, fixture.file + ': native reference failed');

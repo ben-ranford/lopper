@@ -117,7 +117,7 @@ test('native provider custody uses only the exact self-contained authenticated d
     const original = require.resolve('./inline_suppression_tracker.js');
     const exact = path.join(directory, 'detector.cjs');
     const bytes = fs.readFileSync(original);
-    assert.ok(bytes.length < 1024 * 1024);
+    assert.ok(bytes.length < 512 * 1024);
     fs.writeFileSync(exact, bytes, { mode: 0o600 });
     const isolated = require(exact).testables;
     assert.deepEqual(isolated.classifyRubyInlineComments(marker).comments.map(x => x.line), [1]);
