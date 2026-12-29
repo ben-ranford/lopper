@@ -1,0 +1,76 @@
+name: Native Windows cleanup observation comparison
+on:
+  push:
+    branches: [proof/2201-refactor-native-regression]
+permissions: {}
+jobs:
+  native-windows-hook-cleanup:
+    strategy:
+      fail-fast: false
+      matrix:
+        repetition: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bootstrap native proof receipt
+        shell: pwsh
+        run: ./scripts/native-windows-ci-fixture.ps1 -Mode bootstrap
+
+      - name: Exercise native fixture helper controls
+        shell: pwsh
+        run: ./scripts/native-windows-ci-fixture.ps1 -Mode self-test
+
+      - name: Run fixed native cleanup owner
+        shell: pwsh
+        run: ./scripts/native-windows-ci-fixture.ps1 -Mode execute
+
+      - name: Finalize native fixture evidence
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./scripts/native-windows-ci-fixture.ps1 -Mode finally
+
+      - name: Validate native proof files
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./scripts/native-windows-ci-fixture.ps1 -Mode validate
+
+      - name: Upload native Windows proof
+        if: ${{ always() && !env.ACT }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-windows-proof-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.repetition }}
+          path: ${{ runner.temp }}/lopper-native-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+
+  actual-redirector-regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        repetition: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reproduce strict retention and prove passive correction on native SMB
+        shell: pwsh
+        run: ./scripts/proof-1905-smb-quiescence.ps1
