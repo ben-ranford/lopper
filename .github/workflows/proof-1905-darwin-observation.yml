@@ -1,0 +1,35 @@
+name: Historical Darwin rollback observation
+on:
+  push:
+    branches: [proof/1905-darwin-status-historical]
+permissions: {}
+jobs:
+  native-darwin:
+    strategy:
+      fail-fast: false
+      matrix:
+        repetition: [1, 2, 3]
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify native host and historical production source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = ed77087e2149c200fe2e87a02df69a337d978a0f
+          sw_vers
+          uname -m
+          /bin/sh --version
+          git diff --exit-code HEAD^ HEAD -- Makefile scripts/hook-config-preflight.sh
+      - name: Repeat stock interrupted rollback with exit diagnostic only
+        shell: bash
+        run: go test -race -count=4 -parallel=1 -timeout=5m ./scripts -run '^TestHooksInstallInterruptAttemptsBlockedRollbackOnce$/^previous-path=\.githooks$' -v
