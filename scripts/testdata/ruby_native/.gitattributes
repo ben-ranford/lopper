@@ -1,0 +1,2 @@
+# Corpus shard identities are pinned to their canonical LF bytes.
+corpus-*.json text eol=lf
