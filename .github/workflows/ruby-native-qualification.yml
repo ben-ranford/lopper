@@ -1,0 +1,66 @@
+name: Ruby native evidence qualification
+
+on:
+  pull_request:
+    paths:
+      - scripts/inline_suppression_tracker.js
+      - scripts/queue_me_suppressions.js
+      - scripts/ruby_native_provider.test.js
+      - scripts/ruby_native_benchmark.cjs
+      - scripts/qualify_ruby_prism_ast.mjs
+      - scripts/ruby_native_provider_test.go
+      - scripts/testdata/ruby_native/**
+      - scripts/embed_ruby_prism.py
+      - .github/workflows/ruby-native-qualification.yml
+
+permissions:
+  contents: read
+
+jobs:
+  native-reference:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26, windows-latest]
+    steps:
+      - name: Check out the candidate for read-only qualification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Reproduce the embedded artifact from the pinned upstream archive
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          npm pack @ruby/prism@1.8.2 --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          python3 scripts/embed_ruby_prism.py < "$RUNNER_TEMP/ruby-prism-1.8.2.tgz"
+      - name: Set up the independent native reference
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38
+        with:
+          ruby-version: 4.0.10
+      - name: Compare literal and pattern AST positions
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/prism-ast"
+          tar -xzf "$RUNNER_TEMP/ruby-prism-1.8.2.tgz" -C "$RUNNER_TEMP/prism-ast"
+          node scripts/qualify_ruby_prism_ast.mjs "$RUNNER_TEMP/prism-ast/package"
+      - name: Compare exact archived cases across all four consumers
+        env:
+          LOPPER_RUBY_NATIVE_ORACLE: '1'
+          LOPPER_RUBY_NATIVE_ALL_CONSUMERS: '1'
+        run: node --test scripts/ruby_native_provider.test.js
+      - name: Measure bounded native subprocess and complete consumer cost
+        shell: bash
+        run: |
+          for placement in unaffected early late many quoted; do
+            for mode in provider full queue; do
+              node --expose-gc scripts/ruby_native_benchmark.cjs "$placement" "$mode"
+            done
+          done

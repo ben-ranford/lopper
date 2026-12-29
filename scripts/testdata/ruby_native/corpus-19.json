@@ -1,0 +1,242 @@
+[
+  {
+    "file": "ruby-benign-named-singleton-method-boundary.rb",
+    "sourceBase64": "cSA9IDMKWzRdIGluIFtiZWZvcmVdCnByaW9yID0gYmVmb3JlICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKOwpmaXh0dXJlID0gT2JqZWN0Lm5ldwpkZWYgc2VsZi5yZWFkaW5nKAogIHEgPSAzCikgPSAoWzRdIGluIFtpbnNpZGVdOwogIGFtb3VudCA9IGluc2lkZSAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiAgOyBhbW91bnQpCls3XSBpbiBbYWZ0ZXJdCmxhdGVyID0gYWZ0ZXIgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7Cg==",
+    "sha256": "5e0b1245e341758867373d181b9a22ec979639e1005ec1b5092715662b3dc4cf",
+    "rows": [
+      3,
+      9,
+      12
+    ],
+    "comments": [
+      [
+        41,
+        93
+      ],
+      [
+        228,
+        93
+      ],
+      [
+        367,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-parenthesized-singleton-method-boundary.rb",
+    "sourceBase64": "cSA9IDMKWzRdIGluIFtiZWZvcmVdCnByaW9yID0gYmVmb3JlICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKOwpmaXh0dXJlID0gT2JqZWN0Lm5ldwpkZWYgKGZpeHR1cmUpLnJlYWRpbmcoCiAgcSA9IDMKKSA9IChbNF0gaW4gW2luc2lkZV07CiAgYW1vdW50ID0gaW5zaWRlICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKICA7IGFtb3VudCkKWzddIGluIFthZnRlcl0KbGF0ZXIgPSBhZnRlciAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCjsK",
+    "sha256": "8e40c95bf0b6263e95e81b23f2cd340675f85846cb642f5774ccfa277e79769f",
+    "rows": [
+      3,
+      9,
+      12
+    ],
+    "comments": [
+      [
+        41,
+        93
+      ],
+      [
+        233,
+        93
+      ],
+      [
+        372,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-plain-document-boundary.rb",
+    "sourceBase64": "cSA9IDMKWzRdIGluIFtib3VuZF0KYW1vdW50ID0gYm91bmQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7Cj1iZWdpbgpEb2N1bWVudGF0aW9uIHVzZWQgZm9yIHRlc3RzLgo9ZW5kCls3XSBpbiBbYm91bmRdCmFtb3VudCA9IGJvdW5kICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKOwo=",
+    "sha256": "e838ddc96afe31ac8a18e0762ae48c3258851de02625cc949022d5220a04fa0c",
+    "rows": [
+      3,
+      9
+    ],
+    "comments": [
+      [
+        40,
+        93
+      ],
+      [
+        212,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-tagged-document-boundary.rb",
+    "sourceBase64": "cSA9IDMNCls0XSBpbiBbYm91bmRdDQphbW91bnQgPSBib3VuZCAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzDQo7DQo9YmVnaW4gZXhhbXBsZQ0KRG9jdW1lbnRhdGlvbiB1c2VkIGZvciB0ZXN0cy4NCj1lbmQNCls3XSBpbiBbYm91bmRdDQphbW91bnQgPSBib3VuZCAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzDQo7DQo=",
+    "sha256": "4823604502fe00163f72eec13b33bd9846d80d81673a633f532da564da708a54",
+    "rows": [
+      3,
+      9
+    ],
+    "comments": [
+      [
+        42,
+        94
+      ],
+      [
+        228,
+        94
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-quoted-document-boundary.rb",
+    "sourceBase64": "cSA9IDMKWzRdIGluIFtib3VuZF0KYW1vdW50ID0gYm91bmQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7CmxhYmVsID0gIm9yZGluYXJ5IHdvcmRzCj1iZWdpbiBleGFtcGxlCmxhdGVyIHdvcmRzIgpbN10gaW4gW2JvdW5kXQphbW91bnQgPSBib3VuZCAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCjsK",
+    "sha256": "3be2e5647f60ab097b61de723fecc464c463c49b9a1f451afe22cc6873141a7a",
+    "rows": [
+      3,
+      9
+    ],
+    "comments": [
+      [
+        40,
+        93
+      ],
+      [
+        222,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-embedded-alias-position.rb",
+    "sourceBase64": "cSA9IDMKWzRdIGluIFtib3VuZF0KYW1vdW50ID0gYm91bmQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7CnBheWxvYWQgPSAoYWxpYXMgcmVhZGVyCiAgdG9fcykKWzddIGluIFtib3VuZF0KYW1vdW50ID0gYm91bmQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7Cg==",
+    "sha256": "5f57f832c4c8d4910d96e098b966aa8d9784c563e63d1238e4d880ba8cb3de39",
+    "rows": [
+      3,
+      8
+    ],
+    "comments": [
+      [
+        40,
+        93
+      ],
+      [
+        202,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-qualified-name-alias-position.rb",
+    "sourceBase64": "cSA9IDMKWzRdIGluIFtib3VuZF0KYW1vdW50ID0gYm91bmQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7CnJlc3VsdCA9IHNlbGYuYWxpYXMKWzddIGluIFtib3VuZF0KYW1vdW50ID0gYm91bmQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7Cg==",
+    "sha256": "53b2dbea7fe91c69ed2b31aad344aa4ede5163e9245629da07f96885f5e5f9e8",
+    "rows": [
+      3,
+      7
+    ],
+    "comments": [
+      [
+        40,
+        93
+      ],
+      [
+        190,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-declared-name-alias-position.rb",
+    "sourceBase64": "cSA9IDMKWzRdIGluIFtib3VuZF0KYW1vdW50ID0gYm91bmQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7CmRlZiBhbGlhczsgMzsgZW5kCls3XSBpbiBbYm91bmRdCmFtb3VudCA9IGJvdW5kICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKOwo=",
+    "sha256": "6028bd0200543528ef56211bbb01c061042e906831a0f55d81f2259ac2c6a3ed",
+    "rows": [
+      3,
+      7
+    ],
+    "comments": [
+      [
+        40,
+        93
+      ],
+      [
+        188,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-sigil-name-alias-position.rb",
+    "sourceBase64": "cSA9IDMKWzRdIGluIFtib3VuZF0KYW1vdW50ID0gYm91bmQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7CnN5bWJvbCA9IDphbGlhcwpAYWxpYXMgPSAzCls3XSBpbiBbYm91bmRdCmFtb3VudCA9IGJvdW5kICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKOwo=",
+    "sha256": "3039c02e00dfe95d0f958b997446bffaa404292b5a87db2703744f405f029d4c",
+    "rows": [
+      3,
+      8
+    ],
+    "comments": [
+      [
+        40,
+        93
+      ],
+      [
+        197,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-benign-bounded-method-no-pattern.rb",
+    "sourceBase64": "ZGVmIG1lYXN1cmUocSA9IDMpID0gcTsgZGVmIGxhYmVsKHZhbHVlKTsgdmFsdWU7IGVuZDsgIyBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiBkb2N1bWVudGF0aW9uIGRvY3VtZW50YXRpb24gZG9jdW1lbnRhdGlvbiAKYW1vdW50ID0gMyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMK",
+    "sha256": "b416ec7187a83f0cd5eb99dfcba5a08636f084dcd539e5c2087b30d8278e53bb",
+    "rows": [
+      2
+    ],
+    "comments": [
+      [
+        54,
+        1346
+      ],
+      [
+        1412,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  }
+]
