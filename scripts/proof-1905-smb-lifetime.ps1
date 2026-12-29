@@ -80,7 +80,9 @@ function Exercise([string]$scheme) {
     }
     $final=Snapshot $name $path 'final' $scheme
     if($final.users -eq 0 -and $final.connections -eq 0 -and (MatchingOpens $path) -eq 0 -and -not $mappingCreated){
-      $null=ObservedShare $name $path
+      $second=Snapshot $name $path 'final-recheck' $scheme
+      if($second.users -ne 0 -or $second.connections -ne 0 -or (MatchingOpens $path) -ne 0){Write-Host "Synthetic allocation retained: recheck no longer quiescent";return}
+      if((ObservedShare $name $path).CurrentUsers -ne 0){Write-Host "Synthetic allocation retained: final count changed";return}
       Remove-SmbShare -Name $name -Confirm:$false -ErrorAction Stop
       if(Test-Path -LiteralPath $file){Remove-Item -LiteralPath $file}
       Remove-Item -LiteralPath $path
