@@ -1,0 +1,198 @@
+[
+  {
+    "file": "ruby-continued-parenthesized-for-target.rb",
+    "sourceBase64": "ZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQKcmVzdWx0ID0gZm9yCiAgKG4sIHgpIGluIFtbZGVjb3ksIDBdXQplbmQKdGV4dCA9IGRlY295ICVxISIhCiMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwpxID0gMwpbNF0gaW4gW2JvdW5kXQpyYXRpbyA9IGJvdW5kICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKOwo=",
+    "sha256": "f3d43a2d4176010d28fda51a917a5f9a87a9f2c367366c5fe5ea89768891aeff",
+    "rows": [
+      6,
+      9
+    ],
+    "comments": [
+      [
+        94,
+        93
+      ],
+      [
+        227,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-continued-command-trivia.rb",
+    "sourceBase64": "ZGVmIGFjY2VwdCgqdmFsdWVzKTsgdmFsdWVzOyBlbmQKZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQKYWNjZXB0IDAsCiAgIyB0aGUgY29tbWFuZCBjb250aW51ZXMKICBbNF0gPT4gW2RlY295XQp0ZXh0ID0gZGVjb3kgJXEhIiEKIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCg==",
+    "sha256": "53794f0ec5ae66f041eb8b2330c4fdc774183bfc6272fc9fe33010a71db9681d",
+    "rows": [
+      7
+    ],
+    "comments": [
+      [
+        78,
+        23
+      ],
+      [
+        138,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-continued-operator-trivia.rb",
+    "sourceBase64": "ZGVmIGFjY2VwdCgqdmFsdWVzKTsgdmFsdWVzOyBlbmQKZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQKYWNjZXB0IFtdICsKCiAgIyB0aGUgZXhwcmVzc2lvbiBjb250aW51ZXMKCiAgIyB0aGUgY29udGludWF0aW9uIGlzIHN0aWxsIHBlbmRpbmcKICBbNF0gPT4gW2RlY295XQp0ZXh0ID0gZGVjb3kgJXEhIiEKIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCg==",
+    "sha256": "6fe1aa805807a041a3e82ec6b8d6936bdc3ad28f683733df78f53682a2a6334d",
+    "rows": [
+      10
+    ],
+    "comments": [
+      [
+        81,
+        26
+      ],
+      [
+        111,
+        35
+      ],
+      [
+        183,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-true-match-after-continuation.rb",
+    "sourceBase64": "ZGVmIGFjY2VwdCgqdmFsdWVzKTsgdmFsdWVzOyBlbmQKYWNjZXB0IDAsCiAgIyB0aGUgY29tbWFuZCBjb250aW51ZXMKICAxCls0XSA9PiBbbl0KcSA9IDMKcmF0aW8gPSBuICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKOwo=",
+    "sha256": "fb6ac9085fcd0f98943c1c974ef80f54c5a7b8feca249e59093e421559f2ebe0",
+    "rows": [
+      7
+    ],
+    "comments": [
+      [
+        45,
+        23
+      ],
+      [
+        104,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-semicolon-ends-continuation.rb",
+    "sourceBase64": "ZGVmIGFjY2VwdCgqdmFsdWVzKTsgdmFsdWVzOyBlbmQKYWNjZXB0IDAsCgogICMgdGhlIGNvbW1hbmQgY29udGludWVzCiAgMTsgWzRdID0+IFtuXQpxID0gMwpyYXRpbyA9IG4gJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7Cg==",
+    "sha256": "8d2b81ce85d6c01e3ba576fb87b30f90447860738dee99d9c10990303a1b88a6",
+    "rows": [
+      7
+    ],
+    "comments": [
+      [
+        46,
+        23
+      ],
+      [
+        106,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-unary-command-hash.rb",
+    "sourceBase64": "ZGVmIGFjY2VwdCgqdmFsdWVzKTsgdmFsdWVzOyBlbmQKZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQKYWNjZXB0ICEKICBbNF0gPT4gW2RlY295XQp0ZXh0ID0gZGVjb3kgJXEhIiEKIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCg==",
+    "sha256": "adf47449d5695dc91d483997520044873300c1c85f966483be050068ad1c6f62",
+    "rows": [
+      6
+    ],
+    "comments": [
+      [
+        111,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-bang-method-before-match.rb",
+    "sourceBase64": "ZGVmIHByZWRpY2F0ZSE7IHRydWU7IGVuZApwcmVkaWNhdGUhCls0XSA9PiBbbl0KcSA9IDMKcmF0aW8gPSBuICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKOwo=",
+    "sha256": "8b3d91a7d8d571b58dafdacf310cd0829b486688e4e8b97f988c13aa0cdb2149",
+    "rows": [
+      5
+    ],
+    "comments": [
+      [
+        68,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-for-as-command-argument.rb",
+    "sourceBase64": "ZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQKZGVmIHByb2JlCiAgcHV0cyBmb3IKICAgIChuLCB4KSBpbiBbW2RlY295LCAwXV0KICAgIHRleHQgPSBkZWNveSAlcSEiIQogICAgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiAgZW5kCmVuZAo=",
+    "sha256": "39eab3b9b4ea67c5e55dad38af86b517d2788e68849310652c338783b3455eb2",
+    "rows": [
+      6
+    ],
+    "comments": [
+      [
+        108,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-for-member-before-match.rb",
+    "sourceBase64": "ZGVmIE9iamVjdC5mb3I7IDQ7IGVuZApPYmplY3QgLiBmb3IKWzRdIGluIFtuXQpxID0gMwpyYXRpbyA9IG4gJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo7Cg==",
+    "sha256": "1d1adb3503aaf067a6c2f25d4927785efbec63990eefb5ec52e6469f1d5a9ba4",
+    "rows": [
+      5
+    ],
+    "comments": [
+      [
+        67,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-endless-method-statement-separator.rb",
+    "sourceBase64": "ZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQKZGVmIHByb2JlID0gKFs0XSBpbiBbZGVjb3ldKTsgdGV4dCA9IGRlY295ICVxISIhCiMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo=",
+    "sha256": "79b13d109ade9fde36765e006316532807a8b0d7a4af265f217def6a7c623723",
+    "rows": [
+      3
+    ],
+    "comments": [
+      [
+        82,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  }
+]

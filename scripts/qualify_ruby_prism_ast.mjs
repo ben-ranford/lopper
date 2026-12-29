@@ -22,7 +22,7 @@ for (const [file, hash] of Object.entries(manifest)) {
 }
 const { loadPrism } = await import(pathToFileURL(join(root, 'src/index.js')));
 const parse = await loadPrism();
-const corpus = JSON.parse(readFileSync(new URL('testdata/ruby_native/corpus.json', import.meta.url), 'utf8'));
+const { default: corpus } = await import('./testdata/ruby_native/load-corpus.cjs');
 const selected = /(?:PatternNode|MatchPredicateNode|MatchRequiredNode|LocalVariableTargetNode|LocalVariableReadNode|LocalVariableWriteNode|StringNode|RegularExpressionNode|XStringNode|SymbolNode)$/;
 const nativeScript = [
   'STDIN.binmode; STDOUT.binmode; source = STDIN.read.force_encoding("UTF-8")',

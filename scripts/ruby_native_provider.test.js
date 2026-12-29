@@ -11,7 +11,7 @@ const test = require('node:test');
 const tracker = require('./inline_suppression_tracker.js');
 const { testables } = tracker;
 const queue = require('./queue_me_suppressions.js').testables;
-const corpus = require('./testdata/ruby_native/corpus.json');
+const corpus = require('./testdata/ruby_native/load-corpus.cjs');
 
 const marker = '# ' + 'no' + 'qa rationale=verify fixture; owner=@fixture; remove-when=fixture ends';
 

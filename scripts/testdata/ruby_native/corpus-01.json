@@ -1,0 +1,332 @@
+[
+  {
+    "file": "ruby-pattern-bindings.rb",
+    "sourceBase64": "cSA9IDM7CmNhc2Uge2tleTogWzQsIDJdLCBwaW5uZWQ6IDMsIGNhcHR1cmVkOiA4fQppbiB7a2V5OiBbdmFsdWUsICp0YWlsXSwgcGlubmVkOiBecSwgY2FwdHVyZWQ6fSA9PiB3aG9sZSBpZiB2YWx1ZSAlcSA9PSAxCiAgcmF0aW8gPSB2YWx1ZSAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiAgcmF0aW8gPSBjYXB0dXJlZCAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCmVuZApyYXRpbyA9IHZhbHVlICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKe3Jlc3VsdDogWzQsIDJdLCBleHRyYTogNX0gPT4ge3Jlc3VsdDogW251bWJlciwgKnJlbWFpbmluZ10sICoqcmVzdH0KcmF0aW8gPSBudW1iZXIgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwpvdGhlciA9IChbN10gaW4gW3ByZWRpY2F0ZV0pOwpyYXRpbyA9IHByZWRpY2F0ZSAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCg==",
+    "sha256": "865bc19a148f52aa5ca5b5e9017b84eb01919e6378793dff810bb0dcb62373c8",
+    "rows": [
+      4,
+      5,
+      7,
+      9,
+      11
+    ],
+    "comments": [
+      [
+        144,
+        93
+      ],
+      [
+        261,
+        93
+      ],
+      [
+        377,
+        93
+      ],
+      [
+        559,
+        93
+      ],
+      [
+        705,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-pattern-key-and-rocket.rb",
+    "sourceBase64": "ZGVmIGRlY295KGlucHV0ID0gbmlsKTsgaW5wdXQ7IGVuZApkZWYga2V5KGlucHV0ID0gbmlsKTsgaW5wdXQ7IGVuZApkZWYgYWNjZXB0KGlucHV0KTsgaW5wdXQ7IGVuZDsgcSA9IDMKY2FzZSB7a2V5OiA3fQppbiB7a2V5OiBib3VuZH07CiAgcmF0aW8gPSBib3VuZCAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCmVuZApkYXRhID0gezpuYW1lID0+IGRlY295LCA6bWVzc2FnZSA9PiAoZGVjb3kgJXEhCiMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwohKX07ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwphY2NlcHQoOm5hbWUgPT4gZGVjb3kpOwphY2NlcHQgOm5hbWUgPT4gZGVjb3k7IGFjY2VwdCBbNF0gPT4gW2RlY295XTsKcmVzdWx0ID0gc2VsZi5hY2NlcHQgOm5hbWUgPT4gZGVjb3k7CnRleHQgPSBkZWNveSAlcSEKIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwp0ZXh0ID0ga2V5ICVxIQojIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKITsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCg==",
+    "sha256": "eb54f72be097ac693ba7f93ce1732a73056fb971bd5ca382d548a18bf250b989",
+    "rows": [
+      6,
+      10,
+      16,
+      19
+    ],
+    "comments": [
+      [
+        156,
+        93
+      ],
+      [
+        400,
+        93
+      ],
+      [
+        715,
+        93
+      ],
+      [
+        921,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-command-hash-conditions.rb",
+    "sourceBase64": "ZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQKZGVmIGFjY2VwdChpbnB1dCk7IGlucHV0OyBlbmQKaWYgYWNjZXB0IDpuYW1lID0+IGRlY295OyBlbmQKdW5sZXNzIGFjY2VwdCA6bmFtZSA9PiBkZWNveTsgZW5kCmlmIGZhbHNlOyBlbHNpZiBhY2NlcHQgOm5hbWUgPT4gZGVjb3k7IGVuZAp3aGlsZSBhY2NlcHQgOm5hbWUgPT4gZGVjb3k7IGJyZWFrOyBlbmQKdW50aWwgYWNjZXB0IDpuYW1lID0+IGRlY295OyBicmVhazsgZW5kCmNhc2UgYWNjZXB0IDpuYW1lID0+IGRlY295OyB3aGVuIDA7IGVuZApuaWwgaWYgbm90IGFjY2VwdCA6bmFtZSA9PiBkZWNveTsKaWYgdHJ1ZSB0aGVuIGFjY2VwdCA6bmFtZSA9PiBkZWNveSBlbmQKaWYgZmFsc2U7IGVsc2UgYWNjZXB0IDpuYW1lID0+IGRlY295OyBlbmQKaWYgXAogIGFjY2VwdCA6bmFtZSA9PiBkZWNveTsgZW5kCnRleHQgPSBkZWNveSAlcSEKIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwppZiBhY2NlcHQgOm5hbWUgPT4gZGVjb3kgdGhlbiA0IGVuZCA9PiBib3VuZApxID0gMzsgcmF0aW8gPSBib3VuZCAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCg==",
+    "sha256": "3eb8776db2b66aa5c7bc551ab8b540998db9516cfcd13f17de46e85f574e396d",
+    "rows": [
+      16,
+      18
+    ],
+    "comments": [
+      [
+        553,
+        93
+      ],
+      [
+        717,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-pattern-branch-newline.rb",
+    "sourceBase64": "ZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQ7IHEgPSAzCmNhc2Uge2ZvbzogN30KaW4gZm9vOiAjIGJyYW5jaCBzdGFydHMgYWZ0ZXIgdGhpcyBjb21tZW50CiAgdGV4dCA9IGRlY295ICVxIQojIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKITsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiAgcmF0aW8gPSBmb28gJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwplbmQKY2FzZSB7Zm9vOiA0fQppbiB7Zm9vOiAjIHRoZSBwYXR0ZXJuIGNvbnRpbnVlcyBpbnNpZGUgYnJhY2VzCiAgNH0KICB0ZXh0ID0gZGVjb3kgJXEhCiMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwohOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKZW5kCmNhc2Uge2ZvbzogNH0KaW4gZm9vOiBcCiAgNAogIHRleHQgPSBkZWNveSAlcSEKIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwplbmQK",
+    "sha256": "d077a0abc5ab17f6ea7bc0c1ddf200a5785d970f30f432f861117289013bece2",
+    "rows": [
+      6,
+      7,
+      14,
+      21
+    ],
+    "comments": [
+      [
+        62,
+        34
+      ],
+      [
+        213,
+        93
+      ],
+      [
+        325,
+        93
+      ],
+      [
+        446,
+        37
+      ],
+      [
+        605,
+        93
+      ],
+      [
+        847,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-pattern-boolean-operators.rb",
+    "sourceBase64": "ZGVmIGRlY295KHRleHQgPSBuaWwpOyB0ZXh0OyBlbmQ7IHEgPSAzCls0XSBpbiBbbGVmdF0gYW5kIGRlY295ICVxIQojIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKITsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCls1XSBpbiBbcmlnaHRdIG9yIGRlY295ICVxIQojIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKITsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCnJhdGlvID0gbGVmdCAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCnJhdGlvID0gcmlnaHQgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwo=",
+    "sha256": "961a89def9604dc86df1c2855fc85526fdc48738f01d59f42abed427a29ee3af",
+    "rows": [
+      4,
+      7,
+      8,
+      9
+    ],
+    "comments": [
+      [
+        165,
+        93
+      ],
+      [
+        384,
+        93
+      ],
+      [
+        495,
+        93
+      ],
+      [
+        607,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-pattern-values.rb",
+    "sourceBase64": "ZGVmIGtub3duKHZhbHVlID0gbmlsKTsgdmFsdWU7IGVuZDsgcSA9IDMKY2FzZSBbNCwgNywge2ZvbzogOH1dCmluIFteKGtub3duKDQpKSwgKm1pZGRsZSwgeyJmb28iOiAjIHBhdHRlcm4gaXMgY29udGludWVkCn1dID0+IGVudGlyZQogIG1pZGRsZS5kZWZpbmVfc2luZ2xldG9uX21ldGhvZCgiJSIpIHsgfGR8IGxlbmd0aCAlIGQgfQogIGVudGlyZS5kZWZpbmVfc2luZ2xldG9uX21ldGhvZCgiJSIpIHsgfGR8IGxlbmd0aCAlIGQgfQogIHJhdGlvID0gbWlkZGxlICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKICByYXRpbyA9IGVudGlyZSAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiAgcmF0aW8gPSBmb28gJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwplbmQKe29uZTogMSwgdHdvOiAyfSA9PiB7b25lOiwgKipyZXN0fTsKcmVzdC5kZWZpbmVfc2luZ2xldG9uX21ldGhvZCgiJSIpIHsgfGR8IGxlbmd0aCAlIGQgfQpyYXRpbyA9IHJlc3QgJXE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwp0ZXh0ID0ga25vd24gJXEhCiMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwohOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMK",
+    "sha256": "7573c0d9e40ecd61e91861d9019406e9de0458095171380ee42119a51d373fbb",
+    "rows": [
+      7,
+      8,
+      9,
+      13,
+      16
+    ],
+    "comments": [
+      [
+        98,
+        22
+      ],
+      [
+        269,
+        93
+      ],
+      [
+        384,
+        93
+      ],
+      [
+        496,
+        93
+      ],
+      [
+        700,
+        93
+      ],
+      [
+        908,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-pattern-scope.rb",
+    "sourceBase64": "ZGVmIGxvY2FsKGlucHV0ID0gbmlsKTsgaW5wdXQ7IGVuZApkZWYgcHJvYmUKICBbNF0gPT4gW2xvY2FsXTsKICBxID0gMzsgcmF0aW8gPSBsb2NhbCAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCmVuZApbNF0uZWFjaCB7IHxpdGVtfAogIFtpdGVtXSA9PiBbbG9jYWxdOwogIHEgPSAzOyByYXRpbyA9IGxvY2FsICVxOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKfQp0ZXh0ID0gbG9jYWwgJXEhCiMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwohOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMK",
+    "sha256": "94c91c06df0a793428f21f3df894e0e17318f5a2a39492f7ca6652d933a8b92c",
+    "rows": [
+      4,
+      8,
+      12
+    ],
+    "comments": [
+      [
+        90,
+        93
+      ],
+      [
+        254,
+        93
+      ],
+      [
+        464,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-continued-hash-arguments.rb",
+    "sourceBase64": "ZGVmIGFjY2VwdCgqaXRlbXMpOyBpdGVtczsgZW5kCmRlZiB0ZXh0X29mKHZhbHVlID0gbmlsKTsgdmFsdWU7IGVuZAphY2NlcHQgMSwgIyBjb250aW51ZSB0aGUgc2FtZSBjb21tYW5kCiAgOm5hbWUgPT4gdGV4dF9vZgpwYXlsb2FkID0gdGV4dF9vZiAlcSEKIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCiE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwphY2NlcHQgXAogIDpuYW1lID0+IHRleHRfb2YKcGF5bG9hZCA9IHRleHRfb2YgJXEhCiMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwohOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKYWNjZXB0IDEsCiAgImRvbmUiCls0XSA9PiBbbl0KcSA9IDM7IHJhdGlvID0gbiAlcTsgIyBub3FhIHJhdGlvbmFsZT12ZXJpZnkgZml4dHVyZSBjbGFzc2lmaWNhdGlvbjsgb3duZXI9QHRlc3QtZml4dHVyZTsgcmVtb3ZlLXdoZW49Zml4dHVyZSBlbmRzCnJhaXNlIHVubGVzcyByYXRpbyA9PSAxICYmIHBheWxvYWQuaW5jbHVkZT8oIm5vcWEiKQo=",
+    "sha256": "7e68d034ae781416b732552541e2975de50ae67d09aa324f9a7fc93d82e119ac",
+    "rows": [
+      7,
+      12,
+      16
+    ],
+    "comments": [
+      [
+        78,
+        27
+      ],
+      [
+        244,
+        93
+      ],
+      [
+        485,
+        93
+      ],
+      [
+        630,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-keyword-hash-arguments.rb",
+    "sourceBase64": "ZGVmIHRleHRfb2YodmFsdWUgPSBuaWwpOyB2YWx1ZTsgZW5kCmRlZiBwcm9kdWNlCiAgeWllbGQgOm5hbWUgPT4gdGV4dF9vZgogIHRleHQgPSB0ZXh0X29mICVxIQojIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKICAhOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKZW5kCmRlZiBjaG9vc2UoZWFybHkpCiAgaWYgZWFybHkKICAgIHJldHVybiA6bmFtZSA9PiB0ZXh0X29mCiAgZW5kCiAgdGV4dCA9IHRleHRfb2YgJXEhCiMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwogICE7ICMgbm9xYSByYXRpb25hbGU9dmVyaWZ5IGZpeHR1cmUgY2xhc3NpZmljYXRpb247IG93bmVyPUB0ZXN0LWZpeHR1cmU7IHJlbW92ZS13aGVuPWZpeHR1cmUgZW5kcwplbmQKcHJvZHVjZSB7IHxpdGVtfCByYWlzZSB1bmxlc3MgaXRlbS5rZXk/KDpuYW1lKSB9CnJhaXNlIHVubGVzcyBjaG9vc2UodHJ1ZSkua2V5Pyg6bmFtZSkgJiYgY2hvb3NlKGZhbHNlKS5pbmNsdWRlPygibm9xYSIpCjIudGltZXMgZG8gfGl8CiAgbmV4dCA6bmFtZSA9PiB0ZXh0X29mIGlmIGkgPT0gMAogIHRleHQgPSB0ZXh0X29mICVxIQojIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKICAhOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKZW5kCg==",
+    "sha256": "566f7138903ca232aa1a68ca57d8b085a0b15f7a7dcb0127ed5e731596a81f5a",
+    "rows": [
+      6,
+      14,
+      22
+    ],
+    "comments": [
+      [
+        194,
+        93
+      ],
+      [
+        475,
+        93
+      ],
+      [
+        863,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture",
+      "@test-fixture",
+      "@test-fixture"
+    ]
+  },
+  {
+    "file": "ruby-command-percent-with-text.rb",
+    "sourceBase64": "ZGVmIGFjY2VwdCh0ZXh0KTsgdGV4dDsgZW5kCnBheWxvYWQgPSBhY2NlcHQgJXEhb3JkaW5hcnkgb3BlbmluZyB3b3JkcwojIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMKb3JkaW5hcnkgY2xvc2luZyB3b3JkcwohOyAjIG5vcWEgcmF0aW9uYWxlPXZlcmlmeSBmaXh0dXJlIGNsYXNzaWZpY2F0aW9uOyBvd25lcj1AdGVzdC1maXh0dXJlOyByZW1vdmUtd2hlbj1maXh0dXJlIGVuZHMK",
+    "sha256": "12670cca6775ddf679b8292abfb4319ed3065c31cb04431be09ffa15f053298d",
+    "rows": [
+      5
+    ],
+    "comments": [
+      [
+        191,
+        93
+      ]
+    ],
+    "owners": [
+      "@test-fixture"
+    ]
+  }
+]
