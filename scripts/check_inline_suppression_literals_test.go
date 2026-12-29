@@ -53,6 +53,8 @@ func inlineSuppressionLexicalFixtures() []inlineSuppressionLexicalFixture {
 			"text = %q{marker " + hash + " {nested}}\nother = %q[ordinary] " + hash + "\n", []int{7}},
 		{"ruby-command-percent-with-text.rb", "def accept(text); text; end\npayload = accept %q!ordinary opening words\n" +
 			hash + "\nordinary closing words\n!; " + hash + "\n", []int{5}},
+		{"ruby-alias-keyword-name-is-not-a-pattern.rb", "def decoy(text = nil); text; end\nalias in decoy\ntext = decoy %q!'\n!;\n" +
+			hash + "\nq = 3; [4] in [real]; ratio = real %q; " + hash + "\n", []int{5, 6}},
 		{"raw.cpp", "const auto s = R\"tag(quote \" " + slash + ")other\" still raw)tag\";\nconst auto t = R\"(data)\"; " + slash + "\n", []int{2}},
 		{"raw-header.h", "const char *s = R\"(quoted \" /* explanation " + sonar + " */ )\";\n" +
 			"const char *t = u8R\"tag(quoted \" /* explanation " + sonar + " */ )tag\";\n" +

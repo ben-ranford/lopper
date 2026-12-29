@@ -518,7 +518,29 @@ function supportedBinaryData(path, body) {
   }
 }
 
+function nativeRubyMarkerLines(source, path) {
+  const native = tracker.classifyRubyInlineComments(source);
+  if (native.status !== 'classified') hold(`Ruby suppression evidence unavailable for ${path}; review required`);
+  const lines = new Set(tracker.nativeRubyMarkerIndexes(source, path, native).keys());
+  const confirmed = new Set(native.comments.map(comment => comment.index));
+  for (const comment of native.comments) {
+    for (const offset of directiveRowsInComment(source.slice(comment.index, comment.end), false)) lines.add(comment.line + offset);
+  }
+  // Existing explicit review holds in executable interpolation are retained.
+  // This observer may only escalate a native-confirmed marker to a hold,
+  // never discard a native-confirmed finding or establish literal evidence.
+  if (lines.size > 0) {
+    tracker.scanLexicalSourceComments(source, path, ({ index, line, inExpression }) => {
+      if (inExpression && confirmed.has(index) && lines.has(line)) {
+        hold(`suppression in executable string interpolation in ${path}:${line}; syntax requires review`);
+      }
+    });
+  }
+  return lines;
+}
+
 function sourceMarkerLines(content, path, shell) {
+  if (!shell && /\.rb$/i.test(path)) return nativeRubyMarkerLines(content, path);
   const scannerPath = shell && !SHELL_FILENAME.test(path) ? `${path}.sh` : path;
   const { prepared, ambiguous } = shell ? auditShellHereDocuments(content, scannerPath) : { prepared: content, ambiguous: [] };
   const normalized = normalizeMarkers(prepared, path);
