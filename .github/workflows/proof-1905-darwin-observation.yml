@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
@@ -25,11 +26,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = ed77087e2149c200fe2e87a02df69a337d978a0f
+          base=ed77087e2149c200fe2e87a02df69a337d978a0f
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --name-only "$base" HEAD
           sw_vers
           uname -m
           /bin/sh --version
-          git diff --exit-code HEAD^ HEAD -- Makefile scripts/hook-config-preflight.sh
+          git diff --exit-code "$base" HEAD -- Makefile scripts/hook-config-preflight.sh
       - name: Repeat stock interrupted rollback with exit diagnostic only
         shell: bash
         run: go test -race -count=4 -parallel=1 -timeout=5m ./scripts -run '^TestHooksInstallInterruptAttemptsBlockedRollbackOnce$/^previous-path=\.githooks$' -v
