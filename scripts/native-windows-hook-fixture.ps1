@@ -256,7 +256,36 @@ function Test-PathWithinRoot([string]$Candidate,[string]$Root) {
     $prefix=$rootFull+[IO.Path]::DirectorySeparatorChar
     return $candidateFull.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $candidateFull.Equals($rootFull,[StringComparison]::OrdinalIgnoreCase)
 }
-function Assert-NoObservedUse {
+# Diagnostic-only observation: a positive count still fails cleanup. No
+# disconnect, removal, deadline extension, or success based on these samples.
+function Get-PositiveShareObservation([string]$Phase,[uint32]$InitialCount) {
+    $counts=[Collections.Generic.List[string]]::new()
+    $counts.Add([string]$InitialCount)
+    $connections='unavailable';$opens='unavailable'
+    try {
+        Assert-Deadline
+        $matches=@(Get-ObservedConnections | Where-Object { $_.ShareName -ceq $script:allocation.share })
+        $connections=[string]$matches.Count
+        $values=@($matches | ForEach-Object { $_.PSObject.Properties['NumOpens'] })
+        if ($values.Count -eq $matches.Count -and @($values | Where-Object { $null -eq $_ -or $_.Value -isnot [uint64] -and $_.Value -isnot [uint32] -and $_.Value -isnot [int] }).Count -eq 0) {
+            $opens=[string](($values | ForEach-Object { [uint64]$_.Value } | Measure-Object -Sum).Sum)
+        }
+    } catch { $connections='unavailable';$opens='unavailable' }
+    for($i=0;$i -lt 5;$i++) {
+        try {
+            if ([DateTimeOffset]::UtcNow.AddSeconds(3) -ge [DateTimeOffset]::Parse($DeadlineUTC)) { break }
+            Start-Sleep -Seconds 1
+            Assert-Deadline
+            $observed=Get-ObservedShare
+            if ($null -eq $observed -or $observed.Name -cne $script:allocation.share -or $observed.Path -cne $script:allocation.path -or -not $observed.Temporary) { $counts.Add('identity-changed');break }
+            $property=$observed.PSObject.Properties['CurrentUsers']
+            if ($null -eq $property -or $property.Value -isnot [uint32]) { $counts.Add('unavailable');break }
+            $counts.Add([string]$property.Value)
+        } catch { $counts.Add('unavailable');break }
+    }
+    return "phase=$Phase; users=$($counts -join ','); local_connections=$connections; local_open_count=$opens"
+}
+function Assert-NoObservedUse([string]$Phase='unspecified') {
     # These are deliberately repeated immediately before Remove-SmbShare. SMB
     # queries are snapshots; failure or ambiguity retains the allocation.
     $share=Get-ObservedShare
@@ -264,7 +293,12 @@ function Assert-NoObservedUse {
     # MSFT_SmbShare reports CurrentUsers as UInt32. Never coerce an unknown count to zero.
     $currentUsers=$share.PSObject.Properties['CurrentUsers']
     if ($null -eq $currentUsers -or $currentUsers.Value -isnot [uint32]) { throw 'SMB share user count unavailable; RETENTION' }
-    if ($currentUsers.Value -ne 0) { throw 'SMB share has current users; RETENTION' }
+    if ($currentUsers.Value -ne 0) {
+        if ($script:SelfTestActive -or $Mode -notin @('finally','recover')) { throw 'SMB share has current users; RETENTION' }
+        [Console]::Error.WriteLine("SMB share positive count $($currentUsers.Value) at $Phase; RETENTION")
+        $observation=Get-PositiveShareObservation $Phase $currentUsers.Value
+        throw "SMB share has current users; RETENTION ($observation)"
+    }
     $rules=@(Get-ObservedShareAccess)
     if ($rules.Count -ne 1) { throw 'Share ACL query ambiguous; RETENTION' }
     $resolved=[Security.Principal.NTAccount]::new($rules[0].AccountName).Translate([Security.Principal.SecurityIdentifier]).Value
@@ -960,11 +994,11 @@ function Remove-Allocation {
     if ($null -ne $share) {
         Assert-Custody $true $true; Assert-DirectoryIdentity
         if ((Assert-Share) -cne $script:allocation.share_acl_sha256) { throw 'SMB descriptor drift' }
-        Assert-NoObservedUse
+        Assert-NoObservedUse 'pre-removal'
         Assert-Deadline
         # Repeat every selected observation immediately before removal. The
         # checks are snapshots; unique SID-only ownership remains a premise.
-        Assert-NoObservedUse
+        Assert-NoObservedUse 'final-removal'
         Remove-ObservedShare $script:allocation.share
     }
     Assert-Custody $true $true
