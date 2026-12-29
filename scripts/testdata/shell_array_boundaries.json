@@ -1,0 +1,186 @@
+[
+  {
+    "file": "build.bash",
+    "name": "Bash assignment",
+    "prefix": "",
+    "target": "items=(sun)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.sh",
+    "name": "sh assignment",
+    "prefix": "#!/bin/sh\n",
+    "target": "items=(sun)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.sh",
+    "name": "dash unsupported",
+    "prefix": "#!/bin/dash\n",
+    "target": "items=(sun)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.sh",
+    "name": "zsh shebang",
+    "prefix": "#!/usr/bin/env zsh\n",
+    "target": "items=(sun)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.zsh",
+    "name": "zsh array",
+    "prefix": "",
+    "target": "items=(sun)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.ksh",
+    "name": "ksh array",
+    "prefix": "",
+    "target": "items=(sun)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "quoted and escaped elements",
+    "prefix": "items+=(\n",
+    "target": "\"sun)\" sky\\ blue)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.bash",
+    "name": "numeric index assignment",
+    "prefix": "",
+    "target": "items[1]=(sun)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.bash",
+    "name": "command inside assignment",
+    "prefix": "",
+    "target": "items=($(printf day))#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.sh",
+    "name": "assignment inside substitution",
+    "prefix": "value=$(\n",
+    "target": "A=\"sun\" items=(moon)#",
+    "suffix": "printf \"%s\" \"$items\")\n",
+    "wantComment": false
+  },
+  {
+    "file": "build.bash",
+    "name": "ordinary case command after assignment",
+    "prefix": "function case { printf '%s' \"$@\"; }\n",
+    "target": "v=$(A=x case in x)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.sh",
+    "name": "POSIX case command after continued assignments",
+    "prefix": "#!/bin/dash\nv=$(A=\"$(printf day)\" B=night \\\n",
+    "target": "case in x)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.sh",
+    "name": "ordinary esac command before next case arm",
+    "prefix": "#!/bin/dash\nv=$(case y in x) A=x esac;;\n",
+    "target": "y)#",
+    "suffix": "printf day;; esac)\n",
+    "wantComment": true
+  },
+  {
+    "file": "build.sh",
+    "name": "case reserved after assignment separator",
+    "prefix": "#!/bin/dash\nv=$(A=x; case y in\n",
+    "target": "y)#",
+    "suffix": "printf day;; esac)\n",
+    "wantComment": true
+  },
+  {
+    "file": "build.sh",
+    "name": "case reserved after assignment newline",
+    "prefix": "#!/bin/dash\nv=$(A=x\ncase y in\n",
+    "target": "y)#",
+    "suffix": "printf day;; esac)\n",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "list operator after assignment",
+    "prefix": "",
+    "target": "items=(day);#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "space after assignment",
+    "prefix": "",
+    "target": "items=(day) #",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "bad assignment name",
+    "prefix": "",
+    "target": "1items=(sun)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "quoted assignment name",
+    "prefix": "",
+    "target": "\"items\"=(sun)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "escaped assignment name",
+    "prefix": "",
+    "target": "it\\ems=(sun)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "assignment-shaped argument",
+    "prefix": "",
+    "target": "printf \"%s\" items=(sun)#",
+    "suffix": "",
+    "wantComment": true
+  },
+  {
+    "file": "build.bash",
+    "name": "array after group",
+    "prefix": "",
+    "target": "(printf day); items=(sun)#",
+    "suffix": "",
+    "wantComment": false
+  },
+  {
+    "file": "build.bash",
+    "name": "real command inside array",
+    "prefix": "items=($(\n",
+    "target": "(printf day)#",
+    "suffix": "))\n",
+    "wantComment": true
+  }
+]

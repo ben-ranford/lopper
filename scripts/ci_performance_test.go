@@ -48,8 +48,8 @@ func assertCIVerificationAggregate(t *testing.T, jobs map[string]workflowJobConf
 		needs = append(needs, "native-windows-hook-cleanup")
 	}
 	assertWorkflowJobNeeds(t, job, aggregate, needs)
-	if job.If != "${{ always() }}" || job.RunsOn != "ubuntu-latest" {
-		t.Fatal("aggregate must run after every result")
+	if job.If != "${{ !cancelled() }}" || job.RunsOn != "ubuntu-latest" {
+		t.Fatal("aggregate must check failed dependencies and release a cancelled workflow")
 	}
 	permissions := map[string]string{}
 	if aggregate == "verify" {

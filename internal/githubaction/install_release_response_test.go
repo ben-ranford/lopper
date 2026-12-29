@@ -256,10 +256,7 @@ func checksumPolicyFixture(t *testing.T, goos, arch string) releaseResponseFixtu
 	if goos == "windows" {
 		extension = "zip"
 		actionOS = "Windows_NT"
-		unzip := strings.TrimSpace(runCommand(t, exec.Command("bash", "-c", "command -v unzip")))
-		writeExecutable(t, filepath.Join(fixture.dir, "bin", "unzip"), "#!/usr/bin/env bash\nset -euo pipefail\n\"$FIXTURE_UNZIP\" \"$@\"\n")
 		writeExecutable(t, filepath.Join(fixture.dir, "bin", "cygpath"), "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$2\"\n")
-		fixture.env = append(fixture.env, "FIXTURE_UNZIP="+unzip)
 	}
 	fixture.env = append(fixture.env,
 		"LOPPER_ACTION_OS="+actionOS,

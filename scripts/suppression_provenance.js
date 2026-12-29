@@ -1,6 +1,6 @@
 'use strict';
 
-const { gitBlobIdentity } = require('./queue_me_git_object');
+const { gitBlobIdentity, GitObjectTimeout } = require('./queue_me_git_object');
 
 // This is an unactivated verifier, not a check publisher. Its source and expected
 // snapshot must be supplied by an immutable trusted runner. Workflow ID/path
@@ -102,13 +102,16 @@ function positiveID(value) {
 function trustedInputs(context, expected, artifactId, archive) {
   requireCondition(expected && typeof expected === 'object', 'expected snapshot is required');
   const ids = ['repoId', 'headRepoId', 'pullNumber', 'runId', 'runAttempt'];
-  const fields = [...ids, 'headSHA', 'baseSHA', 'policySHA'];
+  const fields = [...ids, 'headSHA', 'baseSHA', 'policySHA', 'windowStart', 'windowEnd'];
   requireCondition(Object.keys(expected).length === fields.length, 'unexpected snapshot fields');
   for (const field of ids) {
     requireCondition(positiveID(expected[field]), `invalid ${field}`);
   }
   for (const field of ['headSHA', 'baseSHA', 'policySHA']) {
     requireCondition(typeof expected[field] === 'string' && /^[a-f0-9]{40}$/.test(expected[field]), `invalid ${field}`);
+  }
+  for (const field of ['windowStart', 'windowEnd']) {
+    requireCondition(typeof expected[field] === 'string' && Number.isFinite(Date.parse(expected[field])), `invalid ${field}`);
   }
   for (const field of ['owner', 'repo']) {
     requireCondition(typeof context?.repo?.[field] === 'string' && /^[A-Za-z0-9_.-]+$/.test(context.repo[field]), `invalid repository ${field}`);
@@ -184,12 +187,13 @@ function assertArtifact(artifact, expected, artifactId, archive) {
   requireCondition(artifact.digest === digest, 'archive digest mismatch');
 }
 
-function assertArtifactAttempt(artifact, producer) {
-  // Artifacts lack run_attempt. Reject retained artifacts from older retries;
-  // the caller must select evidence created during this exact producer attempt.
-  const started = Date.parse(producer.run_started_at);
+function assertArtifactAttempt(artifact, expected) {
+  // Artifacts lack run_attempt. Reject retained artifacts from older retries:
+  // evidence must be created while the successful producer listed in the selected
+  // attempt was running, including a producer carried from an earlier attempt.
+  const started = Date.parse(expected.windowStart);
   const created = Date.parse(artifact.created_at);
-  const completed = Date.parse(producer.updated_at);
+  const completed = Date.parse(expected.windowEnd);
   requireCondition(Number.isFinite(started) && Number.isFinite(created) && Number.isFinite(completed) &&
     created >= started && created <= completed, 'artifact is outside the selected producer attempt');
 }
@@ -215,8 +219,9 @@ function decodeDetector(data) {
   requireCondition(source.length > 0 && source.length <= MAX_SOURCE_BYTES && source.toString('base64') === encoded, 'invalid detector source encoding');
   requireCondition(typeof data.sha === 'string' && /^[a-f0-9]{40}$/.test(data.sha) && data.size === source.length, 'detector source metadata mismatch');
   let identity;
-  try { identity = gitBlobIdentity(source); } catch {
-    requireCondition(false, 'detector source blob mismatch');
+  try { identity = gitBlobIdentity(source); } catch (error) {
+    const detail = error instanceof GitObjectTimeout ? error.message : 'Git object verification failed';
+    requireCondition(false, `detector source ${detail}`);
   }
   requireCondition(identity === data.sha, 'detector source blob mismatch');
   return source;
@@ -265,11 +270,10 @@ async function verifySuppressionProvenance({ github, context, expected: supplied
   ]);
   assertPull(pull.data, expected);
   const deferred = await assertRun(github, repo, run.data, workflow.data, expected, pull.data);
-  // A changed generation cannot authenticate an old artifact's attempt window.
-  // Its identity, bytes and report must still be valid before a typed deferral;
-  // an archive failure must never be hidden by concurrent CI progress.
+  // Validate the evidence against the caller's selected job window even if a
+  // newer attempt has started. Only valid evidence can produce a deferral.
   assertArtifact(artifact.data, expected, artifactId, archive);
-  if (!deferred) assertArtifactAttempt(artifact.data, run.data);
+  assertArtifactAttempt(artifact.data, expected);
   readReport(archive);
   if (deferred) throw deferred;
   await recomputeFromTrustedSource(github, repo, pull.data, expected);

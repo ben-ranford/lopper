@@ -39,14 +39,20 @@ const expected = {
   pullNumber,
   headSHA,
   baseSHA,
+  policySHA,
   runId,
   runAttempt,
+  windowStart,
+  windowEnd,
 };
 await verifySuppressionProvenance({ github, context, expected, artifactId, archive });
 ```
 
-Do not take these identities from artifact contents or candidate-controlled
-configuration. Both the adapter and its invocation must come from the reviewed,
+The caller uses the immutable protected policy commit for `policySHA`. It takes
+`windowStart` and `windowEnd` from the start and completion timestamps of the
+successful producer job that GitHub lists for the selected attempt. Establish
+the snapshot independently of the artifact and candidate configuration. Both
+the adapter and its invocation must come from the reviewed,
 immutable trusted source selected by the enforcement workflow. The adapter cannot
 prove its own caller or protect a workflow that can omit the call.
 
@@ -56,9 +62,10 @@ the repository's `ci.yml` workflow is eligible. The artifact must match the exac
 run and head, repository identities, expected name and digest, and be unexpired.
 An old completion or newer attempt cannot substitute for the selected run. The
 [#1817 lifecycle repair](https://github.com/ben-ranford/lopper/pull/1817) defers an
-authenticated newer CI attempt without returning a receipt. Invalid artifact
-bytes, terminal failures and same-attempt success-to-pending contradictions still
-fail; the later successful attempt must supply fresh protected verification.
+authenticated newer CI attempt without returning a receipt after checking the
+selected job's evidence. Invalid artifact bytes, out-of-window timestamps,
+terminal failures and same-attempt success-to-pending contradictions still fail.
+The later successful attempt must supply fresh protected verification.
 
 The archive is bounded data. It is never extracted or executed. The reader accepts
 only the known regular report files, rejects duplicate or unsafe entries and
@@ -71,6 +78,10 @@ GitHub's diff. Candidate source, artifact-supplied code and issue-author names a
 not trusted implementations. This recomputation detects suppressions omitted from
 the producer document. The PR snapshot and producer attempt are checked again
 before success. Temporary trusted source is removed after use.
+
+Detector verification distinguishes a returned blob ID mismatch from a Git
+verification failure. A Git timeout identifies the backend admission or blob
+hashing stage. These errors stop verification without exposing subprocess output.
 
 Detection scope remains the base detector's recognized markers on changed lines.
 The current detector does not recognize ShellCheck directives or inspect every

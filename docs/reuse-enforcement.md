@@ -122,6 +122,7 @@ Native `APPROVED` state alone does not establish this explicit agent signoff.
 
 Review is required only when the prospective merge changes policy paths:
 the baseline; duplication script, policy and indexer; helper CLI/rules/catalog;
+the PR metadata validator and its metadata package;
 combined runner, event driver and review validator; Makefile and Go build
 configuration; all `.github` files; the benchmark gate and transition
 verifier; local action definitions; checkout
@@ -328,10 +329,10 @@ installed on protected `main`. Candidate files and artifacts are data; the adapt
 base detector are trusted executable source. The publisher requires both the
 reuse analysis and suppression jobs to succeed, with matching exact revisions.
 
-CI exports its upload step's artifact ID in the name of a small dependent job,
-`suppression-artifact-<id>`. This is an untrusted locator transported by GitHub's
-current-attempt job metadata, not a claim that candidate CI code is trusted.
-The caller requires a unique completed successful locator job, validates the
+The `suppression-evidence` job keeps the same display name across CI runs.
+Its successful `suppression-artifact-<id>` validation step carries the upload
+step's artifact ID in GitHub's job metadata. Earlier runs carry the ID in the
+job name. The caller requires a unique successful locator, validates the
 artifact through the adapter, and independently scans the diff using the
 protected-base detector. The artifact's run, attempt time window, head,
 repository identities, digest, size and explicit zero-record schema must match.

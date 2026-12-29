@@ -170,7 +170,7 @@ func TestCIWorkflowIsolatesPRPublicationCredentials(t *testing.T) {
 		"pull-requests": "write",
 	})
 	assertWorkflowStringValues(t, []workflowStringValue{
-		{label: "PR report publication guard", got: publication.If, want: "${{ always() && github.event_name == 'pull_request' && needs.verify.outputs.pr_report_artifact_id != '' }}"},
+		{label: "PR report publication guard", got: publication.If, want: "${{ !cancelled() && github.event_name == 'pull_request' && needs.verify.outputs.pr_report_artifact_id != '' }}"},
 	})
 	assertWorkflowJobEnvEmpty(t, publication, "PR report publication")
 	assertWorkflowJobOmitsCheckout(t, publication, "PR report publication")
@@ -496,6 +496,21 @@ func TestCIWorkflowRunsRegressionProofGateInVerifyJob(t *testing.T) {
 	assertPinnedNodeConsumerEnvironment(t, proof)
 	assertWorkflowStepRunContainsAll(t, proof, "regression proof step", []string{
 		`"${LOPPER_PROOF_GO}" run ./tools/regressionproof --repo . --body-file "$PR_BODY_FILE" --title "$PR_TITLE" --base-sha "$PR_BASE_SHA" --regression-exempt-label "$PR_REGRESSION_EXEMPT_LABEL"`,
+	})
+}
+
+func TestCIWorkflowBindsBenchmarkReceiptTestsToSelectedGo(t *testing.T) {
+	t.Parallel()
+
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	receipts := workflowStepByName(t, workflow.Jobs, "verify-checks", "Test report benchmark qualification receipts")
+	assertWorkflowStringValues(t, []workflowStringValue{
+		{label: "receipt test Go root", got: receipts.Env["GOROOT"], want: "${{ steps.proof_runtime.outputs.go_root }}"},
+		{label: "receipt test offline modules", got: receipts.Env["GOPROXY"], want: "off"},
+	})
+	assertWorkflowStepRunContainsAll(t, receipts, "benchmark qualification receipts", []string{
+		`PATH="${GOROOT:?}/bin:$PATH" python3 -B -m unittest scripts/verify_report_qualification_test.py`,
 	})
 }
 
@@ -897,7 +912,8 @@ func TestCIWorkflowFetchStepDoesNotReinterpretOrdinaryPRBranchMergeAsCheckoutMer
 func assertRunStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, script string, cfg prBaseWorkflowJobConfig) {
 	t.Helper()
 
-	fakeBin := filepath.Join(t.TempDir(), "fakebin")
+	fixtureGOPATH := t.TempDir()
+	fakeBin := filepath.Join(fixtureGOPATH, "bin")
 	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
 		t.Fatalf("create fake bin dir: %v", err)
 	}
@@ -905,6 +921,7 @@ func assertRunStepUsesImmutableBase(t *testing.T, scenario prBaseScenario, scrip
 	writeExecutableFile(t, filepath.Join(fakeBin, "make"), buildFakeMakeScript(makeLog, cfg.buildChannel != ""))
 
 	env := map[string]string{
+		"GOPATH":            fixtureGOPATH,
 		"GH_EVENT_NAME":     "pull_request",
 		"LOPPER_CI_MAKE":    filepath.Join(fakeBin, "make"),
 		"MEMORY_BENCH_BASE": scenario.baseSHA,
@@ -1039,7 +1056,7 @@ func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsB
 	t.Helper()
 
 	const varsStart = `no_prefix="no"`
-	const varsEnd = `slash_style_file_pattern='\.(c|cc|cjs|cpp|cs|cxx|go|h|hh|hpp|java|js|jsx|kt|kts|mjs|rs|swift|ts|tsx)$'` + "\n"
+	const varsEnd = "# GitHub's pull-files endpoint returns at most 3000 files"
 	varsStartIdx := strings.Index(gate.Run, varsStart)
 	if varsStartIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup")
@@ -1048,19 +1065,25 @@ func extractSuspectScanVarsAndLoop(t *testing.T, gate workflowStepConfig) (varsB
 	if varsEndRelIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the suspect-pattern variable setup end marker")
 	}
-	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx+len(varsEnd)]
+	varsBlock = gate.Run[varsStartIdx : varsStartIdx+varsEndRelIdx]
+	if program := gate.Env["LOPPER_FALLBACK_AWK"]; program != "" {
+		varsBlock = "LOPPER_FALLBACK_AWK=" + shellQuote(program) + "\n" + varsBlock
+	}
 
-	const loopBodyStart = `filename="$(echo "${file_json}" | jq -r '.filename')"`
-	const loopBodyEnd = `rm -f "${content_tmp}"` + "\n"
-	loopStartIdx := strings.Index(gate.Run, loopBodyStart)
+	const loopHeader = "while IFS= read -r file_json; do\n"
+	// The outer loop's output redirection identifies its end even when the
+	// scan removes the temporary blob early inside a conditional.
+	const loopBodyEnd = "\n" + `done > "${suspect_pairs_file}"`
+	loopStartIdx := strings.Index(gate.Run, loopHeader)
 	if loopStartIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the per-file suspect scan loop body")
 	}
+	loopStartIdx += len(loopHeader)
 	loopEndRelIdx := strings.Index(gate.Run[loopStartIdx:], loopBodyEnd)
 	if loopEndRelIdx == -1 {
 		t.Fatalf("suppression tracking gate is missing the per-file suspect scan loop body end marker")
 	}
-	loopBody = gate.Run[loopStartIdx : loopStartIdx+loopEndRelIdx+len(loopBodyEnd)]
+	loopBody = gate.Run[loopStartIdx : loopStartIdx+loopEndRelIdx+1]
 
 	return varsBlock, loopBody
 }
@@ -1123,6 +1146,36 @@ func TestPRMetadataWorkflowPassesMaintainerExemptionLabel(t *testing.T) {
 	assertWorkflowStepRunContainsAll(t, validation, "PR metadata validation", []string{
 		`--regression-exempt-label "$PR_REGRESSION_EXEMPT_LABEL"`,
 	})
+}
+
+func TestPRMetadataWorkflowValidatesHeadUsingBasePolicy(t *testing.T) {
+	t.Parallel()
+
+	const path = ".github/workflows/pr-metadata.yml"
+	var workflow workflowConfig
+	readYAMLConfig(t, path, &workflow)
+	checkout := workflowStepByName(t, workflow.Jobs, "validate", "Checkout PR metadata policy from the base")
+	validation := workflowStepByName(t, workflow.Jobs, "validate", "Validate PR title and template")
+	assertWorkflowStringValues(t, []workflowStringValue{
+		{label: "checkout repository", got: checkout.With["repository"], want: "${{ github.repository }}"},
+		{label: "checkout base", got: checkout.With["ref"], want: "${{ github.event.pull_request.base.sha }}"},
+		{label: "checkout credentials", got: checkout.With["persist-credentials"], want: "false"},
+		{label: "declaration head", got: validation.Env["PR_HEAD_SHA"], want: "${{ github.event.pull_request.head.sha }}"},
+	})
+	assertWorkflowStepRunContainsAll(t, validation, "PR metadata validation", []string{
+		`^[0-9a-f]{40}$`,
+		`go run ./tools/prcheck`,
+	})
+	var settings struct {
+		Concurrency struct {
+			Group            string `yaml:"group"`
+			CancelInProgress bool   `yaml:"cancel-in-progress"`
+		} `yaml:"concurrency"`
+	}
+	readYAMLConfig(t, path, &settings)
+	if settings.Concurrency.Group != "pr-metadata-${{ github.event.pull_request.number }}" || !settings.Concurrency.CancelInProgress {
+		t.Fatalf("metadata concurrency must cancel superseded runs for the same PR, got %+v", settings.Concurrency)
+	}
 }
 
 func assertPullRequestTriggerTypes(t *testing.T, workflowPath string) {

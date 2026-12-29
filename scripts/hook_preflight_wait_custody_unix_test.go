@@ -3,12 +3,15 @@
 package scripts
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestHookPreflightCancellationDoesNotReenterSupervisorWait(t *testing.T) {
@@ -69,10 +72,11 @@ run_preflight_git sh -c 'printf "%s\n" "$PPID" >"$CUSTODY_ANCHOR"; exec sleep 60
 
 func TestHookPreflightCancellationDoesNotSignalReapedSupervisor(t *testing.T) {
 	state := t.TempDir()
+	bin := t.TempDir()
+	writeFileMode(t, filepath.Join(bin, "bash"), "#!/bin/sh\nexit 143\n", 0o755)
 	command := exec.CommandContext(t.Context(), "sh", "-c", `. ./hook-config-preflight.sh
 cleanup_preflight_temps() { cleanup_preflight_git; }
 trap cleanup_preflight_git EXIT
-bash() { return 143; }
 wait() {
 	test_status=0
 	command wait "$@" || test_status=$?
@@ -93,7 +97,7 @@ kill() {
 }
 run_preflight_git true
 `, "sh")
-	command.Env = append(os.Environ(), "TMPDIR="+state)
+	command.Env = append(os.Environ(), "TMPDIR="+state, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	output, err := command.CombinedOutput()
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 143 {
@@ -103,6 +107,60 @@ run_preflight_git true
 		t.Fatalf("cleanup did not skip the reaped supervisor: %v", err)
 	}
 	assertHookPreflightStateRemoved(t, state)
+}
+
+func TestHookPreflightRollbackPreservesFirstSignalAndSupervisor(t *testing.T) {
+	state := t.TempDir()
+	evidence := t.TempDir()
+	anchor := filepath.Join(evidence, "anchor")
+	traps := filepath.Join(evidence, "traps")
+	registerHookPreflightInterruptCleanup(t, state, anchor)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "sh", "-c", `set -eu
+. ./hook-config-preflight.sh
+wait() {
+	if [ "$1" = "$preflight_runner_pid" ]; then
+		trap >"$ROLLBACK_TRAPS"
+	fi
+	command wait "$@"
+}
+cleanup_preflight_temps() {
+	cleanup_preflight_git
+	# The real supervisor must still observe TERM from its reader anchor.
+	rollback_status=0
+	run_preflight_git sh -c 'printf "%s\n" "$PPID" >"$ROLLBACK_ANCHOR"; kill -TERM "$PPID"; exec sleep 60' || rollback_status=$?
+	printf 'rollback status=%s\n' "$rollback_status"
+}
+trap 'preflight_signal_status=129; preflight_handle_signal' HUP
+trap 'preflight_signal_status=130; preflight_handle_signal' INT
+trap 'preflight_signal_status=143; preflight_handle_signal' TERM
+preflight_defer_signals=1
+# Simulate both traps while the parent still defers teardown.
+preflight_signal_status=143
+preflight_handle_signal
+preflight_signal_status=130
+preflight_handle_signal
+preflight_defer_signals=0
+preflight_handle_signal
+`)
+	command.Env = append(os.Environ(), "TMPDIR="+state, "ROLLBACK_ANCHOR="+anchor, "ROLLBACK_TRAPS="+traps)
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+	command.WaitDelay = time.Second
+	output, err := command.CombinedOutput()
+	var exitErr *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &exitErr) || exitErr.ExitCode() != 143 || string(output) != "rollback status=124\n" {
+		t.Errorf("expected the first signal status and cancelled supervisor: err=%v context=%v output=%q", err, ctx.Err(), output)
+	}
+	dispositions := string(readPreflightFile(t, traps))
+	for _, signal := range []string{"HUP", "INT", "TERM"} {
+		if !strings.Contains(dispositions, "'' "+signal+"\n") && !strings.Contains(dispositions, "'' SIG"+signal+"\n") {
+			t.Errorf("expected rollback wait to ignore %s: %q", signal, dispositions)
+		}
+	}
+	assertHookPreflightStateRemoved(t, state)
+	assertHookPreflightAnchorStopped(t, anchor)
 }
 
 func TestHookPreflightWaitPreservesCompletedChildStatus(t *testing.T) {

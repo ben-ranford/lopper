@@ -117,6 +117,17 @@ function changedLocator(change) {
   return locatorHarness((jobs) => jobs.map((job) => job.name.startsWith('suppression-artifact-') ? { ...job, ...change } : job));
 }
 
+test('stable job binds exactly one completed artifact validation step', async () => {
+  const step = { name: `suppression-artifact-${ARTIFACT_ID}`, number: 2, status: 'completed', conclusion: 'success' };
+  const change = (steps) => changedLocator({ name: 'suppression-evidence', steps });
+  const evidence = await verifyCI(change([{ name: 'Set up job' }, step]).input);
+  assert.equal(evidence.workflows[0].artifactId, ARTIFACT_ID);
+  for (const steps of [undefined, [], [step, step], [{ ...step, name: 'suppression-artifact-01' }],
+    [{ ...step, conclusion: 'cancelled' }], [{ ...step, status: 'in_progress' }], [{ ...step, number: 0 }]]) {
+    await assert.rejects(verifyCI(change(steps).input), /missing or malformed suppression artifact step/);
+  }
+});
+
 test('artifact locator IDs must be canonical positive safe integers', async () => {
   for (const artifactId of [1, Number.MAX_SAFE_INTEGER]) {
     const evidence = await verifyCI(changedLocator({ name: `suppression-artifact-${artifactId}` }).input);

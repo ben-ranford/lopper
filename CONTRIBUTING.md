@@ -6,11 +6,11 @@ Thanks for contributing to Lopper.
 
 Requirements:
 
-- Go `1.27.4` or newer (required by `go.mod`; upgrade older installations or allow Go to download the required toolchain)
+- Go `1.27.5` or newer (required by `go.mod`; upgrade older installations or allow Go to download the required toolchain)
 - `zig` (required for cross-CGO release builds)
 - `shellcheck` (required for `make ci`)
 - Ruby (required for automation integrity YAML/JSON checks in `make ci`)
-- Node.js 22.12 or newer (required for automation integrity and VS Code extension tests)
+- Node.js 22.12 or newer (required for automation integrity, inline suppression checks, and VS Code extension tests)
 - `golangci-lint` (optional for faster local runs; `make lint` auto-runs a pinned version)
 - `gostyle` (optional for faster local runs; `make lint` auto-runs a pinned version)
 - `actionlint` (optional for faster local runs; `make actionlint` auto-runs a pinned version)
@@ -88,6 +88,11 @@ Staged whitespace validation requires Git 2.41 or newer, using native `--attr-so
 When amending, use `LOPPER_HOOK_AMEND=1 git commit --amend` so ancestry-based gates see the amended commit's original parents. Git does not tell pre-commit whether `--amend` was requested; without this explicit mode the snapshot models a new child of HEAD, so ancestry-based checks may differ from post-commit CI for a history rewrite.
 The automation integrity gate requires Linux or macOS tooling with Ruby, Node.js, Python 3, and POSIX shell syntax support; Docker-based `act` runs should target Linux-backed jobs because hosted macOS runners are not available locally.
 It also tracks newly introduced inline suppression markers in source files, so fix the underlying finding instead of adding `nosonar`, `nosec`, `nolint`, `noqa`, `eslint-disable`, `ts-ignore`, `ts-expect-error`, or coverage-bypass comments.
+Shell here-document text is read as input data for the inline-comment tracker.
+Comments inside executable command substitutions still count. The scanner joins
+escaped newlines in unquoted bodies and reports comments at their original lines.
+The queue also checks the destination of here-document input and holds
+interpreter input or input whose use it cannot establish.
 If an inline suppression is unavoidable, the same added line must include `rationale=<why this exception is needed>; owner=<GitHub handle or team>; remove-when=<specific removal condition>`, and CI must be able to create or update the linked GitHub tracking issue.
 If a change intentionally increases the tracked memory benchmarks beyond the configured thresholds, note that in the PR and ask a maintainer to apply the `memory-approved` label.
 
@@ -227,7 +232,7 @@ If you add a new language adapter, update the contributor-facing docs and user-f
 
 - Problem statement and intended behavior
 - What changed and why
-- Test evidence: list each local command and its result (`make ci`, `make demos-check`, `act pull_request -W .github/workflows/ci.yml --job verify`, manual commands, and fixtures)
+- List each local test command and its result, including `make ci`, `make demos-check`, the [local Linux checks and tests](docs/ci-usage.md), and manual commands or fixtures.
 - Documentation updates for user-facing behavior, flags, workflow changes, and examples
 - Feature flag lifecycle, release-lock, and graduation notes when the PR adds or changes flagged behavior
 - Performance notes when memory benchmark deltas are intentional, including whether `memory-approved` is needed

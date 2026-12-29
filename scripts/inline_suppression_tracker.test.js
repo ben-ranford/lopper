@@ -1,7 +1,10 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync, spawnSync } = require('node:child_process');
 const test = require('node:test');
+const shellDialectBoundaryCases = require('./testdata/shell_dialect_boundaries.json');
+const shellArrayBoundaryCases = require('./testdata/shell_array_boundaries.json');
 
 const trackInlineSuppressions = require('./inline_suppression_tracker.js');
 const { testables } = trackInlineSuppressions;
@@ -633,6 +636,27 @@ test('distinguishes shell expansion closers from comment boundaries across diff 
     ['', "v=$(printf %s case in x)#", '', false],
     ['', 'v=$(ca""se x in y)#', '', false],
     ['', 'v=$(""; case x in x) printf hi;; esac)#', '', false],
+    ["value=$(choose() case choice in\n", "choice)#", "printf selected;; esac; choose)\n", true],
+    ["value=$(choose \t( ) case choice in\n", "choice)#", "printf selected;; esac; choose)\n", true],
+    ["value=$(choose ()\ncase choice in\n", "choice)#", "printf selected;; esac; choose)\n", true],
+    ["", "value=$(choose() case choice in choice) printf selected;; esac; choose)#", "", false],
+    ["value=$(case x in first) case y in inside) :;; esac;;\n", "x)#", "printf selected;; esac)\n", true],
+    ["value=$(case x in (first) case y in (inside) :;; esac;;\n", "(x)#", "printf selected;; esac)\n", true],
+    ["value=$(case x in first) case y in middle) case z in inner) :;; esac;; esac;;\n", "x)#", "printf selected;; esac)\n", true],
+    ["value=$(case x in first) (case y in inner) :;; esac);;\n", "x)#", "printf selected;; esac)\n", true],
+    ["value=$(case x in x) case y in\n", "y)#", "printf selected;; esac;; esac)\n", true],
+    ["", "value=$(case x in x) case y in y) printf selected;; esac;; other) :;; esac)#", "", false],
+    ["value=$(time case choice in\n", "choice)#", "printf selected;; esac)\n", true, "build.zsh"],
+    ["value=$( ( time case choice in\n", "(choice)#", "printf selected;; esac ) )\n", true, "build.ksh"],
+    ["value=$(:; time -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true, "build.bash"],
+    ["value=$(time \\\n -p case choice in\n", "(choice)#", "printf selected;; esac)\n", true, "build.sh"],
+    ["", "value=$(time -p case x in literal)#", "", false, "build.zsh"],
+    ["", "value=$(command time printf %s case)#", "", false, "build.bash"],
+    ["", "value=$(\"time\" printf %s case)#", "", false, "build.sh"],
+    ["", "value=$(time case x in x) :;; esac)#", "", false, "build.zsh"],
+    ["", "value=$(printf %s \"time\" \"-p\" case)#", "", false, "build.bash"],
+    ...[...shellDialectBoundaryCases, ...shellArrayBoundaryCases].map(({ prefix, target, suffix, wantComment, file }) =>
+      [prefix, target, suffix, wantComment, file]),
     ...subshellBoundaryCases(),
     ...esacBoundaryCases(),
     ['', 'v=$( (printf hi) )#', '', false],
@@ -675,18 +699,18 @@ test('distinguishes shell expansion closers from comment boundaries across diff 
     ["", "v=$(if true; then case x in x) printf hi;; esac; fi)#", "", false],
     ["v=$(case do in\n", "then|do)#", "printf hi;; esac)\n", true],
   ];
-  for (const [prefix, target, suffix, wantComment] of cases) {
+  for (const [prefix, target, suffix, wantComment, file = 'build.sh'] of cases) {
     const line = target + marker;
     const lineNumber = prefix.split('\n').length;
     const harness = makeHarness({
-      files: [{ filename: 'build.sh', status: 'modified', patch: `@@ -${lineNumber} +${lineNumber} @@\n-old\n+${line}\n` }],
-      fullFileContents: { 'build.sh': `${prefix}${line}\n${suffix}` },
+      files: [{ filename: file, status: 'modified', patch: `@@ -${lineNumber} +${lineNumber} @@\n-old\n+${line}\n` }],
+      fullFileContents: { [file]: `${prefix}${line}\n${suffix}` },
     });
     await trackInlineSuppressions(harness.args);
     assert.equal(harness.calls.created.length, Number(wantComment), `${prefix}${line}`);
     if (wantComment) {
       const body = harness.calls.created[0].body;
-      assert.ok(body.includes(`Location: \`build.sh:${lineNumber}\``));
+      assert.ok(body.includes(`Location: \`${file}:${lineNumber}\``));
       assert.ok(body.includes(`Source line:\n\n\`\`\`text\n${line}`));
       assert.match(body, /Owner: @security/);
     }
@@ -703,6 +727,311 @@ test('detects case-variant markers inside quoted shell substitutions', async () 
     await trackInlineSuppressions(harness.args);
     assert.equal(harness.calls.created.length, 1);
     assert.ok(harness.calls.created[0].body.includes(line));
+  }
+});
+
+const nestedCaseMarker = '#no' + 'lint';
+const nestedCaseSubstitution = '$(\ncase b in\na)\ncase b in\nb) :;;\nesac\n;;\n' +
+  'b) printf hello; ' + nestedCaseMarker + '\n;;\nesac\n)\n';
+
+test('here-document classification follows ordinary Bash data and command substitution', () => {
+  const marker = '#no' + 'lint';
+  // Paired case arms also parse inside command substitutions in macOS Bash 3.2.
+  const pairedCase = nestedCaseSubstitution.replace(/^(?=[ab]\))/gm, '(');
+  const cases = [
+    [`cat <<END\n${pairedCase}END\n`, 'hello\n', [9]],
+    [`cat <<END\n$(\nchoose() { case b in\n(a) :;;\n(b) printf hello; ${marker}\n;;\nesac; }\nchoose\n)\nEND\n`, 'hello\n', [5]],
+    [`cat <<'END'\n${pairedCase}END\n`, pairedCase, []],
+    [`cat <<'DOC'\ntext;${marker}\nraw ' "\nDOC\n:${' '}${marker}\n`, `text;${marker}\nraw ' "\n`, [5]],
+    [`cat <<DOC\ntext;${marker}\n$(\nprintf sub; ${marker}\n)\nDOC\n`, `text;${marker}\nsub\n`, [4]],
+    [`cat <<DOC\n$(\nprintf sub; # explanation ${marker}\n)\nDOC\n`, "sub\n", [3]],
+    [`cat <<OUTER\n$(\ncat <<'INNER'\nnested;${marker}\nINNER\nprintf done; ${marker}\n)\nOUTER\n`, `nested;${marker}\ndone\n`, [6]],
+    [`cat <<D'O'C <<-END\nignored;${marker}\nDOC\n\tkept;${marker}\n\tEND\n`, `kept;${marker}\n`, []],
+    [`value="$(\ncat <<"END TEXT"\nquoted;${marker}\nEND TEXT\n)"\nprintf '%s\\n' "$value"\n`, `quoted;${marker}\n`, []],
+    [`cat <<END\nliteral;${marker}\nE\\\nND\nprintf '%s\\n' after\n`, `literal;${marker}\nafter\n`, []],
+    [`cat <<''\nliteral;${marker}\n\nprintf '%s\\n' after\n`, `literal;${marker}\nafter\n`, []],
+    [`(\ncat <<END\nsubshell;${marker}\nEND\n)\n(((2 << 1)))${marker}\n: ${marker}\n`, `subshell;${marker}\n`, [6, 7]],
+    [`cat <<< 'literal;${marker}'\nprintf '%s\\n' "$((2 << 1))"\n: ${marker}\n`, `literal;${marker}\n4\n`, [3]],
+  ];
+  for (const [source, stdout, locations] of cases) {
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), stdout, source);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), locations, source);
+  }
+});
+
+test('split here operators keep source rows without changing a continued input redirect', () => {
+  const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
+    input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+  });
+  const marker = '#no' + 'lint';
+  const continued = '\\';
+  const source = ['cat <' + continued, '<OUT', "cat <<':'", 'OUT',
+    'printf ready; # ordinary comment', ':', ''].join('\n');
+  const extraContinuation = source.replace('<OUT', continued + '\n<OUT');
+  assert.equal(run(source), "cat <<':'\nready");
+  assert.equal(run(extraContinuation), "cat <<':'\nready");
+  assert.deepEqual(testables.scanFullFileMarkers(source.replace('# ordinary comment', marker), 'build.sh'), [5]);
+  assert.deepEqual(testables.scanFullFileMarkers(extraContinuation.replace('# ordinary comment', marker), 'build.sh'), [6]);
+
+  const ordinary = ['cat <' + continued, '/dev/null', "cat <<'DATA'", 'literal; # ordinary comment',
+    'DATA', ': # final comment', ''].join('\n');
+  assert.equal(run(ordinary), 'literal; # ordinary comment\n');
+  const ordinaryMarkers = ordinary.replace('# ordinary comment', marker).replace('# final comment', marker);
+  assert.deepEqual(testables.scanFullFileMarkers(ordinaryMarkers, 'build.sh'), [6]);
+});
+
+test('keyword function heredocs keep evidence and ordinary data controls', () => {
+  const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
+    input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+  });
+  const marker = '#no' + 'lint';
+  const render = '$(\nfunction render { case b in\n(a) :;;\n(b) printf ready; # ordinary comment\n;;\nesac; }; render\n)\n';
+  const literal = 'function render { :; } # ordinary comment\n';
+  for (const [source, stdout, rows] of [
+    ['cat <<END\n' + render + 'END\n', 'ready\n', [5]],
+    ["cat <<'END'\n" + render + 'END\n', render, []],
+    ['cat <<END\n' + literal + 'END\n', literal, []],
+    ["cat <<END\n$(printf '%s' function)\n" + literal + 'END\n', 'function\n' + literal, []],
+    ['cat <<END\n' + render.replace('function render', 'render()') + 'END\n', 'ready\n', [5]],
+  ]) {
+    assert.equal(run(source), stdout);
+    assert.deepEqual(testables.scanFullFileMarkers(source.replace('# ordinary comment', marker), 'build.sh'), rows);
+  }
+});
+
+test('coprocess commands in expanding here-documents keep prior evidence', () => {
+  const expanding = (text) => ['cat <<END', text, 'END'].join('\n');
+  const quoted = (text) => ["cat <<'END'", text, 'END'].join('\n');
+  for (const command of [
+    'coproc REPORT { printf ready; }; wait',
+    'coproc printf ready; wait',
+    'time -p coproc printf ready; wait',
+  ]) {
+    const expansion = '$(' + command + ')';
+    const expected = [
+      [expanding(expansion), true],
+      [quoted(expansion), false],
+      [command + '\n' + expanding('ordinary data'), false],
+    ];
+    for (const [source, incomplete] of expected) {
+      assert.equal(testables.scanShellHereDocuments(source.split('\n')).incomplete, incomplete, source);
+    }
+  }
+  for (const word of ['$(printf "%s" coproc)', 'coproc is an ordinary word']) {
+    assert.equal(testables.scanShellHereDocuments(expanding(word).split('\n')).incomplete, false, word);
+  }
+});
+
+test('recognizes here-documents after an escaped less-than sign', () => {
+  const reader = String.raw`render() { IFS= read -r value; printf '%s:%s\n' "$1" "$value"; }`;
+  for (const [backslashes, body, output] of [
+    [1, ['ready', 'END'], '<:ready\n'],
+    [2, [], '\\:END\n'],
+    [3, ['ready', 'END'], '\\<:ready\n'],
+  ]) {
+    const lines = [reader, `render ${'\\'.repeat(backslashes)}<<<END`, ...body, ''];
+    const source = lines.join('\n');
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), output, source);
+    const layout = testables.scanShellHereDocuments(lines);
+    assert.equal(layout.incomplete, false, source);
+    assert.deepEqual([...layout.payload], body.length ? [[2, 'ambiguous'], [3, 'delimiter']] : [], source);
+  }
+});
+
+test('assignments with array-index shifts leave here-document layout unverified', () => {
+  for (const assignment of [
+    'values[1 << true ]=ready',
+    'values[1\n << true ]+=ready',
+    'values' + '\\' + '\n[1 << true ]=ready',
+  ]) {
+    const source = "true=2\n" + assignment + "\nprintf '%s\\n' \"${values[4]}\"\ntrue\n";
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), 'ready\n', assignment);
+    const layout = testables.scanShellHereDocuments(source.split('\n'));
+    assert.equal(layout.incomplete, true, assignment);
+    assert.equal(layout.payload.size, 0, assignment);
+  }
+
+  const control = 'values[4]=ready\ncat sample[0-9] <<END\ncaption\nEND\n';
+  const layout = testables.scanShellHereDocuments(control.split('\n'));
+  assert.equal(layout.incomplete, false);
+  assert.deepEqual([...layout.payload], [[2, 'ambiguous'], [3, 'delimiter']]);
+});
+
+test('legacy Bash shifts keep comments and allow real following heredocs', () => {
+  const run = (source) => execFileSync('bash', ['--noprofile', '--norc'], {
+    input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+  });
+  const marker = '#no' + 'lint';
+  const shell = "printf '%s\\n' $[3 << true ]\nprintf ready; # ordinary comment\ntrue\n";
+  assert.equal(run(shell), '3\nready');
+  assert.deepEqual(testables.scanFullFileMarkers(shell.replace('# ordinary comment', marker), 'build.sh'), [2]);
+
+  const controls = "numbers=(2); cat <<END\n$[numbers[0] << 1]\ndata; # ordinary comment\nEND\n: # final comment\n";
+  assert.equal(run(controls), '4\ndata; # ordinary comment\n');
+  const withMarkers = controls.replace('# ordinary comment', marker).replace('# final comment', marker);
+  assert.deepEqual(testables.scanFullFileMarkers(withMarkers, 'build.sh'), [5]);
+});
+
+test('continued here-document bodies retain potential comments at their physical locations', () => {
+  const marker = '#no' + 'lint';
+  const executable = 'cat <<END\n$\\\n(\nprintf hello; ' + marker + '\n)\nEND\n: ' + marker + '\n';
+  const quoted = "cat <<'END'\n$\\\ntext; " + marker + '\nEND\n';
+  const paired = 'cat <<END\nword\\\\\ntext; ' + marker + '\nEND\n';
+  const delimiter = 'cat <<END\ntext; ' + marker + '\nE\\\nND\n';
+  const literal = 'cat <<END\nhello\\\nworld; ' + marker + '\nEND\n';
+  const nested = 'cat <<OUTER\n$\\\n(\ncat <<\'INNER\'\nleft\\\nright; ' + marker +
+    '\nINNER\nprintf hel\\\nlo; ' + marker + '\n)\nOUTER\n';
+  for (const [source, stdout, locations] of [
+    [executable, 'hello\n', [4, 7]],
+    [quoted, '$\\\ntext; ' + marker + '\n', []],
+    [paired, 'word\\\ntext; ' + marker + '\n', []],
+    [delimiter, 'text; ' + marker + '\n', []],
+    [literal, 'helloworld; ' + marker + '\n', []],
+    [nested, 'leftright; ' + marker + '\nhello\n', [9]],
+  ]) {
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), stdout, source);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), locations, source);
+  }
+});
+
+test('here-document tracker keeps original metadata and exact hunk line', async () => {
+  const bodyLine = 'raw;#no' + 'lint';
+  const comment = 'printf sub;#no' + 'lint rationale=temporary parser mismatch; owner=@security; remove-when=parser fixed';
+  const source = `cat <<END\nunchanged\n${bodyLine}\n$(\n${comment}\n)\nEND\n`;
+  const patch = `@@ -3 +3 @@\n-old-data\n+${bodyLine}\n@@ -5 +5 @@\n-old-command\n+${comment}\n`;
+  const harness = makeHarness({
+    files: [{ filename: 'build.sh', status: 'modified', patch }],
+    fullFileContents: { 'build.sh': source },
+  });
+  await trackInlineSuppressions(harness.args);
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `build.sh:5`/);
+  assert.ok(harness.calls.created[0].body.includes(comment));
+  assert.match(harness.calls.created[0].body, /Owner: @security/);
+});
+
+test('here-document tracker records the later outer case arm from a changed patch', async () => {
+  const literal = 'b) printf hello; ' + nestedCaseMarker;
+  const comment = literal + ' rationale=temporary parser mismatch; owner=@security; remove-when=parser fixed';
+  const source = `cat <<END\n${nestedCaseSubstitution.replace(literal, comment)}END\n` +
+    `cat <<'TEXT'\n${nestedCaseSubstitution}TEXT\n`;
+  const patch = `@@ -9 +9 @@\n-old command\n+${comment}\n@@ -22 +22 @@\n-old data\n+${literal}\n`;
+  const harness = makeHarness({
+    files: [{ filename: 'build.sh', status: 'modified', patch }],
+    fullFileContents: { 'build.sh': source },
+  });
+  await trackInlineSuppressions(harness.args);
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `build.sh:9`/);
+  assert.ok(harness.calls.created[0].body.includes(comment));
+});
+
+test('here-document bodies begin at the newline of their owning command', () => {
+  const marker = '#no' + 'lint';
+  const reviewSource = 'cat <<END "$(\nprintf /dev/null; ' + marker + '\n)"\ndata\nEND\n';
+  const markedBody = reviewSource.replace('data\n', 'data; ' + marker + '\n');
+  const nested = `cat <<OUTER "$(cat <<'INNER' >/dev/null\ninner; ` + marker +
+    '\nINNER\nprintf /dev/null; ' + marker + '\n)"\nouter; ' + marker + '\nOUTER\n';
+  for (const [source, locations] of [[reviewSource, [2]], [markedBody, [2]], [nested, [4]]]) {
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), '', source);
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), locations, source);
+  }
+});
+
+test('case terminators and extended patterns retain physical comments in a here-document', () => {
+  const marker = '#no' + 'lint';
+  const laterArm = `(b) printf hello; ${marker}\n;;\nesac\n)\nEND\n`;
+  const env = { ...process.env, BASH_ENV: '', ENV: '', LC_ALL: 'C' };
+  const bashMajor = Number(execFileSync('bash', ['--noprofile', '--norc', '-c', 'echo "${BASH_VERSINFO[0]}"'], { env }));
+  const examples = [
+    [`cat <<END\n$(\ncase a in\n(a) : ;&\n${laterArm}`, 5, false, true],
+    [`cat <<END\n$(\ncase b in\n(b) : ;;&\n${laterArm}`, 5, false, true],
+    [`shopt -s extglob\ncat <<END\n$(\ncase b in\n(@(a|c)) :;;\n${laterArm}`, 6, true],
+    [`cat <<END\n$(\ntime case b in\n(a) :;;\n${laterArm}`, 5, true],
+    [`cat <<END\n$(\ntime -p case b in\n(a) :;;\n${laterArm}`, 5, true],
+    ['cat <<END\n$(\ntime ' + '\\' + `\n -p case b in\n(a) :;;\n${laterArm}`, 6, true],
+    [`cat <<END\n$(\ntime printf hello; ${marker}\n)\nEND\n`, 3, false],
+  ];
+  for (const [source, line, incomplete, needsFallthrough] of examples) {
+    const native = spawnSync('bash', ['--noprofile', '--norc'], { input: source, encoding: 'utf8', env });
+    assert.equal(native.status, 0, native.stderr);
+    if (needsFallthrough && bashMajor < 4) {
+      assert.match(native.stderr, /syntax error near unexpected token .&/);
+      assert.equal(native.stdout, '\n');
+    } else {
+      assert.equal(native.stdout, 'hello\n', native.stderr);
+    }
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), [line]);
+    assert.equal(testables.scanShellHereDocuments(testables.splitPhysicalLines(source)).incomplete, incomplete);
+    assert.deepEqual(testables.scanFullFileMarkers(source.replace('cat <<END', "cat <<'END'"), 'build.sh'), []);
+  }
+});
+
+test('process substitutions cannot authorize heredoc masking, unlike known subshell groups', () => {
+  const marker = '#no' + 'lint';
+  const start = 'cat <<END\n$(\n';
+  const pattern = 'case b in\n(a) :;;\n';
+  const close = '\n;;\nesac\n)\n';
+  const cases = [
+    [start + 'cat <(\n' + pattern + `(b) printf hello; ${marker}` + close + ')\nEND\n', true],
+    [start + 'printf hello > >(\n' + pattern + `(b) cat; ${marker}` + close + 'wait\n)\nEND\n', true],
+    [start + '(\n' + pattern + `(b) printf hello; ${marker}` + close + ')\nEND\n', false],
+  ];
+  for (const [source, incomplete] of cases) {
+    assert.equal(execFileSync('bash', ['--noprofile', '--norc'], {
+      input: source, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', ENV: '' },
+    }), 'hello\n');
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), [6]);
+    assert.equal(testables.scanShellHereDocuments(testables.splitPhysicalLines(source)).incomplete, incomplete);
+  }
+  const literal = 'cat <<END\nordinary <(data); ' + marker + '\nEND\n';
+  assert.deepEqual(testables.scanFullFileMarkers(literal, 'build.sh'), []);
+});
+
+test('here-document tracker distinguishes the argument comment from the moved body', async () => {
+  const marker = '#no' + 'lint';
+  const comment = 'printf /dev/null; ' + marker + ' rationale=temporary parser mismatch; owner=@security; remove-when=parser fixed';
+  const literal = 'data; ' + marker;
+  const source = `cat <<END "$(\n${comment}\n)"\n${literal}\nEND\n`;
+  const patch = `@@ -2 +2 @@\n-old command\n+${comment}\n@@ -4 +4 @@\n-old data\n+${literal}\n`;
+  const harness = makeHarness({
+    files: [{ filename: 'build.sh', status: 'modified', patch }],
+    fullFileContents: { 'build.sh': source },
+  });
+  await trackInlineSuppressions(harness.args);
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `build.sh:2`/);
+  assert.ok(harness.calls.created[0].body.includes(comment));
+});
+
+test('joined executable comments retain each physical here-document fragment', () => {
+  const marker = '#no' + 'lint';
+  const source = ['cat <<END', '$(', 'printf hello; # explanation ' + '\\', marker, ')', 'END', ''].join('\n');
+  assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), [4]);
+});
+
+test('an unsupported here-document delimiter cannot authorize later data masking', () => {
+  const marker = '#no' + 'lint';
+  const source = "cat <<$'OUT'\ncat <<':'\nOUT\nprintf hello; " + marker + '\n:\n';
+  assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), [4]);
+  assert.equal(testables.scanShellHereDocuments(testables.splitPhysicalLines(source)).incomplete, true);
+});
+
+test('incomplete heredocs never make unverified suffix input inert', () => {
+  const marker = ':;#no' + 'lint';
+  for (const opener of ["cat <<'END'", "cat <<''"]) {
+    const source = `${opener}\n${marker}\n`;
+    assert.deepEqual(testables.scanFullFileMarkers(source, 'build.sh'), [2]);
   }
 });
 
@@ -986,6 +1315,29 @@ test('seeds quote state from the complete head file across a diff context gap', 
 
   assert.equal(harness.calls.created.length, 1);
   assert.match(harness.calls.created[0].body, /Location: `main\.js:7`/);
+});
+
+test('keeps a Ruby command literal opaque when its opener is outside the diff', async () => {
+  const marker = '# ' + 'no' + 'qa rationale=verify fixture classification; owner=@test-fixture; remove-when=fixture ends';
+  const fullFile = [
+    'run = false', 'if run', '  payload = `ordinary text', '  more text',
+    '  more text', '  more text', '  more text', '  ' + marker, '  literal end`',
+    'end', marker, '',
+  ].join('\n');
+  const patch = [
+    '@@ -8,4 +8,4 @@',
+    '-  replace text', '+  ' + marker, '   literal end`', ' end',
+    '-# replace outside', '+' + marker, '',
+  ].join('\n');
+  const harness = makeHarness({
+    files: [{ filename: 'command.rb', status: 'modified', patch }],
+    fullFileContents: { 'command.rb': fullFile },
+  });
+
+  await trackInlineSuppressions(harness.args);
+
+  assert.equal(harness.calls.created.length, 1);
+  assert.match(harness.calls.created[0].body, /Location: `command\.rb:11`/);
 });
 
 test('recognizes a marker on the line after an ordinary comment containing an apostrophe', async () => {
@@ -1819,4 +2171,94 @@ test('preserves first lowercase fingerprint extraction during reconciliation', a
     assert.equal(update.state_reason, 'not_planned');
   }
   assert.equal(harness.calls.created.length, 1);
+});
+
+test('TypeScript function names and ordinary arithmetic preserve the following comment span', () => {
+  const lines = [
+    'function await() { return 24; }',
+    'Object.defineProperty(await, "valueOf", { value: await });',
+    'const perItem: number = +await / 3; // units per item',
+    'const label = "five / six"; // keep the label as written',
+  ];
+  const content = lines.join('\n');
+  const comments = [];
+  testables.scanLexicalSourceComments(content, 'fixture.ts', ({ index, end, line, column }) => {
+    comments.push({ line, column, text: content.slice(index, end) });
+  });
+  assert.deepEqual(comments, [
+    { line: 3, column: lines[2].indexOf('//'), text: '// units per item' },
+    { line: 4, column: lines[3].indexOf('//'), text: '// keep the label as written' },
+  ]);
+});
+
+test('C and C++ treat their respective quoted text as data', () => {
+  const c = [
+    '#define R',
+    'const char *start = R"tag(begin"; // starts the message',
+    'const char *end = "end)tag"; // ends the message',
+  ].join('\n');
+  const cpp = [
+    'const char *message = R"tag(begin "',
+    'some text // part of the message',
+    'end)tag"; // ends the message',
+  ].join('\n');
+  for (const [path, text, expected] of [
+    ['fixture.c', c, ['// starts the message', '// ends the message']],
+    ['fixture.cpp', cpp, ['// ends the message']],
+  ]) {
+    const comments = [];
+    testables.scanLexicalSourceComments(text, path, ({ index, end }) => comments.push(text.slice(index, end)));
+    assert.deepEqual(comments, expected);
+  }
+});
+
+test('preserves possible comments in an ambiguous TypeScript index expression', () => {
+  for (const dividend of ['total!', 'total satisfies Amount<number>']) {
+    for (const comment of ['// closing bracket ] / per day\n', '/* per day ] / */']) {
+      const source = `const mean = ${dividend} / counts[ ${comment} day];`;
+      const covered = testables.scanLexicalSourceComments(source, 'sample.ts', () => {});
+      assert.equal(covered, source.indexOf('/ counts'));
+    }
+  }
+  const assignment = 'const slashes = /[//]/g;';
+  assert.equal(testables.scanLexicalSourceComments(assignment, 'sample.ts', () => {}), assignment.length);
+});
+
+test('continues scanning after regular expressions in unambiguous operand positions', () => {
+  const expressions = [
+    'function count() { return /[//]/g; }',
+    'function fail() { throw /[//]/g; }',
+    'file.match(/[/*]/g);',
+    'file.match(/[a-z]/g, /[/*]/g);',
+    'const formats = [/[/*]/g];',
+  ];
+  for (const path of ['sample.js', 'sample.ts']) {
+    for (const expression of expressions) {
+      const source = expression + '\n// Count separators.';
+      const comments = [];
+      const covered = testables.scanLexicalSourceComments(source, path, ({ index }) => comments.push(index));
+      assert.equal(covered, source.length);
+      assert.deepEqual(comments, [expression.length + 1]);
+    }
+  }
+});
+
+test('preserves prior evidence when a tentative regex crosses quoted source', () => {
+  for (const label of ['"left/right"', "'left/right'", '`left/right`']) {
+    const source = `const total = 24;\nconst split = total! / 2; const label = ${label};\n// Calculated split.\n`;
+    const expectedTail = source.slice(source.indexOf('/ 2'));
+    assert.deepEqual(testables.scanFullFileMarkerEvidence(source, 'sample.ts'), {
+      markers: [], unclassifiedSource: expectedTail,
+    });
+  }
+  const confirmed = [
+    'function quotes() { return /["\'`]/g; }',
+    'if (ready) /["\'`]/g.test("example");',
+  ];
+  for (const expression of confirmed) {
+    const source = expression + '\n// Quote characters.\n';
+    assert.deepEqual(testables.scanFullFileMarkerEvidence(source, 'sample.ts'), {
+      markers: [], unclassifiedSource: '',
+    });
+  }
 });
