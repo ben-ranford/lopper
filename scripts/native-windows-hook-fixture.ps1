@@ -256,7 +256,37 @@ function Test-PathWithinRoot([string]$Candidate,[string]$Root) {
     $prefix=$rootFull+[IO.Path]::DirectorySeparatorChar
     return $candidateFull.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $candidateFull.Equals($rootFull,[StringComparison]::OrdinalIgnoreCase)
 }
-function Assert-NoObservedUse {
+function Wait-ObservedShareIdle($Share) {
+    # Windows can retain a redirector connection after the last child exits.
+    # Observe passively, never disconnect: the original owner reserve is fixed.
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    for ($poll=0; $poll -le 30; $poll++) {
+        Assert-Deadline
+        if ($null -eq $Share -or $Share.Name -cne $script:allocation.share -or $Share.Path -cne $script:allocation.path -or -not $Share.Temporary) { throw 'Share identity/Temporary observation failed; RETENTION' }
+        $count=$Share.PSObject.Properties['CurrentUsers']
+        if ($null -eq $count -or $count.Value -isnot [uint32]) { throw 'SMB share user count unavailable; RETENTION' }
+        $rules=@(Get-ObservedShareAccess)
+        if ($rules.Count -ne 1) { throw 'Share ACL query ambiguous; RETENTION' }
+        $resolved=[Security.Principal.NTAccount]::new($rules[0].AccountName).Translate([Security.Principal.SecurityIdentifier]).Value
+        if ($resolved -cne $SID -or $rules[0].AccessControlType -ne 'Allow' -or $rules[0].AccessRight -ne 'Full' -or (Get-TextDigest "$SID|Allow|Full") -cne $script:allocation.share_acl_sha256) { throw 'Share ACL no longer current-SID-only; RETENTION' }
+        Assert-Deadline
+        if ($timer.Elapsed.TotalSeconds -gt 30) { throw 'SMB share has current users; RETENTION' }
+        if ($count.Value -eq 0) { return $Share }
+        if ($poll -eq 30) { break }
+        if ($script:SelfTestActive) {
+            $script:SelfTestAdapter.trace.Add('share.wait')
+            if ($script:SelfTestAdapter.idleAfterPoll -eq ($poll + 1)) { $script:SelfTestAdapter.share.CurrentUsers=[uint32]0 }
+        } else {
+            $remaining=[Math]::Min(1000,30000-$timer.Elapsed.TotalMilliseconds)
+            if ($remaining -le 0) { break }
+            Start-Sleep -Milliseconds ([int]$remaining)
+        }
+        Assert-Deadline
+        $Share=Get-ObservedShare
+    }
+    throw 'SMB share has current users; RETENTION'
+}
+function Assert-NoObservedUse([switch]$WaitForIdle) {
     # These are deliberately repeated immediately before Remove-SmbShare. SMB
     # queries are snapshots; failure or ambiguity retains the allocation.
     $share=Get-ObservedShare
@@ -264,7 +294,12 @@ function Assert-NoObservedUse {
     # MSFT_SmbShare reports CurrentUsers as UInt32. Never coerce an unknown count to zero.
     $currentUsers=$share.PSObject.Properties['CurrentUsers']
     if ($null -eq $currentUsers -or $currentUsers.Value -isnot [uint32]) { throw 'SMB share user count unavailable; RETENTION' }
-    if ($currentUsers.Value -ne 0) { throw 'SMB share has current users; RETENTION' }
+    if ($currentUsers.Value -ne 0) {
+        if (-not $WaitForIdle) { throw 'SMB share has current users; RETENTION' }
+        $share=Wait-ObservedShareIdle $share
+        $currentUsers=$share.PSObject.Properties['CurrentUsers']
+        if ($null -eq $currentUsers -or $currentUsers.Value -isnot [uint32] -or $currentUsers.Value -ne 0) { throw 'SMB share user count unavailable; RETENTION' }
+    }
     $rules=@(Get-ObservedShareAccess)
     if ($rules.Count -ne 1) { throw 'Share ACL query ambiguous; RETENTION' }
     $resolved=[Security.Principal.NTAccount]::new($rules[0].AccountName).Translate([Security.Principal.SecurityIdentifier]).Value
@@ -336,7 +371,7 @@ function Assert-SelfTestNoLaterTrace([string]$Name,[string]$StopOperation,[strin
 }
 function Reset-SelfTestObservations([string]$Account,[string]$OutsidePath) {
     $script:SelfTestAdapter.trace.Clear();$script:SelfTestAdapter.fault='';$script:SelfTestAdapter.faultState='';$script:SelfTestAdapter.verifierReject=''
-    $script:SelfTestAdapter.shareQueryCount=0;$script:SelfTestAdapter.tamperOnShareQuery=0;$script:SelfTestAdapter.identityOverride=$false;$script:SelfTestAdapter.injectChildBeforeDelete=$false
+    $script:SelfTestAdapter.idleAfterPoll=0;$script:SelfTestAdapter.shareQueryCount=0;$script:SelfTestAdapter.tamperOnShareQuery=0;$script:SelfTestAdapter.identityOverride=$false;$script:SelfTestAdapter.injectChildBeforeDelete=$false
     $script:SelfTestAdapter.shareAbsent=$false
     $script:SelfTestAdapter.share=[pscustomobject]@{Name=$script:allocation.share;Path=$script:allocation.path;Temporary=$true;CurrentUsers=[uint32]0}
     $script:SelfTestAdapter.shareAccess=@([pscustomobject]@{AccountName=$Account;AccessControlType='Allow';AccessRight='Full'})
@@ -591,7 +626,7 @@ function Invoke-SelfTestTransitionCase([string]$Name,[string]$Mutation,[string]$
     $ManifestSHA256=Get-Digest $Manifest;$VerifierSHA256=Get-Digest $Verifier
     $script:SelfTestAdapter.trace.Clear();$script:SelfTestAdapter.fault='';$script:SelfTestAdapter.faultState='';$script:SelfTestAdapter.verifierReject=''
     $script:SelfTestAdapter.shareAbsent=$true;$script:SelfTestAdapter.share=$null;$script:SelfTestAdapter.shareAccess=@();$script:SelfTestAdapter.openFiles=@();$script:SelfTestAdapter.connections=@();$script:SelfTestAdapter.children=@();$script:SelfTestAdapter.marker='';$script:SelfTestAdapter.ntfsDigest='self-test-ntfs-acl-digest'
-    $script:SelfTestAdapter.shareQueryCount=0;$script:SelfTestAdapter.tamperOnShareQuery=0;$script:SelfTestAdapter.identityOverride=$false;$script:SelfTestAdapter.injectChildBeforeDelete=$false;$script:SelfTestAdapter.childrenOverride=$false
+    $script:SelfTestAdapter.idleAfterPoll=0;$script:SelfTestAdapter.shareQueryCount=0;$script:SelfTestAdapter.tamperOnShareQuery=0;$script:SelfTestAdapter.identityOverride=$false;$script:SelfTestAdapter.injectChildBeforeDelete=$false;$script:SelfTestAdapter.childrenOverride=$false
     $setupFault=$Mutation -like 'setup.*' -or $Mutation -like 'journal.*@*' -or $Mutation -in @('allocation-record-collision','allocation-path-collision')
     if ($setupFault) { Set-SelfTestSetupFault $Mutation }
     $script:SelfTestAdapter.nonce='00000000-0000-0000-0000-000000000001'
@@ -629,6 +664,35 @@ function Invoke-SelfTestUseControls([Collections.Generic.List[string]]$Passed,[s
         $Passed.Add($case.name)
     }
     $script:SelfTestAdapter.share.CurrentUsers=[uint32]0;$script:SelfTestAdapter.fault=''
+}
+function Invoke-SelfTestWaitControls([Collections.Generic.List[string]]$Passed,[string]$Scratch,[string]$Account) {
+    $cases=@(
+        @{name='persistent';expected='SMB share has current users; RETENTION'},
+        @{name='unknown';expected='SMB share user count unavailable; RETENTION'},
+        @{name='identity-drift';expected='Share identity/Temporary observation failed; RETENTION'},
+        @{name='acl-drift';expected='Share ACL no longer current-SID-only; RETENTION'},
+        @{name='expired';expected='Single owner cleanup reserve expired; RETENTION'}
+    )
+    foreach($case in $cases) {
+        $script:SelfTestAdapter.share=[pscustomobject]@{Name=$script:allocation.share;Path=$Scratch;Temporary=$true;CurrentUsers=[uint32]1}
+        $script:SelfTestAdapter.shareAccess=@([pscustomobject]@{AccountName=$Account;AccessControlType='Allow';AccessRight='Full'})
+        $script:SelfTestAdapter.shareQueryCount=0;$script:SelfTestAdapter.tamperOnShareQuery=0
+        $Mode='self-test';$DeadlineUTC=''
+        switch ($case.name) {
+            'unknown' { $script:SelfTestAdapter.share.CurrentUsers='0' }
+            'identity-drift' { $script:SelfTestAdapter.tamperOnShareQuery=2 }
+            'acl-drift' { $script:SelfTestAdapter.shareAccess[0].AccessControlType='Deny' }
+            'expired' { $Mode='finally';$DeadlineUTC=[DateTimeOffset]::UtcNow.AddSeconds(-1).ToString('o') }
+        }
+        $observed=''
+        try { Assert-NoObservedUse -WaitForIdle } catch { $observed=$_.Exception.Message }
+        if ($observed -cne $case.expected) { throw "Self-test wait $($case.name) expected '$($case.expected)' but observed '$observed'" }
+        if ($script:SelfTestAdapter.trace.Contains('share.remove')) { throw "Self-test wait $($case.name) reached share removal" }
+        $Passed.Add("wait-$($case.name)-retained")
+    }
+    $script:SelfTestAdapter.share=[pscustomobject]@{Name=$script:allocation.share;Path=$Scratch;Temporary=$true;CurrentUsers=[uint32]0}
+    $script:SelfTestAdapter.shareAccess=@([pscustomobject]@{AccountName=$Account;AccessControlType='Allow';AccessRight='Full'})
+    $script:SelfTestAdapter.shareQueryCount=0;$script:SelfTestAdapter.tamperOnShareQuery=0
 }
 function Invoke-SelfTestChildControls([Collections.Generic.List[string]]$Passed,[string]$Scratch,[string]$MarkerPath,[string]$Marker) {
     $extra=[IO.Path]::Combine($Scratch,'unexpected-child.txt');[IO.File]::WriteAllText($extra,'unexpected')
@@ -825,7 +889,7 @@ function Invoke-AllocationSelfTest {
         $script:SelfTestAdapter=[pscustomobject]@{
             trace=[Collections.Generic.List[string]]::new();fault='';faultState='';verifierReject='';shareAbsent=$false;childrenOverride=$true
             share=$null;shareAccess=@();openFiles=@();connections=@();children=@();marker='';ntfsDigest=''
-            shareQueryCount=0;tamperOnShareQuery=0;identityOverride=$false;injectChildBeforeDelete=$false;scratch=$scratch;nonce=''
+            idleAfterPoll=0;shareQueryCount=0;tamperOnShareQuery=0;identityOverride=$false;injectChildBeforeDelete=$false;scratch=$scratch;nonce=''
         }
         $testSID=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $account=[Security.Principal.SecurityIdentifier]::new($testSID).Translate([Security.Principal.NTAccount]).Value
@@ -845,6 +909,14 @@ function Invoke-AllocationSelfTest {
         Assert-ExpectedChildren $scratch
         $passed.Add('positive-share-openfile-connection-marker')
         Invoke-SelfTestUseControls $passed $scratch $markerPath
+        $script:SelfTestAdapter.share.CurrentUsers=[uint32]1
+        $script:SelfTestAdapter.idleAfterPoll=2
+        $script:SelfTestAdapter.connections=@()
+        Assert-NoObservedUse -WaitForIdle
+        Assert-NoObservedUse
+        $script:SelfTestAdapter.idleAfterPoll=0
+        $passed.Add('positive-transient-users-two-zero-observations')
+        Invoke-SelfTestWaitControls $passed $scratch $account
         Invoke-SelfTestChildControls $passed $scratch $markerPath $marker
         Invoke-SelfTestJournalFaults $passed $scratch $nonce $testSID $marker
         Invoke-SelfTestReceiptFaults $passed $scratch
@@ -960,11 +1032,13 @@ function Remove-Allocation {
     if ($null -ne $share) {
         Assert-Custody $true $true; Assert-DirectoryIdentity
         if ((Assert-Share) -cne $script:allocation.share_acl_sha256) { throw 'SMB descriptor drift' }
-        Assert-NoObservedUse
+        Assert-NoObservedUse -WaitForIdle
+        Assert-Custody $true $true; Assert-DirectoryIdentity
         Assert-Deadline
         # Repeat every selected observation immediately before removal. The
         # checks are snapshots; unique SID-only ownership remains a premise.
         Assert-NoObservedUse
+        Assert-Deadline
         Remove-ObservedShare $script:allocation.share
     }
     Assert-Custody $true $true
