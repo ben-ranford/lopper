@@ -256,31 +256,38 @@ function Test-PathWithinRoot([string]$Candidate,[string]$Root) {
     $prefix=$rootFull+[IO.Path]::DirectorySeparatorChar
     return $candidateFull.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $candidateFull.Equals($rootFull,[StringComparison]::OrdinalIgnoreCase)
 }
+function Get-VerifiedShareIdleCount($Share) {
+    if ($null -eq $Share -or $Share.Name -cne $script:allocation.share -or $Share.Path -cne $script:allocation.path -or -not $Share.Temporary) { throw 'Share identity/Temporary observation failed; RETENTION' }
+    $count=$Share.PSObject.Properties['CurrentUsers']
+    if ($null -eq $count -or $count.Value -isnot [uint32]) { throw 'SMB share user count unavailable; RETENTION' }
+    $rules=@(Get-ObservedShareAccess)
+    if ($rules.Count -ne 1) { throw 'Share ACL query ambiguous; RETENTION' }
+    $resolved=[Security.Principal.NTAccount]::new($rules[0].AccountName).Translate([Security.Principal.SecurityIdentifier]).Value
+    if ($resolved -cne $SID -or $rules[0].AccessControlType -ne 'Allow' -or $rules[0].AccessRight -ne 'Full' -or (Get-TextDigest "$SID|Allow|Full") -cne $script:allocation.share_acl_sha256) { throw 'Share ACL no longer current-SID-only; RETENTION' }
+    return $count
+}
+function Wait-ShareIdlePoll([Diagnostics.Stopwatch]$Timer,[int]$Poll) {
+    if ($script:SelfTestActive) {
+        $script:SelfTestAdapter.trace.Add('share.wait')
+        if ($script:SelfTestAdapter.idleAfterPoll -eq ($Poll + 1)) { $script:SelfTestAdapter.share.CurrentUsers=[uint32]0 }
+        return $true
+    }
+    $remaining=[Math]::Min(1000,30000-$Timer.Elapsed.TotalMilliseconds)
+    if ($remaining -le 0) { return $false }
+    Start-Sleep -Milliseconds ([int]$remaining)
+    return $true
+}
 function Wait-ObservedShareIdle($Share) {
     # Windows can retain a redirector connection after the last child exits.
     # Observe passively, never disconnect: the original owner reserve is fixed.
     $timer=[Diagnostics.Stopwatch]::StartNew()
     for ($poll=0; $poll -le 30; $poll++) {
         Assert-Deadline
-        if ($null -eq $Share -or $Share.Name -cne $script:allocation.share -or $Share.Path -cne $script:allocation.path -or -not $Share.Temporary) { throw 'Share identity/Temporary observation failed; RETENTION' }
-        $count=$Share.PSObject.Properties['CurrentUsers']
-        if ($null -eq $count -or $count.Value -isnot [uint32]) { throw 'SMB share user count unavailable; RETENTION' }
-        $rules=@(Get-ObservedShareAccess)
-        if ($rules.Count -ne 1) { throw 'Share ACL query ambiguous; RETENTION' }
-        $resolved=[Security.Principal.NTAccount]::new($rules[0].AccountName).Translate([Security.Principal.SecurityIdentifier]).Value
-        if ($resolved -cne $SID -or $rules[0].AccessControlType -ne 'Allow' -or $rules[0].AccessRight -ne 'Full' -or (Get-TextDigest "$SID|Allow|Full") -cne $script:allocation.share_acl_sha256) { throw 'Share ACL no longer current-SID-only; RETENTION' }
+        $count=Get-VerifiedShareIdleCount $Share
         Assert-Deadline
         if ($timer.Elapsed.TotalSeconds -gt 30) { throw 'SMB share has current users; RETENTION' }
         if ($count.Value -eq 0) { return $Share }
-        if ($poll -eq 30) { break }
-        if ($script:SelfTestActive) {
-            $script:SelfTestAdapter.trace.Add('share.wait')
-            if ($script:SelfTestAdapter.idleAfterPoll -eq ($poll + 1)) { $script:SelfTestAdapter.share.CurrentUsers=[uint32]0 }
-        } else {
-            $remaining=[Math]::Min(1000,30000-$timer.Elapsed.TotalMilliseconds)
-            if ($remaining -le 0) { break }
-            Start-Sleep -Milliseconds ([int]$remaining)
-        }
+        if ($poll -eq 30 -or -not (Wait-ShareIdlePoll $timer $poll)) { break }
         Assert-Deadline
         $Share=Get-ObservedShare
     }

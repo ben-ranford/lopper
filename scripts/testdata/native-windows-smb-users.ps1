@@ -44,7 +44,7 @@ if ($failures) { throw ($failures -join "`n") }
 
 # Exercise the same production wait logic without sleeping or touching SMB.
 # The hosted native owner fixture independently exercises these controls.
-foreach ($functionName in @('Wait-ObservedShareIdle','Get-TextDigest','Assert-Deadline')) {
+foreach ($functionName in @('Wait-ObservedShareIdle','Get-VerifiedShareIdleCount','Wait-ShareIdlePoll','Get-TextDigest','Assert-Deadline')) {
     $definition = $ast.Find({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $functionName
