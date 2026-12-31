@@ -753,14 +753,42 @@ test('a Renovate pull accepts trusted commits but rejects mixed bad history', ()
   );
 });
 
-test('controller creates the queue label and exits cleanly for an empty queue', async () => {
+test('controller creates both queue labels and exits cleanly for an empty queue', async () => {
   const harness = makeHarness({ labelMissing: true });
 
   await runController(harness.args);
 
-  assert.deepEqual(harness.calls.createdLabels, ['queue-me']);
+  assert.deepEqual(harness.calls.createdLabels, ['queue-me', 'high-priority']);
   assert.equal(harness.calls.notices.length, 1);
   assert.match(harness.calls.notices[0], /No open main pull requests/);
+});
+
+test('priority orders each group by number and never grants queue membership', async () => {
+  const pulls = [
+    makePull(40, { labels: ['queue-me', 'high-priority'] }),
+    makePull(50, { labels: ['queue-me', 'security', 'high-priority'] }),
+    makePull(20),
+    makePull(30, { labels: [{ name: 'queue-me' }, { name: 'security' }] }),
+    makePull(10),
+  ];
+  assert.deepEqual(testables.sortQueuedPulls(pulls).map(pull => pull.number), [30, 40, 50, 10, 20]);
+
+  const h = makeHarness({
+    pulls: [...pulls, makePull(5, { labels: ['high-priority', 'security'] })],
+    eventPull: pulls.at(-1),
+  });
+  await runController(h.args);
+  assert.deepEqual(h.calls.merged, [30]);
+  assert.match(h.calls.comments.find(comment => comment.number === 10).body, /Queued behind #30/);
+});
+
+test('promoting a follower invalidates a prepared merge for the previous leader', async () => {
+  const promoted = makePull(20, { labels: ['queue-me', 'high-priority'] });
+  const h = makeHarness({ pulls: [makePull(10), promoted] });
+  const ticket = { snapshot: { pull_number: 10 }, predecessors: [] };
+  await runController({ ...h.args, queueProof: { ticket } });
+  assert.deepEqual(h.calls.merged, []);
+  assert.match(h.calls.notices[0], /ticket no longer matches/);
 });
 
 test('controller disarms all retained requests and merges only the oldest verified pull request', async () => {
