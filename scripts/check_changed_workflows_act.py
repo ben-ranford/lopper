@@ -115,13 +115,15 @@ def checkout(root, revision, env):
         ("remote", "add", "origin", "https://github.com/ben-ranford/lopper.git"),
     ):
         subprocess.run(["git", "-C", str(snapshot), *args], env=env, check=True)
-    # Act loads repository flags from .actrc automatically. The explicit,
-    # restricted command below must be the only source of Act options.
-    (snapshot / ".actrc").unlink(missing_ok=True)
+    # Preserve the exact tracked tree, including .actrc: the nested test
+    # suite reads it. Act's invocation directory is isolated separately.
     return snapshot
 
 
 def act_command(act, root, snapshot, fixture):
+    # Act v0.2.99 reads project configuration from its invocation cwd,
+    # not --directory. All callers launch in the clean root; the snapshot
+    # is only the workdir and must remain intact for the tests it contains.
     empty = root / "empty"
     empty.touch()
     return [
@@ -135,7 +137,7 @@ def act_command(act, root, snapshot, fixture):
     ]
 
 
-def plan_workflow(command, snapshot, path, env, docker):
+def plan_workflow(command, root, snapshot, path, env, docker):
     target = snapshot / path
     if not target.exists():
         print(f"Act not applicable to deleted workflow: {path}")
@@ -145,7 +147,7 @@ def plan_workflow(command, snapshot, path, env, docker):
     print(f"Act plan for {path}", flush=True)
     plan = subprocess.check_output(
         [*command, "--list", "--workflows", path],
-        cwd=snapshot, env=env, text=True, timeout=90)
+        cwd=root, env=env, text=True, timeout=90)
     print(plan, end="")
     events = events_from_plan(plan)
     if not events:
@@ -155,7 +157,7 @@ def plan_workflow(command, snapshot, path, env, docker):
         # Dry-run only: other workflows may publish, mutate GitHub state
         # or require protected workflow event semantics.
         subprocess.run([*command, "--dryrun", "--workflows", path, event],
-                       cwd=snapshot, env=env, check=True, timeout=300)
+                       cwd=root, env=env, check=True, timeout=300)
     elif path != CI_WORKFLOW:
         print(f"Act plan only: {path} requires caller, protected, dynamic or native event semantics.")
 
@@ -192,14 +194,14 @@ def exercise(base, head, strict):
         }))
         command = act_command(act, root, snapshot, fixture)
         for path in paths:
-            plan_workflow(command, snapshot, path, env, docker)
+            plan_workflow(command, root, snapshot, path, env, docker)
 
         if not docker:
             print("Act plans completed; Docker unavailable locally, so execution is deferred to hosted CI.")
         elif CI_WORKFLOW in paths or CI_TESTS in paths:
             print("Act executing the edited Linux verification test lane (synthetic PR).", flush=True)
             subprocess.run([*command, "--workflows", CI_WORKFLOW, "--job", "verify-tests", "pull_request"],
-                           cwd=snapshot, env=env, check=True, timeout=1800)
+                           cwd=root, env=env, check=True, timeout=1800)
 
 
 def main():

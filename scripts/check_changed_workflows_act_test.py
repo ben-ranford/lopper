@@ -57,7 +57,8 @@ class ActSelectionTest(unittest.TestCase):
 
     def test_plan_preserves_only_reviewed_dry_run_routes(self):
         with tempfile.TemporaryDirectory() as directory:
-            snapshot = pathlib.Path(directory)
+            root = pathlib.Path(directory)
+            snapshot = root / "snapshot"
             command = ["act"]
             env = {}
             workflows = snapshot / ".github/workflows"
@@ -68,11 +69,53 @@ class ActSelectionTest(unittest.TestCase):
                 (snapshot / path).write_text("workflow")
             with patch("subprocess.check_output", return_value="0 test Check pull_request"), patch(
                     "subprocess.run") as run, patch.object(act, "linux_direct_runner", return_value=True):
-                act.plan_workflow(command, snapshot, ordinary, env, "docker")
-                act.plan_workflow(command, snapshot, protected, env, "docker")
+                act.plan_workflow(command, root, snapshot, ordinary, env, "docker")
+                act.plan_workflow(command, root, snapshot, protected, env, "docker")
                 run.assert_called_once_with(
                     ["act", "--dryrun", "--workflows", ordinary, "pull_request"],
-                    cwd=snapshot, env=env, check=True, timeout=300)
+                    cwd=root, env=env, check=True, timeout=300)
+
+    def test_snapshot_preserves_tracked_act_config_and_isolates_invocation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            source = root / "source"
+            source.mkdir()
+            config = b"-P ubuntu-latest=catthehacker/ubuntu:act-latest\n--pull=false\n"
+            (source / ".actrc").write_bytes(config)
+            old = pathlib.Path.cwd()
+            os.chdir(source)
+            try:
+                subprocess.run(["git", "init", "-q"], check=True)
+                subprocess.run(["git", "add", ".actrc"], check=True)
+                subprocess.run(["git", "-c", "user.name=Test", "-c",
+                                "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
+                revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+                invocation = root / "isolated"
+                invocation.mkdir()
+                env = act.isolated_environment(invocation, None)
+                snapshot = act.checkout(invocation, revision, env)
+                self.assertEqual((snapshot / ".actrc").read_bytes(), config)
+                self.assertFalse((invocation / ".actrc").exists())
+                self.assertEqual(subprocess.check_output(
+                    ["git", "-C", str(snapshot), "status", "--porcelain"], env=env), b"")
+                cmd = act.act_command("act", invocation, snapshot, invocation / "event.json")
+                self.assertEqual(cmd[cmd.index("--directory") + 1], str(snapshot))
+            finally:
+                os.chdir(old)
+
+    def test_workflow_plans_and_execution_launch_outside_snapshot(self):
+        with patch.object(act, "changed_workflows", return_value=[act.CI_WORKFLOW]), patch(
+                "shutil.which", return_value="/usr/bin/act"), patch.object(
+                act, "local_docker", return_value="unix:///tmp/docker.sock"), patch.object(
+                act, "checkout", side_effect=lambda root, revision, env: root / "snapshot"), patch.object(
+                act, "plan_workflow") as plan, patch("subprocess.run") as run:
+            act.exercise("a" * 40, "b" * 40, True)
+            command, root, snapshot, path, env, docker = plan.call_args.args
+            self.assertEqual(path, act.CI_WORKFLOW)
+            self.assertEqual(snapshot, root / "snapshot")
+            run.assert_called_once_with(
+                [*command, "--workflows", act.CI_WORKFLOW, "--job", "verify-tests", "pull_request"],
+                cwd=root, env=env, check=True, timeout=1800)
 
     def test_simulation_command_explicitly_excludes_tokens_host_mounts(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
