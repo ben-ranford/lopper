@@ -1,14 +1,15 @@
 # Contributing
 
-Thanks for contributing to Lopper.
+Start with a focused branch from current `main`. Report bugs and propose features using the [issue templates](https://github.com/ben-ranford/lopper/issues/new/choose). Report security vulnerabilities [privately](SECURITY.md).
 
 ## Development setup
 
 Requirements:
 
-- Go `1.27.5` or newer (required by `go.mod`; upgrade older installations or allow Go to download the required toolchain)
+- Go 1.26 or newer for setup (the build toolchain is pinned in [go.mod](go.mod); allow Go to download the pinned toolchain if your installation is older)
 - `zig` (required for cross-CGO release builds)
 - `shellcheck` (required for `make ci`)
+- Python 3 (required for hooks and CI checks)
 - Ruby (required for automation integrity YAML/JSON checks in `make ci`)
 - Node.js 22.12 or newer (required for automation integrity, inline suppression checks, and VS Code extension tests)
 - `golangci-lint` (optional for faster local runs; `make lint` auto-runs a pinned version)
@@ -16,7 +17,7 @@ Requirements:
 - `actionlint` (optional for faster local runs; `make actionlint` auto-runs a pinned version)
 - `govulncheck` (optional for faster local runs; `make vuln-check` auto-runs a pinned version)
 
-From the root of a new clone, install the toolchain and the managed pre-commit hook:
+On Linux or macOS, install the toolchain and managed pre-commit hook from the root of a new clone:
 
 ```bash
 make setup
@@ -39,6 +40,8 @@ make demos-check
 `make ci` also checks automation integrity, detects goroutine leaks, and compares memory benchmarks. The comparison uses `origin/main` by default. `make demos-check` verifies the demo assets. Run `make demos` and include regenerated assets when that check identifies an update.
 
 Run `make demos-check` separately from the hook. Record the local results in the pull request.
+
+The managed pre-commit hook checks staged whitespace and Go formatting, then runs the applicable verification lane against the exact staged tree. Any applicable failure blocks the commit. Install it only in a trusted checkout because it executes the staged Makefile and scripts. Unstaged files are excluded.
 
 ### Which checks run
 
@@ -83,54 +86,10 @@ python3 scripts/check_changed_workflows_act.py \
   --base "$(git merge-base origin/main HEAD)" --head "$(git rev-parse HEAD)"
 ```
 
-The scripts package runs isolated subprocess fixtures with 16 parallel test slots,
-independently of `GOMAXPROCS`. An explicit `go test -parallel` setting takes
-precedence. Fixtures retain their own working directories and home directories,
-and reuse the caller's standard Go build cache instead of rebuilding a fresh
-cache for each normal, race and coverage run.
-Hosted OS smoke and VS Code smoke jobs key their Go caches separately, allowing
-each workload to retain its own compiler artifacts.
+Use Git 2.41 or newer and Python 3 for the managed hook. For amend commits, use `LOPPER_HOOK_AMEND=1 git commit --amend` so ancestry-based checks see the original parents. Do not change the index or policy configuration concurrently. See [managed hooks and CI implementation details](docs/contributor-checks.md) for installation, refresh, cleanup, and validation boundaries.
 
-The VS Code smoke harness repairs a download cleanup defect in the locked
-`@vscode/test-electron` 3.1.0 before importing it. Failed decompressors are closed
-and reaped before a retry. The repair checks the dependency version and exact
-affected source; review and retire it when upgrading to a fixed upstream version.
-`make lint` uses golangci-lint's `--allow-serial-runners` to wait for its shared
-global lock when another runner is active. It keeps the common temporary-directory
-namespace and all lint checks; lock waiting has no fixed deadline, while the
-configured analysis timeout still applies after acquisition.
-
-`make hooks-install` installs or refreshes the managed hook in the repository's shared Git metadata, including upgrading an older installation. Every commit checks staged whitespace and Go formatting, then runs the applicable verification lane in a temporary worktree containing the exact staged snapshot (full `make ci` on unclassified changes); any applicable failure blocks the commit. Install the CI prerequisites above before using the hook. This executes the staged Makefile and scripts, so install and commit only in a checkout you trust. Unstaged edits are excluded, HEAD-based gates see the staged snapshot as a new commit, and the temporary worktree is removed afterward. Your branch and index are not changed. The installed hook snapshot stays fixed between explicit installations. Installation is the trust decision for that snapshot. At runtime, the Bash hook inventories main and linked checkouts using system Git, rejects selected Git/gofmt/make paths (including every symlink hop) inside any checkout, and carries a PATH without checkout directories into staged CI. External Homebrew and version-manager installations remain supported. Inventory errors fail closed; stale foreign worktree registrations are excluded without pruning them. Hook-owned Git commands disable pagers, filesystem monitors, and repository hooks. These guarantees cover hook-selected tools, not sandboxing the staged Makefile or scripts. `make hooks-uninstall` removes only Lopper's managed `core.hooksPath` setting. It deletes the managed snapshot after confirming no live worktree references it; if inspection is ambiguous or fails, it retains the snapshot. Cleanup also retains the snapshot when `HOME` differs from the account home, that home cannot be determined, or `XDG_CONFIG_HOME` selects a custom root, since those environments can hide durable global hook references.
-A refresh with changed hook contents creates a complete executable in a new
-directory under the shared `lopper-hooks` directory. Python 3 is required.
-The installer changes the local Git configuration under Git's config lock
-after it verifies the previous selection. A Git process that already selected
-the previous directory can still run its hook. An unchanged refresh keeps the
-current path. Refresh writes its selection after any shared config includes.
-If a worktree setting overrides the shared selection before publication,
-refresh stops and preserves the shared config. If Git reports an override
-after publication, refresh reports that it updated the shared selection
-and that the worktree uses a different hook. The worktree setting and both
-executables remain intact. On POSIX, a completed generation
-preserves traversal for users of
-the shared hook directory and retains the previous hook's read and execute
-permissions.
-
-Uninstall removes managed entries from the shared repository-local config
-when that config selects a managed path. If the last local entry is a custom
-path, the earlier entries stay in place. Each worktree retains its own
-explicit settings. After a refresh, repeated uninstall keeps the previous
-generations available to processes that already selected them. Legacy cleanup
-checks for concurrent publication under Git's config lock before removing the
-old executable. It retains the executable if configuration or the audited
-hook changed during inspection.
-
-Cleanup audits every durable `core.hooksPath` value, including values hidden by higher-precedence overrides. It conservatively retains snapshots when system or global configuration contains relative hook paths or conditional includes, since other repositories may resolve those settings to the snapshot. Local and worktree conditional includes are evaluated in each owning worktree's context.
-Staged whitespace validation requires Git 2.41 or newer, using native `--attr-source` with the tree produced by `git write-tree`. Unsupported Git fails closed rather than falling back to checkout attributes. Repository `.gitattributes` files, including nested overrides, come only from that staged tree; HEAD and unstaged working-tree attributes do not override it. Git's usual precedence remains: `info/attributes` overrides repository attributes, which override global and system attributes; `core.whitespace` supplies the default when no whitespace attribute overrides it. Local configuration and non-repository attributes remain trusted policy. The hook freezes a private index from the staged tree and reuses it for whitespace, formatting, and CI, preserving alternate-index and linked-worktree inputs without changing the caller's index or working files. Do not concurrently modify the committing index or policy configuration: the hook validates one captured tree, and cannot lock external changes through Git's eventual commit operation.
-
-When amending, use `LOPPER_HOOK_AMEND=1 git commit --amend` so ancestry-based gates see the amended commit's original parents. Git does not tell pre-commit whether `--amend` was requested; without this explicit mode the snapshot models a new child of HEAD, so ancestry-based checks may differ from post-commit CI for a history rewrite.
-The automation integrity gate requires Linux or macOS tooling with Ruby, Node.js, Python 3, and POSIX shell syntax support; Docker-based `act` runs should target Linux-backed jobs because hosted macOS runners are not available locally.
-It also tracks newly introduced inline suppression markers in source files, so fix the underlying finding instead of adding `nosonar`, `nosec`, `nolint`, `noqa`, `eslint-disable`, `ts-ignore`, `ts-expect-error`, or coverage-bypass comments.
+The full local gate requires Linux or macOS; use focused Go tests on Windows and hosted native Windows checks for platform-specific behavior. Docker-based `act` runs should target Linux-backed jobs.
+Automation integrity also tracks newly introduced inline suppression markers in source files, so fix the underlying finding instead of adding `nosonar`, `nosec`, `nolint`, `noqa`, `eslint-disable`, `ts-ignore`, `ts-expect-error`, or coverage-bypass comments.
 Shell here-document text is read as input data for the inline-comment tracker.
 Comments inside executable command substitutions still count. The scanner joins
 escaped newlines in unquoted bodies and reports comments at their original lines.
@@ -146,7 +105,7 @@ The VS Code extension adds editor diagnostics and hover context across supported
 - Extension ID: `BenRanford.vscode-lopper`
 - Command: `Lopper: Refresh Diagnostics`
 - Adapter mode: `lopper.language` with `auto` by default. `auto` follows the active or saved editor when possible, including Android Gradle Kotlin/Java modules and merged adapter matches, or you can pin a specific adapter.
-- Supported adapter pins: `cpp`, `dart`, `dotnet`, `elixir`, `go`, `js-ts`, `jvm`, `kotlin-android`, `php`, `python`, `ruby`, `rust`, `swift`, `powershell` (preview-gated by `powershell-adapter-preview`)
+- Supported adapter pins: `cpp`, `dart`, `dotnet`, `elixir`, `go`, `js-ts`, `jvm`, `kotlin-android`, `php`, `python`, `ruby`, `rust`, `swift`, `powershell` (stable; `powershell-adapter`)
 - Binary resolution order: `LOPPER_BINARY_PATH`, `lopper.binaryPath`, workspace `bin/lopper`, `PATH`, then managed download from GitHub releases
 - Quick fixes: deterministic JS/TS subpath rewrites when `lopper` reports a safe codemod suggestion
 
@@ -180,7 +139,7 @@ make mem-profiles
 3. Run the [local checks](#development-setup) before committing.
 4. Keep commits focused and descriptive.
 5. Before requesting review from a fork, refresh the [fork validation base](#fork-validation-base), rerun the local checks, and push the updated branch.
-6. Open a pull request and complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md). In the validation section, list each local command, its result, and the full commit SHA it covers from `git rev-parse HEAD`. Update that evidence when you push a new revision. Wait for the required hosted checks on the proposed merge and address review comments before merging. GitHub may ask a maintainer to approve a workflow run from a fork. [GitHub Actions approval guidance](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
+6. Open a pull request and complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md). In the validation section, list each local command, its result, and the full commit SHA it covers from `git rev-parse HEAD`. Update that evidence when you push a new revision. Add an appropriate PR label. Wait for the required hosted checks on the proposed merge and address review comments before merging. Apply `queue-me` only when ready to merge; see the [queue policy](docs/ci-usage.md#pull-request-verification-queue). GitHub may ask a maintainer to approve a workflow run from a fork. [GitHub Actions approval guidance](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
 
 ### Fork validation base
 
@@ -213,7 +172,7 @@ Contributor rules:
 - Generate the code with `make feature-flag NAME=... DESCRIPTION=...`; do not hand-allocate or recycle `LOP-FEAT-NNNN` codes.
 - New flags start as `preview`.
 - Merging the implementation PR is not graduation.
-- Rolling builds enable every registered flag by default.
+- Rolling builds enable registered flags by default, except explicit-only previews.
 - Stable release builds enable `stable` flags by default and may enable specific `preview` flags through `internal/featureflags/release_locks.json`.
 - Release locks are release-specific default-on decisions; they do not change the lifecycle to `stable`.
 - The stable release workflow stamps `firstStableRelease` after a flag first ships in a semver release; it records shipping history and does not change lifecycle or graduation eligibility.
@@ -340,6 +299,4 @@ revokes existing evidence even when new success is no longer eligible. Queue mer
 admission remains main-only and requires P=B. See
 [stacked gate maintenance](docs/stacked-gate-maintenance.md) for the revocation prerequisites.
 
-Native Windows hook-cleanup validation uses Git for Windows Bash, native Git and the bundled `stat`/`xargs` tools. The focused command is `go test -tags=lopper_native_windows -json -count=1 -timeout=10m ./scripts -run '^TestHooksCleanupNativeWindows$'`. Its drive and UNC cases require actual Windows execution; cross-compilation and POSIX spelling fixtures do not establish this behavior. UNC fixtures require an isolated runner-local SMB share: `LOPPER_NATIVE_SMB_LOCAL` names its local directory and `LOPPER_NATIVE_SMB_UNC` its `\\localhost\<share>` path. Provision the share for only the test account and remove it after the suite; do not use a production share. Missing provisioning fails the suite. The tests alter only their own repositories and child directories, leave global Git configuration unchanged, and require ambiguous references to retain the managed snapshot. The integrated CI job provisions and audits its fixture; missing evidence fails the job. Native behavior is accepted only when the hosted Windows run reports all sixteen drive/UNC child cases without skips.
-
-This opt-in integration build tag keeps ordinary Windows package tests independent of SMB provisioning. The dedicated native job must audit every case; omitted tags, missing fixtures and empty test selections fail acceptance. Supply absolute independently provisioned `LOPPER_NATIVE_GIT` and `LOPPER_NATIVE_BASH` paths with Git Bash’s genuine bundled utilities on the trusted child PATH. Keep the actual account HOME and durable Git configuration. Only a protected current-account NTFS directory and current-account share are supported. Commands use the existing Windows Job Object owner; fixture deletion is deferred to the independent outer owner if command cleanup cannot prove quiescence. The workflow preserves setup, owner, teardown and receipt evidence for review. A real hosted Windows pass is still required to establish native execution behavior.
+See [native Windows hook validation](docs/contributor-checks.md#native-windows-hook-validation) for the dedicated drive and UNC integration suite.

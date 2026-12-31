@@ -270,9 +270,9 @@ Preview action modes are explicitly gated:
 `mode: pr-review` accepts `pr-base` and `pr-head` as full immutable commit SHAs and does not infer merge bases. It creates detached temporary worktrees with Git hooks disabled and does not run package-manager or runtime test commands.
 
 ```yaml
-- uses: ben-ranford/lopper@v1.9.0
+- uses: ben-ranford/lopper@v1.8.13
   with:
-    version: v1.9.0
+    version: v1.8.13
     mode: pr-review
     repo: .
     pr-base: ${{ github.event.pull_request.base.sha }}

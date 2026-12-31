@@ -141,9 +141,9 @@ Use these stable names in v1.8 and later. The deprecated compatibility names rem
 
 `LOP-FEAT-0013`, `LOP-FEAT-0015`, and `LOP-FEAT-0017` remain preview and require explicit enablement.
 
-## v1.9 Preview Flags
+## Preview flags introduced in v1.8.3
 
-These v1.9 features remain preview-only and require explicit enablement:
+These features remain preview-only. Consult the resolved feature catalog for build-channel defaults and release locks:
 
 | Code | Name |
 | --- | --- |
@@ -156,9 +156,9 @@ These v1.9 features remain preview-only and require explicit enablement:
 | `LOP-FEAT-0027` | `action-dashboard-mode-preview` |
 | `LOP-FEAT-0028` | `dependency-surface-pr-review-preview` |
 
-## v2 Stable Alias Migration
+## Stable aliases and compatibility
 
-Use these stable names for v2.0.0 and later. The legacy preview names remain accepted in v2.0.0 and emit deprecation guidance when used as explicit CLI feature overrides.
+Use the stable names below for current builds. The deprecated preview names remain accepted and emit deprecation guidance when used as explicit CLI feature overrides.
 
 | Legacy preview name | Stable name |
 | --- | --- |

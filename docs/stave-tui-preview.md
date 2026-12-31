@@ -38,7 +38,7 @@ lopper tui --repo . --disable-feature LOP-FEAT-0029
 
 CLI choices override config for the same feature, so CLI enable also overrides config disable. Temporary CLI activation and rollback never change personal preferences. A disabled effective choice selects the existing Summary implementation. No report, baseline, or action state is shared with a previous preview process.
 
-Repository-config activation targets v1.8.9; use a build containing this change. Earlier preview builds require explicit CLI enablement. This does not graduate the Stave preview. The [command coverage table](feature-flags.md#command-configuration-coverage) describes the current config limits for other commands.
+Repository-config activation is available from v1.8.9. Earlier preview builds require explicit CLI enablement. This does not graduate the Stave preview. The [command coverage table](feature-flags.md#command-configuration-coverage) describes the current config limits for other commands.
 
 The preview uses `github.com/ben-ranford/stave v1.0.0-rc.2`. The integration
 is maintained in Lopper; it does not require a local Stave checkout or a
@@ -48,7 +48,7 @@ adapter modules are not part of this dependency.
 
 ## Personal preview choice
 
-A build containing the Stave preview and the v1.8.9 invitation support offers
+From v1.8.9, Lopper offers
 “Try the new UI” before starting either renderer on capable interactive input
 and output terminals. Try (`t`) starts Stave immediately in the same process
 and remembers consent; Keep current (`k`) remembers legacy. Later (`l`) or

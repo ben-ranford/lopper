@@ -2,15 +2,15 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest stable `1.8.x` release and for rolling builds from `main`.
+Security fixes are published in the current stable major release series and in rolling builds from `main`. Upgrade to the latest stable release of that major to receive fixes.
 
 | Channel | Supported |
 | --- | --- |
-| Latest `1.8.x` stable release | Yes |
+| Current stable major release series | Yes |
 | Rolling builds from `main` | Yes |
-| Older releases | No |
+| Previous major release series | No |
 
-Rolling builds track `main` and receive fixes as they land. They are not a second long-term support line. Older minor lines, including releases before `1.8`, are not supported.
+Rolling builds track `main` and receive fixes as they land. They are not a second long-term support line. Older minor and patch releases are not maintained separately.
 
 ## Reporting a vulnerability
 
@@ -29,7 +29,7 @@ These are response targets, not a guarantee:
 - Acknowledgement within 3 business days.
 - An initial assessment within 7 days of acknowledgement.
 - For critical or high severity, a fix or mitigation within 30 days of assessment.
-- For medium or low severity, a fix in the next stable `1.8.x` release, or within 90 days of assessment, whichever comes first.
+- For medium or low severity, a fix in the next stable release in the supported major series, or within 90 days of assessment, whichever comes first.
 
 Accepted reports are coordinated through a GitHub security advisory. The maintainer will agree a disclosure time before publishing the advisory.
 

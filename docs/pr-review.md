@@ -75,9 +75,9 @@ The first-party action supports `mode: pr-review` behind the same preview flag:
   with:
     fetch-depth: 0
 
-- uses: ben-ranford/lopper@v1.9.0
+- uses: ben-ranford/lopper@v1.8.13
   with:
-    version: v1.9.0
+    version: v1.8.13
     mode: pr-review
     repo: .
     pr-base: ${{ github.event.pull_request.base.sha }}
