@@ -23,13 +23,54 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Determine exact change scope
+        id: ci_scope
+        shell: bash
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_REPOSITORY: ${{ github.repository }}
+          CI_SCOPE_BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+          CI_SCOPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CI_SCOPE_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_SCOPE_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_SCOPE_MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          scope=full
+          if [[ "${CI_SCOPE_EVENT}" = pull_request && -z "${ACT:-}" &&
+                "${CI_SCOPE_REPOSITORY}" = ben-ranford/lopper &&
+                "${CI_SCOPE_BASE_REPOSITORY}" = "${CI_SCOPE_REPOSITORY}" &&
+                "${CI_SCOPE_BASE_REF}" = main &&
+                "${CI_SCOPE_BASE}" =~ ^[a-f0-9]{40}$ &&
+                "${CI_SCOPE_HEAD}" =~ ^[a-f0-9]{40}$ &&
+                "${CI_SCOPE_MERGE}" =~ ^[a-f0-9]{40}$ ]] &&
+             git --no-replace-objects cat-file -e "${CI_SCOPE_BASE}:scripts/ci_change_scope.py" 2>/dev/null; then
+            # A changed candidate script cannot decide which checks to omit.
+            policy="$(mktemp)"
+            trap 'rm -f "$policy"' EXIT
+            git --no-replace-objects cat-file blob "${CI_SCOPE_BASE}:scripts/ci_change_scope.py" > "$policy"
+            if [[ "${RUNNER_OS:-}" = Windows ]]; then
+              python=python
+            else
+              python=python3
+            fi
+            scope="$("$python" -I -S -B "$policy" --base "${CI_SCOPE_BASE}" --head "${CI_SCOPE_HEAD}" --merge "${CI_SCOPE_MERGE}")"
+          fi
+          case "$scope" in full|code|workflow|action|docs) ;; *) exit 1 ;; esac
+          printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
+          printf 'Change scope: %s (base=%s head=%s merge=%s)\n' "$scope" "${CI_SCOPE_BASE}" "${CI_SCOPE_HEAD}" "${CI_SCOPE_MERGE}"
 
       - name: Setup Go
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
 
       - name: Test Windows Maven host-path validation
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         run: |
           $testName = 'TestMavenWindowsHostPathRejection'
@@ -51,13 +92,16 @@ jobs:
           }
 
       - name: Test Windows preference and console input handoff
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         run: go test ./internal/ui -run '^(TestPreferenceConsole|TestStaveConsole)' -v -count=1 -timeout 30s
 
       - name: Test Windows failure observations
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         run: go test ./internal/runtime -run '^TestWindowsParentSnapshot' -v -count=1 -timeout 30s
 
       - name: Test Windows runtime cancellation
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         run: go test ./internal/runtime -run '^(TestStartCommandConfiguresWindowsJobCancellation|TestWindowsCommandCancellationWithoutProcess|TestStartCommandCancellationTerminatesWindowsDescendant|TestWindowsJobCleanupWaitsForDescendants|TestWindowsJobCleanupIsConcurrentAndRepeatable|TestWindowsJobRepeatedStartPreservesCommand|TestWindowsJobCancellationRacesCleanup|TestWindowsJobPreCanceledStartReleasesCommand)$' -v -count=50 -timeout 2m

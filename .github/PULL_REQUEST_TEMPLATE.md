@@ -15,8 +15,7 @@ Commands and checks run:
 ```bash
 make ci
 make demos-check
-act pull_request -W .github/workflows/ci.yml --job verify-checks
-act pull_request -W .github/workflows/ci.yml --job verify-tests
+python3 scripts/check_changed_workflows_act.py --base "$(git merge-base origin/main HEAD)" --head "$(git rev-parse HEAD)" # changed workflows only
 ```
 
 Additional manual validation:

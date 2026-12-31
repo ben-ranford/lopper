@@ -29,6 +29,7 @@ jobs:
       contents: read
       issues: read
     outputs:
+      change_scope: ${{ steps.ci_scope.outputs.scope }}
       pr_report_artifact_id: ${{ steps.upload_pr_report_inputs.outputs.artifact-id }}
     steps:
       - name: Checkout
@@ -37,6 +38,44 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - &ci_scope
+        name: Determine exact change scope
+        id: ci_scope
+        shell: bash
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_REPOSITORY: ${{ github.repository }}
+          CI_SCOPE_BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+          CI_SCOPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CI_SCOPE_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_SCOPE_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_SCOPE_MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          scope=full
+          if [[ "${CI_SCOPE_EVENT}" = pull_request && -z "${ACT:-}" &&
+                "${CI_SCOPE_REPOSITORY}" = ben-ranford/lopper &&
+                "${CI_SCOPE_BASE_REPOSITORY}" = "${CI_SCOPE_REPOSITORY}" &&
+                "${CI_SCOPE_BASE_REF}" = main &&
+                "${CI_SCOPE_BASE}" =~ ^[a-f0-9]{40}$ &&
+                "${CI_SCOPE_HEAD}" =~ ^[a-f0-9]{40}$ &&
+                "${CI_SCOPE_MERGE}" =~ ^[a-f0-9]{40}$ ]] &&
+             git --no-replace-objects cat-file -e "${CI_SCOPE_BASE}:scripts/ci_change_scope.py" 2>/dev/null; then
+            # A changed candidate script cannot decide which checks to omit.
+            policy="$(mktemp)"
+            trap 'rm -f "$policy"' EXIT
+            git --no-replace-objects cat-file blob "${CI_SCOPE_BASE}:scripts/ci_change_scope.py" > "$policy"
+            if [[ "${RUNNER_OS:-}" = Windows ]]; then
+              python=python
+            else
+              python=python3
+            fi
+            scope="$("$python" -I -S -B "$policy" --base "${CI_SCOPE_BASE}" --head "${CI_SCOPE_HEAD}" --merge "${CI_SCOPE_MERGE}")"
+          fi
+          case "$scope" in full|code|workflow|action|docs) ;; *) exit 1 ;; esac
+          printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
+          printf 'Change scope: %s (base=%s head=%s merge=%s)\n' "$scope" "${CI_SCOPE_BASE}" "${CI_SCOPE_HEAD}" "${CI_SCOPE_MERGE}"
 
       - name: Setup Go
         if: ${{ !env.ACT }}
@@ -80,6 +119,7 @@ jobs:
 
       - &ci_proof_node_setup
         name: Setup regression proof Node
+        if: ${{ github.job != 'action-windows-provider-proof' || !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 26
@@ -90,6 +130,7 @@ jobs:
       - &ci_proof_node_provision
         name: Provision restricted regression proof runtime
         id: proof_runtime
+        if: ${{ github.job != 'action-windows-provider-proof' || !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           LOPPER_RUNTIME_MODE: capture
@@ -384,6 +425,7 @@ jobs:
         env:
           LOPPER_CI_MAKE: ${{ steps.duplication_executables.outputs.make }}
           GH_EVENT_NAME: ${{ github.event_name }}
+          CI_SCOPE: ${{ steps.ci_scope.outputs.scope }}
           SUPPRESSION_TRACKING_OUTPUT: .artifacts/inline-suppressions.json
           LOPPER_DUPLICATION_GO: ${{ steps.duplication_executables.outputs.go }}
           LOPPER_DUPLICATION_GIT: ${{ steps.duplication_executables.outputs.git }}
@@ -398,13 +440,21 @@ jobs:
           if [ -n "${ACT:-}" ]; then
             PATH="$(go env GOPATH)/bin:$PATH" "${LOPPER_CI_MAKE}" ci-checks
           else
-            "${LOPPER_CI_MAKE}" ci-checks
+            case "${CI_SCOPE:-full}" in
+              full) "${LOPPER_CI_MAKE}" ci-checks ;;
+              code) "${LOPPER_CI_MAKE}" ci-code-checks ;;
+              workflow) "${LOPPER_CI_MAKE}" ci-workflow-checks ;;
+              action) "${LOPPER_CI_MAKE}" ci-action-checks ;;
+              docs) "${LOPPER_CI_MAKE}" ci-docs-checks ;;
+              *) exit 1 ;;
+            esac
           fi
 
       # Expected identities come from the pre-Make action outputs, never disk.
       # Step env overrides loader variables candidate code may append to GITHUB_ENV.
       - &ci_proof_node_verify
         name: Verify restricted regression proof runtime
+        if: ${{ github.job != 'action-windows-provider-proof' || !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           LOPPER_RUNTIME_MODE: verify
@@ -469,7 +519,7 @@ jobs:
 
       - name: Run lopper self-analysis (base branch)
         id: lopper_base
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ (github.event_name == 'pull_request') && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         continue-on-error: true
         run: |
           base_sha="${MEMORY_BENCH_BASE:?prepared PR memory benchmark base is required}"
@@ -480,7 +530,7 @@ jobs:
 
       - name: Run lopper delta summary (PR)
         id: lopper_delta
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ (github.event_name == 'pull_request') && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         continue-on-error: true
         run: |
           mkdir -p .artifacts
@@ -488,6 +538,7 @@ jobs:
 
       - name: Run coverage gate
         id: cov
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         continue-on-error: true
         env:
           COVERAGE_MIN: 98
@@ -593,13 +644,14 @@ jobs:
           if-no-files-found: error
 
       - name: Report repository size and advisory test clones
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         run: |
           python3 -m unittest discover -s scripts -p 'source_size_report_test.py'
           size_base="${MEMORY_BENCH_BASE:-origin/main}"
           make --silent source-size-report DUPLICATION_BASE="${size_base}" > "$RUNNER_TEMP/source-size-report.json"
 
       - name: Upload source size report
-        if: ${{ !env.ACT }}
+        if: ${{ (!env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: source-size-report
@@ -607,7 +659,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload binary artifact
-        if: ${{ always() && !env.ACT }}
+        if: ${{ (always() && !env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: lopper-bin
@@ -615,7 +667,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Mock artifact upload (act)
-        if: ${{ always() && env.ACT }}
+        if: ${{ (always() && env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         run: |
           test -f bin/lopper
           ls -lh bin/lopper
@@ -739,11 +791,18 @@ jobs:
         if: ${{ !env.ACT }}
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          CI_SCOPE: ${{ needs.verify.outputs.change_scope }}
         with:
           script: |
             const fs = require('node:fs');
 
             const marker = '<!-- lopper-memory-bench -->';
+            if (['docs', 'workflow', 'action'].includes(process.env.CI_SCOPE)) {
+              fs.writeFileSync(require('node:path').join(process.env.RUNNER_TEMP, 'memory-pr-comment.md'),
+                `${marker}\n## Memory Benchmarks\nNot applicable to ${process.env.CI_SCOPE}-only changes.`, { flag: 'wx' });
+              return;
+            }
             const reportRoot = 'pr-report-inputs';
             const summaryPath = `${reportRoot}/memory-bench-summary.md`;
             const statusPath = `${reportRoot}/memory-bench-status.txt`;
@@ -780,11 +839,18 @@ jobs:
         if: ${{ !env.ACT }}
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          CI_SCOPE: ${{ needs.verify.outputs.change_scope }}
         with:
           script: |
             const fs = require('node:fs');
 
             const marker = '<!-- lopper-pr-report -->';
+            if (['docs', 'workflow', 'action'].includes(process.env.CI_SCOPE)) {
+              fs.writeFileSync(require('node:path').join(process.env.RUNNER_TEMP, 'delta-pr-comment.md'),
+                `${marker}\n## Lopper (Delta)\nNot applicable to ${process.env.CI_SCOPE}-only changes.`, { flag: 'wx' });
+              return;
+            }
             const reportRoot = 'pr-report-inputs';
             const deltaCommentPath = `${reportRoot}/lopper-pr-comment.md`;
             const baseOutcomePath = `${reportRoot}/lopper-base-outcome.txt`;
@@ -824,6 +890,7 @@ jobs:
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
+          CI_SCOPE: ${{ needs.verify.outputs.change_scope }}
           COVERAGE_MIN: 98
           COVERAGE_PACKAGE_MIN: 98
         with:
@@ -835,6 +902,10 @@ jobs:
             const totalPath = `${reportRoot}/coverage-total.txt`;
             const packageFailuresPath = `${reportRoot}/coverage-package-failures.txt`;
 
+            if (['docs', 'workflow', 'action'].includes(process.env.CI_SCOPE)) {
+              core.setOutput('enabled', 'false');
+              return;
+            }
             if (!fs.existsSync(statusPath)) return;
             if (fs.readFileSync(statusPath, 'utf8').trim() === '0') {
               core.setOutput('enabled', 'false');
@@ -882,9 +953,54 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - *ci_scope
+
+      - name: Simulate changed workflows with Act
+        if: ${{ github.event_name == 'pull_request' && !env.ACT }}
+        shell: bash
+        env:
+          CI_SCOPE_REPOSITORY: ${{ github.repository }}
+          CI_SCOPE_BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+          CI_SCOPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CI_SCOPE_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_SCOPE_MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$CI_SCOPE_REPOSITORY" != ben-ranford/lopper ||
+                "$CI_SCOPE_BASE_REPOSITORY" != "$CI_SCOPE_REPOSITORY" ||
+                "$CI_SCOPE_BASE_REF" != main ]]; then
+            echo "Act simulation unavailable outside the protected main policy; full hosted CI remains mandatory."
+            exit 0
+          fi
+          [[ "$CI_SCOPE_BASE" =~ ^[a-f0-9]{40}$ && "$CI_SCOPE_MERGE" =~ ^[a-f0-9]{40}$ ]]
+          if git --no-replace-objects diff --quiet --no-ext-diff --no-textconv "$CI_SCOPE_BASE" "$CI_SCOPE_MERGE" -- .github/workflows/; then
+            echo "Act not applicable: no changed workflow files."
+            exit 0
+          else
+            test "$?" = 1
+          fi
+          if ! git --no-replace-objects cat-file -e "$CI_SCOPE_BASE:scripts/check_changed_workflows_act.py" 2>/dev/null; then
+            echo "Act simulation deferred for bootstrap: no trusted base helper. Full hosted CI remains mandatory."
+            exit 0
+          fi
+          tooling="$(mktemp -d "$RUNNER_TEMP/lopper-act.XXXXXX")"
+          trap 'rm -rf "$tooling"' EXIT
+          git --no-replace-objects cat-file blob "$CI_SCOPE_BASE:scripts/check_changed_workflows_act.py" > "$tooling/helper.py"
+          mkdir -p "$tooling/home"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            https://github.com/nektos/act/releases/download/v0.2.99/act_Linux_x86_64.tar.gz \
+            --output "$tooling/act.tar.gz"
+          printf '%s  %s\n' 244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd "$tooling/act.tar.gz" | sha256sum --check -
+          tar -xzf "$tooling/act.tar.gz" -C "$tooling" act
+          /usr/bin/env -i PATH="$tooling:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$tooling/home" \
+            XDG_CONFIG_HOME="$tooling/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            DOCKER_HOST=unix:///var/run/docker.sock /usr/bin/python3 -I -S -B "$tooling/helper.py" \
+            --base "$CI_SCOPE_BASE" --head "$CI_SCOPE_MERGE" --require
 
       - name: Setup Go
-        if: ${{ !env.ACT }}
+        if: ${{ (!env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
@@ -894,7 +1010,7 @@ jobs:
             .github/workflows/ci.yml
 
       - name: Setup Go (act)
-        if: ${{ env.ACT }}
+        if: ${{ (env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         run: |
           if ! command -v go >/dev/null 2>&1; then
             apt-get update
@@ -924,7 +1040,7 @@ jobs:
           go version
 
       - name: Install shellcheck
-        if: ${{ !env.ACT }}
+        if: ${{ (!env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         run: |
           if ! command -v shellcheck >/dev/null 2>&1; then
             sudo apt-get update
@@ -933,6 +1049,7 @@ jobs:
           shellcheck --version
 
       - name: Install Go tooling
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         run: |
           make tools-install
           if [ -z "${ACT:-}" ]; then
@@ -940,7 +1057,7 @@ jobs:
           fi
 
       - name: Resolve PR base ref
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ (github.event_name == 'pull_request') && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         env:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -954,7 +1071,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Fetch PR base
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ (github.event_name == 'pull_request') && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         run: |
           resolve_act_merge_base() {
             local requested_ref="$1"
@@ -1019,8 +1136,9 @@ jobs:
         env:
           BUILD_CHANNEL: rolling
           GH_EVENT_NAME: ${{ github.event_name }}
+          CI_SCOPE: ${{ steps.ci_scope.outputs.scope }}
         run: |
-          if [ "${GH_EVENT_NAME}" = "pull_request" ]; then
+          if [ "${GH_EVENT_NAME}" = "pull_request" ] && ! [[ "${CI_SCOPE:-full}" =~ ^(docs|workflow|action)$ ]]; then
             export MEMORY_BENCH_BASE="${MEMORY_BENCH_BASE:?prepared PR memory benchmark base is required}"
             export DUPLICATION_BASE="${MEMORY_BENCH_BASE}"
             export MEMORY_BENCH_ENFORCE=0
@@ -1028,7 +1146,12 @@ jobs:
           if [ -n "${ACT:-}" ]; then
             PATH="$(go env GOPATH)/bin:$PATH" make ci-checks BUILD_CHANNEL="${BUILD_CHANNEL}"
           else
-            make ci-checks BUILD_CHANNEL="${BUILD_CHANNEL}"
+            case "${CI_SCOPE:-full}" in
+              full) make ci-checks BUILD_CHANNEL="${BUILD_CHANNEL}" ;;
+              code) make ci-code-checks BUILD_CHANNEL="${BUILD_CHANNEL}" ;;
+              docs|workflow|action) echo "Rolling code checks not applicable to ${CI_SCOPE} changes." ;;
+              *) exit 1 ;;
+            esac
           fi
 
   verify-tests:
@@ -1059,6 +1182,8 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - *ci_scope
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -1177,36 +1302,42 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - *ci_scope
+
       - name: Setup Go
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
           cache: false
 
       - name: Bootstrap native proof receipt
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         run: ./scripts/native-windows-ci-fixture.ps1 -Mode bootstrap
 
       - name: Exercise native fixture helper controls
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         run: ./scripts/native-windows-ci-fixture.ps1 -Mode self-test
 
       - name: Run fixed native cleanup owner
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         run: ./scripts/native-windows-ci-fixture.ps1 -Mode execute
 
       - name: Finalize native fixture evidence
-        if: ${{ always() }}
+        if: ${{ (always()) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         shell: pwsh
         run: ./scripts/native-windows-ci-fixture.ps1 -Mode finally
 
       - name: Validate native proof files
-        if: ${{ always() }}
+        if: ${{ (always()) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         shell: pwsh
         run: ./scripts/native-windows-ci-fixture.ps1 -Mode validate
 
       - name: Upload native Windows proof
-        if: ${{ always() && !env.ACT }}
+        if: ${{ (always() && !env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: native-windows-proof-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1227,7 +1358,10 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - *ci_scope
+
       - name: Checkout trusted Python provider O
+        if: ${{ !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
@@ -1236,6 +1370,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
+        if: ${{ !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           # Bootstrap Go is fixed independently of candidate go.mod.
@@ -1252,6 +1387,7 @@ jobs:
       # Check it again before provisioning the proof runtime.
       - name: Authenticate trusted provider and preflight Python cache
         id: provider_preflight
+        if: ${{ !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1336,6 +1472,7 @@ jobs:
 
       - name: Setup trusted cached Python
         id: setup_python
+        if: ${{ !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.15.3'
@@ -1345,6 +1482,7 @@ jobs:
 
       - name: Verify completed Python cache and provision provider
         id: trusted_provider
+        if: ${{ !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         env:
           TRUSTED_SOURCE: ${{ steps.provider_preflight.outputs.trusted_source }}
@@ -1418,6 +1556,7 @@ jobs:
           "python=$python" >> $env:GITHUB_OUTPUT
 
       - name: Run fixed and floating native Windows installer proofs
+        if: ${{ !contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope) }}
         shell: pwsh
         env:
           TRUSTED_VERIFY: ${{ steps.provider_preflight.outputs.trusted_verify }}
@@ -1489,7 +1628,7 @@ jobs:
       - *ci_proof_node_verify
 
       - name: Write PR body for native action proof
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ (github.event_name == 'pull_request') && (!contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope)) }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
@@ -1500,7 +1639,7 @@ jobs:
             core.exportVariable('PR_ACTION_BODY_FILE', bodyPath);
 
       - name: Prove native Windows regression tests for fix PRs
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login != 'renovate[bot]' }}
+        if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.user.login != 'renovate[bot]') && (!contains(fromJSON('["docs","workflow","code"]'), steps.ci_scope.outputs.scope)) }}
         shell: pwsh
         env:
           TRUSTED_VERIFY: ${{ steps.provider_preflight.outputs.trusted_verify }}
@@ -1578,6 +1717,8 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - *ci_scope
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -1666,6 +1807,7 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
+      change_scope: ${{ needs.verify-checks.outputs.change_scope }}
       pr_report_artifact_id: ${{ needs.verify-checks.outputs.pr_report_artifact_id }}
     steps:
       - name: Record verification job start
@@ -3285,8 +3427,15 @@ jobs:
       - &ci_smoke_checkout
         name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - *ci_scope
 
       - name: Setup Go
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         uses: &ci_smoke_setup_go_action actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: &ci_smoke_go_version_file go.mod
@@ -3297,6 +3446,7 @@ jobs:
             scripts/bench_fixture_cache_main_test.go
 
       - name: Run smoke checks
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         run: make smoke
 
   vscode-smoke:
@@ -3313,7 +3463,10 @@ jobs:
     steps:
       - *ci_smoke_checkout
 
+      - *ci_scope
+
       - name: Setup Go
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         uses: *ci_smoke_setup_go_action
         with:
           go-version-file: *ci_smoke_go_version_file
@@ -3322,6 +3475,7 @@ jobs:
             extensions/vscode-lopper/package-lock.json
 
       - name: Setup Node
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 26
@@ -3329,15 +3483,19 @@ jobs:
           cache-dependency-path: extensions/vscode-lopper/package-lock.json
 
       - name: Build local lopper binary
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         run: make build
 
       - name: Install extension dependencies
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         run: make vscode-extension-install
 
       - name: Verify VS Code extension package contract
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         run: go test ./scripts -run '^(TestVSCodeExtensionIconPackageContract|TestVSCodeExtensionPackagingHonorsBraceGlobIgnore)$' -count=1
 
       - name: Run VS Code smoke tests
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         run: |
           if [ "${RUNNER_OS}" = "Linux" ]; then
             xvfb-run -a make vscode-extension-test

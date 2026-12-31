@@ -40,6 +40,49 @@ make demos-check
 
 Run `make demos-check` separately from the hook. Record the local results in the pull request.
 
+### Which checks run
+
+The managed hook classifies the exact staged commit against its parent.
+Hosted PR CI classifies the exact proposed merge against its immutable base
+and uses the classifier from that base, not a candidate-provided file list.
+
+| Change | Verification |
+| --- | --- |
+| Documentation-only Markdown | Documentation contracts, demo and release-note consistency, suppression evidence |
+| Runtime Go code only | Code checks, tests and native smoke; no unrelated workflow lint or native Action installer proof |
+| Isolated peripheral workflow only | Automation integrity, Action lint, workflow contracts and changed-workflow Act validation |
+| First-party Action implementation only | Workflow checks, Action tests and actual native Windows installer proof |
+| Mixed, shared build/test inputs, verification/protected-proof/release policy, new workflows or uncertain scope | Full verification |
+
+Manual dispatches, missing or mismatched exact pairs, and a base without the
+scope policy fall back to full verification. A base without the trusted Act helper
+retains full hosted verification without executing candidate-provided Act code. Fix PR regression declarations,
+protected suppression and reuse checks, required job identities and branch
+protection remain in place. Skipped coverage/benchmarks are not measured
+passes. The full `make ci` target is always available and the existing PR
+metadata declaration still requires an actual full local pass.
+
+For changed workflows the hook and hosted CI run the Act helper against the
+exact staged/merge range. The managed hook uses the trusted staged checkout;
+it is not a replacement for GitHub's native security or approval policy.
+Act validates each edited workflow's plan, dry-runs the reviewed ordinary Linux workflows,
+and executes the Linux verification test lane when either CI workflow
+changes. It uses synthetic events, an isolated checkout and no real token;
+the host Docker socket and workflow host-volume/privileged options are not
+exposed to containers. Protected, publishing, dynamic, native and reusable workflows without a direct
+test event are planned only; hosted protected and Windows/macOS checks
+remain authoritative. On a developer machine with no Act or local Linux
+Docker engine, the helper prints the missing local coverage and hosted CI
+must still run the applicable simulation. Install Act from its official
+distribution; do not supply personal tokens for this helper.
+
+To run the same change-aware helper independently:
+
+```bash
+python3 scripts/check_changed_workflows_act.py \
+  --base "$(git merge-base origin/main HEAD)" --head "$(git rev-parse HEAD)"
+```
+
 The scripts package runs isolated subprocess fixtures with 16 parallel test slots,
 independently of `GOMAXPROCS`. An explicit `go test -parallel` setting takes
 precedence. Fixtures retain their own working directories and home directories,
@@ -57,7 +100,7 @@ global lock when another runner is active. It keeps the common temporary-directo
 namespace and all lint checks; lock waiting has no fixed deadline, while the
 configured analysis timeout still applies after acquisition.
 
-`make hooks-install` installs or refreshes the managed hook in the repository's shared Git metadata, including upgrading an older installation. Every commit checks staged whitespace and Go formatting, then runs the full `make ci` target in a temporary worktree containing the exact staged snapshot; any failure blocks the commit. Install the CI prerequisites above before using the hook. This executes the staged Makefile and scripts, so install and commit only in a checkout you trust. Unstaged edits are excluded, HEAD-based gates see the staged snapshot as a new commit, and the temporary worktree is removed afterward. Your branch and index are not changed. The installed hook snapshot stays fixed between explicit installations. Installation is the trust decision for that snapshot. At runtime, the Bash hook inventories main and linked checkouts using system Git, rejects selected Git/gofmt/make paths (including every symlink hop) inside any checkout, and carries a PATH without checkout directories into staged CI. External Homebrew and version-manager installations remain supported. Inventory errors fail closed; stale foreign worktree registrations are excluded without pruning them. Hook-owned Git commands disable pagers, filesystem monitors, and repository hooks. These guarantees cover hook-selected tools, not sandboxing the staged Makefile or scripts. `make hooks-uninstall` removes only Lopper's managed `core.hooksPath` setting. It deletes the managed snapshot after confirming no live worktree references it; if inspection is ambiguous or fails, it retains the snapshot. Cleanup also retains the snapshot when `HOME` differs from the account home, that home cannot be determined, or `XDG_CONFIG_HOME` selects a custom root, since those environments can hide durable global hook references.
+`make hooks-install` installs or refreshes the managed hook in the repository's shared Git metadata, including upgrading an older installation. Every commit checks staged whitespace and Go formatting, then runs the applicable verification lane in a temporary worktree containing the exact staged snapshot (full `make ci` on unclassified changes); any applicable failure blocks the commit. Install the CI prerequisites above before using the hook. This executes the staged Makefile and scripts, so install and commit only in a checkout you trust. Unstaged edits are excluded, HEAD-based gates see the staged snapshot as a new commit, and the temporary worktree is removed afterward. Your branch and index are not changed. The installed hook snapshot stays fixed between explicit installations. Installation is the trust decision for that snapshot. At runtime, the Bash hook inventories main and linked checkouts using system Git, rejects selected Git/gofmt/make paths (including every symlink hop) inside any checkout, and carries a PATH without checkout directories into staged CI. External Homebrew and version-manager installations remain supported. Inventory errors fail closed; stale foreign worktree registrations are excluded without pruning them. Hook-owned Git commands disable pagers, filesystem monitors, and repository hooks. These guarantees cover hook-selected tools, not sandboxing the staged Makefile or scripts. `make hooks-uninstall` removes only Lopper's managed `core.hooksPath` setting. It deletes the managed snapshot after confirming no live worktree references it; if inspection is ambiguous or fails, it retains the snapshot. Cleanup also retains the snapshot when `HOME` differs from the account home, that home cannot be determined, or `XDG_CONFIG_HOME` selects a custom root, since those environments can hide durable global hook references.
 A refresh with changed hook contents creates a complete executable in a new
 directory under the shared `lopper-hooks` directory. Python 3 is required.
 The installer changes the local Git configuration under Git's config lock
