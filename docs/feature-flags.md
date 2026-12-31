@@ -180,8 +180,8 @@ Use the stable names below for current builds. The deprecated preview names rema
 Build channel controls default behavior before explicit user overrides:
 
 - `dev`: stable flags are on, preview flags are off.
-- `rolling`: all registered flags are on.
-- `release`: stable flags are on, preview flags are off unless the release has a lock.
+- `rolling`: stable and preview flags are on except explicit-only previews.
+- `release`: stable flags are on; previews are off unless the release has a lock, and explicit-only previews never default on.
 
 Release and rolling workflows set the build channel through build metadata.
 Local builds default to `dev`.
@@ -189,7 +189,7 @@ Local builds default to `dev`.
 ## Release Locks
 
 Release locks live in `internal/featureflags/release_locks.json`.
-They make selected preview features default-on for one release artifact without graduating the feature to `stable`.
+They make selected non-explicit-only preview features default-on for one release artifact without graduating the feature to `stable`.
 
 Example:
 
@@ -211,7 +211,7 @@ Example:
 Release locks are for release defaults only:
 
 - They do not mark a feature stable.
-- They do not affect rolling builds, because rolling builds already enable all flags.
+- They do not affect rolling defaults or override an explicit-only preview.
 - They do not replace user overrides. A user can still disable a locked preview feature explicitly.
 
 Release-please prepares stable release PRs, but it does not infer feature stability.
@@ -263,7 +263,7 @@ Do it in a PR that names the evidence, not as an automatic side effect of mergin
 
 Minimum evidence for graduation:
 
-- the feature has shipped in rolling with all flags enabled
+- the feature has shipped in rolling and its enabled behavior has been validated (explicit opt-in for explicit-only previews)
 - tests cover the stable path and the disabled/compatibility path when one remains
 - docs and examples describe the stable behavior
 - no open Sonar, Copilot, or review issues remain for the feature
