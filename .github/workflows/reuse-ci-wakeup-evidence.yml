@@ -1,0 +1,43 @@
+name: Protected reuse CI wakeup evidence
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [requested, in_progress, completed]
+
+permissions: {}
+
+jobs:
+  collect:
+    name: Collect protected CI wakeup
+    if: >-
+      ${{ github.repository == 'ben-ranford/lopper' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && github.sha == github.workflow_sha &&
+          github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout immutable protected collector
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ben-ranford/lopper
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Collect authenticated CI wakeup evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_SOURCE_SHA: ${{ github.workflow_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REUSE_SOURCE_SHA"
+          python3 -E -S -B scripts/reuse_status_wakeup.py collect
+      - name: Retain protected CI wakeup evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: reuse-ci-wakeup-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reuse-ci-wakeup-evidence.json
+          if-no-files-found: error
+          retention-days: 2
