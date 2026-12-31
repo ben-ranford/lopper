@@ -55,6 +55,25 @@ class ActSelectionTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     act.exercise("a" * 40, "b" * 40, True)
 
+    def test_plan_preserves_only_reviewed_dry_run_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = pathlib.Path(directory)
+            command = ["act"]
+            env = {}
+            workflows = snapshot / ".github/workflows"
+            workflows.mkdir(parents=True)
+            ordinary = ".github/workflows/scorecard.yml"
+            protected = ".github/workflows/protected-controller.yml"
+            for path in (ordinary, protected):
+                (snapshot / path).write_text("workflow")
+            with patch("subprocess.check_output", return_value="0 test Check pull_request"), patch(
+                    "subprocess.run") as run, patch.object(act, "linux_direct_runner", return_value=True):
+                act.plan_workflow(command, snapshot, ordinary, env, "docker")
+                act.plan_workflow(command, snapshot, protected, env, "docker")
+                run.assert_called_once_with(
+                    ["act", "--dryrun", "--workflows", ordinary, "pull_request"],
+                    cwd=snapshot, env=env, check=True, timeout=300)
+
     def test_simulation_command_explicitly_excludes_tokens_host_mounts(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 "PATH": "/usr/bin:/bin", "GH_TOKEN": "private", "GITHUB_TOKEN": "private",

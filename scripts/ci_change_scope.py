@@ -25,10 +25,30 @@ WORKFLOW_ONLY = {
 ACTION_ROOTS = ("scripts/github-action/", "internal/githubaction/")
 
 
-def git(*args):
+GIT = ["git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+       "-c", "core.hooksPath=/dev/null"]
+
+
+def checkout_object():
     return subprocess.check_output(
-        ["git", "--no-replace-objects", "-c", "core.fsmonitor=false",
-         "-c", "core.hooksPath=/dev/null", *args],
+        [*GIT, "rev-parse", "--verify", "HEAD"], stderr=subprocess.DEVNULL,
+    ).decode().strip()
+
+
+def object_parents(oid):
+    if not SHA.fullmatch(oid):
+        raise ValueError("Expected an immutable object ID")
+    return subprocess.check_output(
+        [*GIT, "show", "-s", "--format=%P", oid, "--"], stderr=subprocess.DEVNULL,
+    ).decode().split()
+
+
+def object_inventory(base_oid, merge_oid):
+    if not SHA.fullmatch(base_oid) or not SHA.fullmatch(merge_oid):
+        raise ValueError("Expected immutable object IDs")
+    return subprocess.check_output(
+        [*GIT, "diff-tree", "--no-commit-id", "-r", "--raw", "-z",
+         "--no-renames", "--no-ext-diff", "--no-textconv", base_oid, merge_oid, "--"],
         stderr=subprocess.DEVNULL,
     )
 
@@ -50,34 +70,40 @@ def path_scope(path, mode):
     return "full"
 
 
+def regular_change(old, new, status):
+    return (
+        (status == b"A" and old == ABSENT and new in REGULAR)
+        or (status == b"D" and old in REGULAR and new == ABSENT)
+        or (status == b"M" and old == new and new in REGULAR)
+    )
+
+
+def record_scope(header, path_bytes):
+    parts = header.split()
+    if len(parts) != 5 or not parts[0].startswith(b":"):
+        return "full"
+    old, new, status = parts[0][1:], parts[1], parts[4]
+    if not regular_change(old, new, status):
+        return "full"
+    try:
+        path = path_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return "full"
+    if not path or any(ord(char) < 32 or ord(char) == 127 for char in path):
+        return "full"
+    if path.startswith(".github/workflows/") and status != b"M":
+        return "full"
+    return path_scope(path, new if new != ABSENT else old)
+
+
 def raw_scope(raw):
     records = raw.split(b"\0")
     if records.pop() != b"" or not records or len(records) % 2:
         return "full"
-    kinds = set()
-    for header, path_bytes in zip(records[::2], records[1::2]):
-        parts = header.split()
-        if len(parts) != 5 or not parts[0].startswith(b":"):
-            return "full"
-        old, new = parts[0][1:], parts[1]
-        status = parts[4]
-        if not (
-            (status == b"A" and old == ABSENT and new in REGULAR)
-            or (status == b"D" and old in REGULAR and new == ABSENT)
-            or (status == b"M" and old == new and new in REGULAR)
-        ):
-            return "full"
-        try:
-            path = path_bytes.decode("utf-8", errors="strict")
-        except UnicodeDecodeError:
-            return "full"
-        if not path or any(ord(char) < 32 or ord(char) == 127 for char in path):
-            return "full"
-        if path.startswith(".github/workflows/") and status != b"M":
-            return "full"
-        kinds.add(path_scope(path, new if new != ABSENT else old))
-
-    non_docs = kinds - {"docs"}
+    non_docs = {
+        record_scope(header, path)
+        for header, path in zip(records[::2], records[1::2])
+    } - {"docs"}
     if not non_docs:
         return "docs"
     if "full" in non_docs or "code" in non_docs and len(non_docs) > 1:
@@ -91,15 +117,16 @@ def exact_scope(base, head, merge, local=False):
     try:
         # Git's checked-out synthetic merge has the exact event parents.
         # A checkout on the branch head or a stale base cannot narrow checks.
-        if git("rev-parse", "--verify", "HEAD").decode().strip() != merge:
+        merge_oid = checkout_object()
+        if merge_oid != merge:
             return "full"
-        parents = git("show", "-s", "--format=%P", merge).decode().split()
+        parents = object_parents(merge_oid)
         if parents != ([base] if local and head == merge else [base, head]):
             return "full"
-        raw = git("diff-tree", "--no-commit-id", "-r", "--raw", "-z",
-                  "--no-renames", "--no-ext-diff", "--no-textconv", base, merge, "--")
-        return raw_scope(raw)
-    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        # The caller's IDs are only compared, never passed to Git. Use the
+        # canonical immutable objects independently observed in the checkout.
+        return raw_scope(object_inventory(parents[0], merge_oid))
+    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError):
         return "full"
 
 

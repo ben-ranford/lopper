@@ -2,6 +2,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts import ci_change_scope as scope
 
@@ -45,6 +46,28 @@ class ScopeTest(unittest.TestCase):
         renamed_source = raw("internal/app/code.go", status=b"D", new=b"000000")
         new_doc = raw("README.md", status=b"A", old=b"000000")
         self.assertEqual(scope.raw_scope(renamed_source + new_doc), "code")
+
+    def test_unverified_objects_never_reach_git(self):
+        base, head, merge = "a" * 40, "b" * 40, "c" * 40
+        with patch.object(scope, "checkout_object") as checkout:
+            self.assertEqual(scope.exact_scope("invalid", head, merge), "full")
+            checkout.assert_not_called()
+        with patch.object(scope, "checkout_object", return_value=merge), patch.object(
+                scope, "object_parents", return_value=["d" * 40, head]), patch.object(
+                scope, "object_inventory") as inventory:
+            self.assertEqual(scope.exact_scope(base, head, merge), "full")
+            inventory.assert_not_called()
+        with patch.object(scope, "checkout_object", return_value=merge), patch.object(
+                scope, "object_parents", return_value=[base, head]), patch.object(
+                scope, "object_inventory", return_value=raw("README.md")) as inventory:
+            self.assertEqual(scope.exact_scope(base, head, merge), "docs")
+            inventory.assert_called_once_with(base, merge)
+        with patch("subprocess.check_output") as command:
+            with self.assertRaises(ValueError):
+                scope.object_inventory("invalid", merge)
+            with self.assertRaises(ValueError):
+                scope.object_parents("invalid")
+            command.assert_not_called()
 
     def test_exact_commit_pair(self):
         with tempfile.TemporaryDirectory() as tmp:

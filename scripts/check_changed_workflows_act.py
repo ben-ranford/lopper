@@ -135,6 +135,31 @@ def act_command(act, root, snapshot, fixture):
     ]
 
 
+def plan_workflow(command, snapshot, path, env, docker):
+    target = snapshot / path
+    if not target.exists():
+        print(f"Act not applicable to deleted workflow: {path}")
+        return
+    if not target.is_file() or target.is_symlink():
+        raise RuntimeError("Act workflow must be a regular file")
+    print(f"Act plan for {path}", flush=True)
+    plan = subprocess.check_output(
+        [*command, "--list", "--workflows", path],
+        cwd=snapshot, env=env, text=True, timeout=90)
+    print(plan, end="")
+    events = events_from_plan(plan)
+    if not events:
+        raise RuntimeError(f"No Act plan for {path}")
+    event = chosen_event(events)
+    if docker and event and path in DRY_RUN_WORKFLOWS and linux_direct_runner(snapshot, path, env):
+        # Dry-run only: other workflows may publish, mutate GitHub state
+        # or require protected workflow event semantics.
+        subprocess.run([*command, "--dryrun", "--workflows", path, event],
+                       cwd=snapshot, env=env, check=True, timeout=300)
+    elif path != CI_WORKFLOW:
+        print(f"Act plan only: {path} requires caller, protected, dynamic or native event semantics.")
+
+
 def exercise(base, head, strict):
     paths = changed_workflows(base, head)
     if not paths:
@@ -167,28 +192,7 @@ def exercise(base, head, strict):
         }))
         command = act_command(act, root, snapshot, fixture)
         for path in paths:
-            target = snapshot / path
-            if not target.exists():
-                print(f"Act not applicable to deleted workflow: {path}")
-                continue
-            if not target.is_file() or target.is_symlink():
-                raise RuntimeError("Act workflow must be a regular file")
-            print(f"Act plan for {path}", flush=True)
-            plan = subprocess.check_output(
-                [*command, "--list", "--workflows", path],
-                cwd=snapshot, env=env, text=True, timeout=90)
-            print(plan, end="")
-            events = events_from_plan(plan)
-            if not events:
-                raise RuntimeError(f"No Act plan for {path}")
-            event = chosen_event(events)
-            if docker and event and path in DRY_RUN_WORKFLOWS and linux_direct_runner(snapshot, path, env):
-                # Dry-run only: other workflows may publish, mutate GitHub state
-                # or require protected workflow event semantics.
-                subprocess.run([*command, "--dryrun", "--workflows", path, event],
-                               cwd=snapshot, env=env, check=True, timeout=300)
-            elif path != CI_WORKFLOW:
-                print(f"Act plan only: {path} requires caller, protected, dynamic or native event semantics.")
+            plan_workflow(command, snapshot, path, env, docker)
 
         if not docker:
             print("Act plans completed; Docker unavailable locally, so execution is deferred to hosted CI.")
