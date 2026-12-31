@@ -297,6 +297,30 @@ from the retained copy in hosted evidence. If the provider does not give enough
 step evidence to prove that a displaced attempt never applied, hold pending
 review of the protected journal.
 
+## Read-only CI wakeup evidence
+
+The protected CI wakeup collector runs independently of the status writer. It
+verifies the canonical CI run and attempt and records whether that event has
+an exact current pull request association. The artifact carries the protected
+source and collector attempt. Duplicate deliveries keep separate artifact
+references under the same CI attempt. A later resolved delivery preserves
+the earlier unresolved observation.
+
+From a clean checkout of the current protected source, inspect up to 16
+collector attempts with
+`python3 -E -S -B scripts/reuse_status_wakeup.py read --attempt RUN:ATTEMPT`.
+Set `GITHUB_REPOSITORY`, `GITHUB_REPOSITORY_ID`, and a read-only `GH_TOKEN`.
+An exact attempt that returns HTTP 404, an unsuccessful attempt, or a missing
+retained artifact appears under `unavailable` with exit status 2. The
+workflow retains artifacts for two days. Other API and verification errors
+return exit status 1. Keep a displaced attempt pending until authenticated
+evidence accounts for it.
+
+The collector and reader have read-only repository access. Before the
+status writer cutover, bind a complete protected intake inventory to the
+scheduled journal and commit consumption with a terminal writer receipt.
+Verify that the new writer preserves invalidation for unresolved wakeups.
+
 ## Trusted suppression caller
 
 The controller also invokes the separate #1606 adapter from #1770 in a read-only
