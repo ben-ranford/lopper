@@ -112,12 +112,10 @@ func newAnalysisCache(req Request, repoPath string, analysisRepoPaths ...string)
 		cache.cacheable = false
 		return cache
 	}
-	if req.Cache == nil || strings.TrimSpace(req.Cache.Path) == "" {
-		if cachePathEscapesRepo(options.Path, repoPath) {
-			cache.cacheable = false
-			cache.warn("analysis cache unavailable: cache path escapes repository root")
-			return cache
-		}
+	if !options.ExplicitPath && cachePathEscapesWriteRoot(options.Path, repoPath, req.Cache) {
+		cache.cacheable = false
+		cache.warn("analysis cache unavailable: cache path escapes repository root")
+		return cache
 	}
 	var (
 		rootIdentity fs.FileInfo
@@ -1051,6 +1049,14 @@ func validateObservedAnalysisCacheDirectoryIdentity(path string, expected, obser
 		return fmt.Errorf("directory identity changed: %s", path)
 	}
 	return nil
+}
+
+func cachePathEscapesWriteRoot(cachePath, repoPath string, options *CacheOptions) bool {
+	if options == nil || options.RepositoryWriteRoot == "" {
+		return cachePathEscapesRepo(cachePath, repoPath)
+	}
+	writeRoot := options.RepositoryWriteRoot
+	return !pathWithin(writeRoot, cachePath) || cachePathEscapesRepo(cachePath, writeRoot)
 }
 
 func cachePathEscapesRepo(cachePath, repoPath string) bool {

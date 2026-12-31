@@ -368,9 +368,11 @@ jobs:
                       lines = lines[1:]
               return "\n".join(lines)
 
-          def render(source_name, destination_name, marker, title):
+          def render(source_name, destination_name, marker, title, missing_summary):
               source = comment_dir / source_name
               if not source.exists():
+                  fallback = "\n".join([marker, f"## {title}", "", missing_summary, "", "See the workflow logs for the failure details."])
+                  (rendered_dir / destination_name).write_text(fallback, encoding="utf-8")
                   return
               if source.is_symlink() or not source.is_file():
                   raise SystemExit(f"comment source {source_name!r} is unsafe")
@@ -403,8 +405,7 @@ jobs:
                   "_Untrusted pull-request output is sanitized before Markdown rendering._",
                   "",
                   sanitized,
-                  "",
-              ])
+              ]).rstrip()
               destination = rendered_dir / destination_name
               with destination.open("x", encoding="utf-8", newline="\n") as handle:
                   handle.write(body)
@@ -414,225 +415,35 @@ jobs:
               "feature-flag-enforcement.md",
               "<!-- lopper-feature-flag-enforcement -->",
               "Feature flag enforcement",
+              "❌ Feature flag enforcement summary was not produced.",
           )
           render(
               "release-feature-flag-comment.md",
               "release-feature-flag-comment.md",
               "<!-- lopper-feature-flag-release-pr -->",
               "Release feature flags",
+              "❌ Release feature flag guidance was not produced.",
           )
           PY
 
       - name: Sync feature flag enforcement comment on PR
         if: ${{ steps.resolve_pr.outputs.skip-comments != 'true' }}
         continue-on-error: true
-        env:
-          FEATURE_COMMENT_BODY_PATH: ${{ runner.temp }}/feature-flag-comment-bodies/feature-flag-enforcement.md
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@faf433277e6a360cdf3cedb240e7b18f4acfa114
         with:
-          script: |
-            const fs = require('node:fs');
-
-            const prNumber = Number.parseInt(process.env.PR_NUMBER || '', 10);
-            if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
-              throw new Error('workflow_run did not provide a valid pull request number');
-            }
-            const marker = '<!-- lopper-feature-flag-enforcement -->';
-            const bodyPath = process.env.FEATURE_COMMENT_BODY_PATH;
-            const fallbackBody = [
-              marker,
-              '## Feature flag enforcement',
-              '',
-              '❌ Feature flag enforcement summary was not produced.',
-              '',
-              'See the workflow logs for the failure details.',
-            ].join('\n');
-            const ensurePullStillOpen = async () => {
-              const { data: pull } = await github.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber,
-              });
-              if (pull.state === 'open') {
-                return true;
-              }
-              if (pull.merged === true || pull.merged_at != null) {
-                core.info(`Pull request #${prNumber} was merged before comment mutation; skipping.`);
-              } else {
-                core.info(`Pull request #${prNumber} was not open before comment mutation; skipping.`);
-              }
-              return false;
-            };
-
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              per_page: 100,
-            });
-
-            const existing = comments.filter(
-              (comment) =>
-                comment.user?.type === 'Bot' &&
-                typeof comment.body === 'string' &&
-                comment.body.includes(marker),
-            );
-
-            const shouldComment =
-              process.env.FEATURE_PR === 'true' ||
-              process.env.ENFORCEMENT_FAILED === 'true';
-            if (!shouldComment) {
-              for (const duplicate of existing) {
-                if (!(await ensurePullStillOpen())) {
-                  return;
-                }
-                await github.rest.issues.deleteComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: duplicate.id,
-                });
-              }
-              return;
-            }
-
-            const body =
-              bodyPath && fs.existsSync(bodyPath)
-                ? fs.readFileSync(bodyPath, 'utf8').trim()
-                : fallbackBody;
-            if (existing.length > 0) {
-              if (!(await ensurePullStillOpen())) {
-                return;
-              }
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing[0].id,
-                body,
-              });
-              for (const duplicate of existing.slice(1)) {
-                if (!(await ensurePullStillOpen())) {
-                  return;
-                }
-                await github.rest.issues.deleteComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: duplicate.id,
-                });
-              }
-            } else {
-              if (!(await ensurePullStillOpen())) {
-                return;
-              }
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: prNumber,
-                body,
-              });
-            }
+          pull-number: ${{ env.PR_NUMBER }}
+          marker: '<!-- lopper-feature-flag-enforcement -->'
+          body-file: ${{ runner.temp }}/feature-flag-comment-bodies/feature-flag-enforcement.md
+          enabled: ${{ env.FEATURE_PR == 'true' || env.ENFORCEMENT_FAILED == 'true' }}
+          check-open: 'true'
 
       - name: Sync release feature guidance comment on PR
         if: ${{ steps.resolve_pr.outputs.skip-comments != 'true' }}
         continue-on-error: true
-        env:
-          RELEASE_COMMENT_BODY_PATH: ${{ runner.temp }}/feature-flag-comment-bodies/release-feature-flag-comment.md
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        uses: ben-ranford/lopper/.github/actions/sync-pr-comment@faf433277e6a360cdf3cedb240e7b18f4acfa114
         with:
-          script: |
-            const fs = require('node:fs');
-
-            const prNumber = Number.parseInt(process.env.PR_NUMBER || '', 10);
-            if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
-              throw new Error('workflow_run did not provide a valid pull request number');
-            }
-            const marker = '<!-- lopper-feature-flag-release-pr -->';
-            const bodyPath = process.env.RELEASE_COMMENT_BODY_PATH;
-            const fallbackBody = [
-              marker,
-              '## Release feature flags',
-              '',
-              '❌ Release feature flag guidance was not produced.',
-              '',
-              'See the workflow logs for the failure details.',
-            ].join('\n');
-            const ensurePullStillOpen = async () => {
-              const { data: pull } = await github.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber,
-              });
-              if (pull.state === 'open') {
-                return true;
-              }
-              if (pull.merged === true || pull.merged_at != null) {
-                core.info(`Pull request #${prNumber} was merged before comment mutation; skipping.`);
-              } else {
-                core.info(`Pull request #${prNumber} was not open before comment mutation; skipping.`);
-              }
-              return false;
-            };
-
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              per_page: 100,
-            });
-
-            const existing = comments.filter(
-              (comment) =>
-                comment.user?.type === 'Bot' &&
-                typeof comment.body === 'string' &&
-                comment.body.includes(marker),
-            );
-
-            if (process.env.RELEASE_PR !== 'true') {
-              for (const duplicate of existing) {
-                if (!(await ensurePullStillOpen())) {
-                  return;
-                }
-                await github.rest.issues.deleteComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: duplicate.id,
-                });
-              }
-              return;
-            }
-
-            const body =
-              bodyPath && fs.existsSync(bodyPath)
-                ? fs.readFileSync(bodyPath, 'utf8').trim()
-                : fallbackBody;
-
-            if (existing.length > 0) {
-              if (!(await ensurePullStillOpen())) {
-                return;
-              }
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing[0].id,
-                body,
-              });
-              for (const duplicate of existing.slice(1)) {
-                if (!(await ensurePullStillOpen())) {
-                  return;
-                }
-                await github.rest.issues.deleteComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: duplicate.id,
-                });
-              }
-            } else {
-              if (!(await ensurePullStillOpen())) {
-                return;
-              }
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: prNumber,
-                body,
-              });
-            }
+          pull-number: ${{ env.PR_NUMBER }}
+          marker: '<!-- lopper-feature-flag-release-pr -->'
+          body-file: ${{ runner.temp }}/feature-flag-comment-bodies/release-feature-flag-comment.md
+          enabled: ${{ env.RELEASE_PR == 'true' }}
+          check-open: 'true'

@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const analysisCacheSchemaVersion = "v9"
+const analysisCacheSchemaVersion = "v10"
 
 type cacheEntryDescriptor struct {
 	AdapterID   string
@@ -65,8 +65,14 @@ func (c *analysisCache) prepareEntryWithSchemaVersionAndIsolationRoots(req Reque
 		"runtimeProfile": req.RuntimeProfile,
 		"configPath":     strings.TrimSpace(req.ConfigPath),
 	}
-	if adapterID == "jvm" || adapterID == kotlinAndroidLanguageName {
+	switch adapterID {
+	case "jvm", kotlinAndroidLanguageName:
 		baseKey["gradleDiscoveryPolicy"] = "strict-v1-file32MiB-total256MiB"
+		baseKey["javaImportLocations"] = "logical-lines-v1"
+	case "swift":
+		baseKey["swiftUsagePolicy"] = "v2"
+	case "dart":
+		baseKey["dartDirectiveLiterals"] = "v1"
 	}
 	if command := strings.TrimSpace(req.RuntimeTestCommand); command != "" {
 		baseKey["runtimeTestCommand"] = command

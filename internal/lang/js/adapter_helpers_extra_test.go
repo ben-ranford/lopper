@@ -144,13 +144,6 @@ func testJSDependencyResolutionGuardsRejectInvalidPaths(t *testing.T) {
 	}); got != "" {
 		t.Fatalf("expected empty resolution for importer outside repo root, got %q", got)
 	}
-
-	if !isPathWithin(filepath.Join(repo, "sub", "a.js"), repo) {
-		t.Fatalf("expected file under repo to be within root")
-	}
-	if isPathWithin(filepath.Dir(repo), repo) {
-		t.Fatalf("expected parent directory to be outside root")
-	}
 }
 
 func testJSDependencyUsageWarningsIncludeWildcardNotes(t *testing.T) {

@@ -460,7 +460,7 @@ func workspacePatternSearchRoots(repoPath string, workspacePatterns []string) []
 		literalRoot := workspacePatternLiteralRoot(pattern)
 		if literalRoot != "" {
 			candidateRoot := filepath.Clean(filepath.Join(repoRoot, filepath.FromSlash(literalRoot)))
-			if isPathWithin(candidateRoot, repoRoot) {
+			if _, within := workspaceRelativeDir(repoRoot, candidateRoot); within {
 				searchRoot = candidateRoot
 			}
 		}
@@ -508,7 +508,7 @@ func collapseWorkspaceSearchRoots(roots []string) []string {
 	for _, root := range roots {
 		nested := false
 		for _, existing := range collapsed {
-			if root == existing || isPathWithin(root, existing) {
+			if _, within := workspaceRelativeDir(existing, root); within {
 				nested = true
 				break
 			}

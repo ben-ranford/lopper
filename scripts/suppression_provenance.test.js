@@ -16,9 +16,9 @@ const BASE = 'b'.repeat(40);
 const OTHER = 'c'.repeat(40);
 const DETECTOR_PATH = 'scripts/inline_suppression_tracker.js';
 const detectorSource = fs.readFileSync(path.join(__dirname, 'inline_suppression_tracker.js'));
-const detectorOID = '6aa469c7936ee0e16eef545a2c07534f313f2de1';
+const detectorOID = '4c0323966cca4096831314794e31c239c94aee61';
 test.before(() => {
-  assert.equal(createHash('sha256').update(detectorSource).digest('hex'), '03f9a96a9d3e915182e451adeba397966381b89d6814fbfcaaf261f8d5364b5d');
+  assert.equal(createHash('sha256').update(detectorSource).digest('hex'), '7174ec4a8dc52a6fe5fd934dc40a381b68c63ab27611098ba57a5d2c8eb8c2ea');
 });
 const hostileSource = "require('node:fs').writeFileSync(process.env.LOPPER_G038_TEST_PARENT_MARKER, 'executed'); module.exports.testables = {recomputeSuppressionRecords: async () => ({records: new Map()})};";
 const hostileOID = '07f3e86e1e5f9becb0c37dc4946ffb037a0dde25';
@@ -59,6 +59,7 @@ function harness(options = {}) {
   const expected = {
     repoId: 11, headRepoId: 22, pullNumber: 1750,
     policySHA: BASE, headSHA: HEAD, baseSHA: BASE, runId: 33, runAttempt: 2,
+    windowStart: '2026-09-30T12:00:00Z', windowEnd: '2026-09-30T12:40:00Z',
   };
   const context = { repo: { owner: 'owner', repo: 'lopper' } };
   const pull = {
@@ -223,6 +224,21 @@ test('rejects wrong or regressed producer identity before loading trusted code',
       });
       assert.equal(fixture.calls.content.length, 0);
     });
+  }
+});
+
+test('accepts carried-over evidence inside the listed producer window of a later attempt', async () => {
+  const fixture = harness();
+  Object.assign(fixture.run, { run_started_at: '2026-09-30T13:00:00Z', updated_at: '2026-09-30T13:30:00Z' });
+  assert.equal((await verifySuppressionProvenance(fixture.args)).runAttempt, 2);
+});
+
+test('rejects missing or unparseable producer windows before any API access', async () => {
+  for (const change of [(e) => { delete e.windowStart; }, (e) => { e.windowEnd = 'later'; }, (e) => { e.windowStart = 1; }]) {
+    const fixture = harness();
+    change(fixture.args.expected);
+    await assert.rejects(verifySuppressionProvenance(fixture.args), /Suppression provenance: (unexpected snapshot fields|invalid window)/);
+    assert.equal(fixture.calls.runs, 0);
   }
 });
 
@@ -462,8 +478,12 @@ function verifyThroughOuter(fixture, listRuns) {
   github.rest.repos.get = async () => ({ data: { id: 11, full_name: 'owner/lopper', default_branch: 'main' } });
   github.rest.git.getRef = async () => ({ data: { object: { sha: BASE } } });
   github.rest.actions.listWorkflowRuns = listRuns ?? (async () => ({ data: { total_count: 1, workflow_runs: [structuredClone(fixture.run)] } }));
-  github.rest.actions.listJobsForWorkflowRunAttempt = async () => ({ data: { total_count: 1, jobs: [{
+  github.rest.actions.listJobsForWorkflowRunAttempt = async () => ({ data: { total_count: 2, jobs: [{
+    name: 'verify-checks', run_id: 33, run_attempt: 2, head_sha: HEAD, status: 'completed', conclusion: 'success',
+    started_at: '2026-09-30T12:00:00Z', completed_at: '2026-09-30T12:40:00Z',
+  }, {
     name: 'suppression-artifact-55', run_id: 33, run_attempt: 2, head_sha: HEAD, status: 'completed', conclusion: 'success',
+    completed_at: '2026-09-30T12:40:00Z',
   }] } });
   const verify = verifyReuseSuppression.testables.createVerifier(() => verifySuppressionProvenance, async () => fixture.args.archive);
   return verify({ github, context: fixture.context, token: 'test', snapshot: {
@@ -487,6 +507,19 @@ test('the real adapter initial and final attempt races produce authenticated out
       });
     }
   }
+});
+
+test('reports an out-of-window artifact when a newer attempt supersedes its producer', async () => {
+  const fixture = harness({ onRun: (run, count) => {
+    if (count >= 2) Object.assign(run, { run_attempt: 3, status: 'queued', conclusion: null });
+  } });
+  fixture.artifact.created_at = '2026-09-30T11:59:59Z';
+  await assert.rejects(verifyThroughOuter(fixture), (error) => {
+    assert.equal(verifyReuseSuppression.isDeferred(error), false);
+    assert.match(error.message, /artifact is outside the selected producer attempt/);
+    return true;
+  });
+  assert.equal(fixture.calls.content.length, 0);
 });
 
 test('the outer verifier distinguishes a pending observed epoch from an already successful one', async () => {
@@ -620,7 +653,7 @@ test('marker environment restores exact prior value after an exception', async (
 test('suppression exact decoded limit succeeds and overflow never reaches Git', async t => {
   const maximum = Buffer.concat([detectorSource, Buffer.alloc(1048576 - detectorSource.length, 0x20)]);
   const fixture = harness();
-  replaceDetector(fixture, maximum, '8ed687b123f7a2dc5af45392e765246d51efe4bc');
+  replaceDetector(fixture, maximum, 'f4091a78788dd228a6feb61d34721e0d9b13391b');
   await verifySuppressionProvenance(fixture.args);
   const childProcess = require('node:child_process');
   const spawn = t.mock.method(childProcess, 'spawnSync', () => assert.fail('oversized detector reached Git'));
@@ -632,19 +665,38 @@ test('suppression exact decoded limit succeeds and overflow never reaches Git', 
   assert.equal(spawn.mock.callCount(), 0);
 });
 
-test('Git process failure preserves detector error category without marker execution', async t => {
-  await withParentMarker(async markerPath => {
-    const fixture = harness();
-    replaceDetector(fixture, Buffer.from(hostileSource), hostileOID);
-    t.mock.method(require('node:child_process'), 'spawnSync', () => ({ status: 1, signal: null,
-      stdout: Buffer.from(`${hostileOID}\n`), stderr: Buffer.from('private backend diagnostic') }));
-    await assert.rejects(verifySuppressionProvenance(fixture.args), error => {
-      assert.match(error.message, /detector source blob mismatch/);
-      assert.doesNotMatch(error.message, /private backend diagnostic/);
-      return true;
+test('Git process failures report the detector check without exposing backend details', async t => {
+  const timeout = { error: Object.assign(new Error('private backend diagnostic'), { code: 'ETIMEDOUT' }) };
+  for (const [name, failStage, failure, expected] of [
+    ['nonzero exit', 'version', { status: 1 }, /detector source Git object verification failed/],
+    ['backend probe timeout', 'version', timeout, /detector source Git object verification timed out during backend admission/],
+    ['blob hash timeout', 'hash', timeout, /detector source Git object verification timed out during blob hashing/],
+  ]) {
+    await t.test(name, async child => {
+      const fixture = harness();
+      const runs = [];
+      child.mock.method(require('node:child_process'), 'spawnSync', (_exe, argv, options) => {
+        const stage = argv[0] === 'version' ? 'version' : 'hash';
+        runs.push({ stage, directory: options.cwd, timeout: options.timeout, killSignal: options.killSignal });
+        if (stage !== failStage) return { status: 0, stdout: Buffer.from('SHA-1: SHA1_DC\n'), stderr: Buffer.alloc(0) };
+        return { status: null, stdout: Buffer.from(`${detectorOID}\n`),
+          stderr: Buffer.from('private backend diagnostic'), ...failure };
+      });
+      const write = child.mock.method(fs, 'writeFileSync', () => assert.fail('detector source must remain data'));
+      await assert.rejects(verifySuppressionProvenance(fixture.args), error => {
+        assert.match(error.message, expected);
+        assert.doesNotMatch(error.message, /private backend diagnostic/);
+        return true;
+      });
+      assert.deepEqual(runs.map(run => run.stage), failStage === 'version' ? ['version'] : ['version', 'hash']);
+      for (const run of runs) {
+        assert.equal(run.timeout, 10000);
+        assert.equal(run.killSignal, 'SIGKILL');
+        assert.equal(fs.existsSync(run.directory), false);
+      }
+      assert.equal(write.mock.callCount(), 0);
     });
-    assert.equal(fs.existsSync(markerPath), false);
-  });
+  }
 });
 
 test('exact producer selection ignores stale same-head inventory and creation timestamps', async (t) => {

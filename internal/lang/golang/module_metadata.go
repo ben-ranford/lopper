@@ -759,19 +759,8 @@ func resolveRepoBoundedPath(repoPath, value string) (string, bool) {
 	}
 	resolved = filepath.Clean(resolved)
 
-	repoAbs, err := filepath.Abs(repoPath)
-	if err != nil {
-		return "", false
-	}
 	resolvedAbs, err := filepath.Abs(resolved)
-	if err != nil {
-		return "", false
-	}
-	relativeToRepo, err := filepath.Rel(repoAbs, resolvedAbs)
-	if err != nil {
-		return "", false
-	}
-	if relativeToRepo == ".." || strings.HasPrefix(relativeToRepo, ".."+string(filepath.Separator)) {
+	if err != nil || !shared.IsPathWithin(repoPath, resolvedAbs) {
 		return "", false
 	}
 	return resolvedAbs, true

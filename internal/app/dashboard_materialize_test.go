@@ -1432,3 +1432,14 @@ func TestRestoreWorkingDirectoryPermissionsIgnoresRemovedDirectory(t *testing.T)
 		t.Fatalf("restore working directory permissions: %v", err)
 	}
 }
+
+func TestDashboardPathWithinRootRetainsRelError(t *testing.T) {
+	root := t.TempDir()
+	within, err := dashboardPathWithinRoot(root, "relative")
+	if within || err == nil || !strings.HasPrefix(err.Error(), "compute relative dashboard path: ") {
+		t.Fatalf("containment = %t, error = %v", within, err)
+	}
+	if dashboardPathWithinDir(root, "relative") {
+		t.Fatal("checkout accepted an uncomparable path")
+	}
+}

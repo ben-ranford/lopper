@@ -39,6 +39,7 @@ func uniquePaths(values []string) []string {
 	return result
 }
 
+// isSubPath compares crate paths for workspace ownership and scan exclusions.
 func isSubPath(root, candidate string) bool {
 	rootAbs, rootErr := filepath.Abs(root)
 	candidateAbs, candidateErr := filepath.Abs(candidate)

@@ -67,7 +67,7 @@ func (a *Adapter) Analyse(ctx context.Context, req language.Request) (report.Res
 	dependencies, warnings := buildRequestedKotlinAndroidDependencies(req, scanResult)
 	result.Dependencies = dependencies
 	result.Warnings = append(result.Warnings, warnings...)
-	result.Summary = report.ComputeSummary(result.Dependencies)
+	result.Summary = req.AdapterSummary(result.Dependencies)
 
 	if len(descriptors) == 0 {
 		result.Warnings = append(result.Warnings, "no Kotlin/Android dependencies discovered from Gradle manifests")

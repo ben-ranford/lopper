@@ -40,7 +40,7 @@ const commandAllowance = 5 * time.Second
 const cleanupReserve = 4 * time.Minute
 const ownerBudget = 15 * time.Minute
 const captureLimit = 64 << 20
-const setupDiagnosticLimit = 512
+const helperDiagnosticLimit = 512
 
 type configuration struct {
 	Root, Manifest, ManifestSHA, Verifier, VerifierSHA, SourceSHA, PolicySHA string
@@ -213,19 +213,19 @@ func (d *driver) anchorGuard() error {
 		return errors.New("anchor layout mismatch")
 	}
 	if err := nativePath(d.cfg.Manifest, false); err != nil {
-		return err
+		return fmt.Errorf("check custody manifest path: %w", err)
 	}
 	if err := nativePath(d.cfg.Verifier, false); err != nil {
-		return err
+		return fmt.Errorf("check custody verifier path: %w", err)
 	}
 	if err := fileDigestMatches(d.cfg.Manifest, d.cfg.ManifestSHA, 1<<20); err != nil {
-		return err
+		return fmt.Errorf("verify custody manifest digest: %w", err)
 	}
 	if err := fileDigestMatches(d.cfg.Verifier, d.cfg.VerifierSHA, captureLimit); err != nil {
-		return err
+		return fmt.Errorf("verify custody verifier digest: %w", err)
 	}
 	if err := d.controlIdentity(); err != nil {
-		return err
+		return fmt.Errorf("verify control directory identity: %w", err)
 	}
 	if d.cacheIDs[0] != "" {
 		return d.cacheIdentity(false)
@@ -241,7 +241,7 @@ func (d *driver) initialPolicy(ctx context.Context) error {
 	}
 	data, err := os.ReadFile(d.cfg.Manifest)
 	if err != nil {
-		return err
+		return fmt.Errorf("read policy manifest: %w", err)
 	}
 	var c struct {
 		Policy struct {
@@ -250,7 +250,7 @@ func (d *driver) initialPolicy(ctx context.Context) error {
 		} `json:"policy"`
 	}
 	if err = json.Unmarshal(data, &c); err != nil {
-		return err
+		return fmt.Errorf("decode policy manifest: %w", err)
 	}
 	d.env = c.Policy.Environment
 	if err := d.cacheIdentity(true); err != nil {
@@ -265,7 +265,10 @@ func (d *driver) initialPolicy(ctx context.Context) error {
 	}
 	d.helper = filepath.Join(d.cfg.Root, "source", "scripts", "native-windows-hook-fixture.ps1")
 	d.allocationPath = filepath.Join(d.cfg.Root, "control", "allocation.json")
-	return nativePath(filepath.Join(d.cfg.Root, "control"), true)
+	if err := nativePath(filepath.Join(d.cfg.Root, "control"), true); err != nil {
+		return fmt.Errorf("check control directory path: %w", err)
+	}
+	return nil
 }
 
 type ownerDistribution struct {
@@ -313,19 +316,26 @@ func (d *driver) loadAllocation(ctx context.Context) (returnErr error) {
 }
 func (d *driver) subjectCommand(ctx context.Context) commandResult {
 	if err := d.check(ctx, true, false); err != nil {
-		return commandResult{Status: -1, Err: err}
+		return commandResult{Status: -1, Err: fmt.Errorf("startup [subject-prepare]: verify allocation custody: %w", err)}
 	}
+	return d.startSubject(ctx)
+}
+
+func (d *driver) startSubject(ctx context.Context) commandResult {
 	data, err := os.ReadFile(d.allocationPath)
 	if err != nil {
-		return commandResult{Status: -1, Err: err}
+		return commandResult{Status: -1, Err: fmt.Errorf("startup [subject-prepare]: read allocation record: %w", err)}
 	}
 	var a struct {
 		Path  string `json:"path"`
 		Share string `json:"share"`
 		State string `json:"state"`
 	}
-	if err = json.Unmarshal(data, &a); err != nil || a.State != "ready" {
-		return commandResult{Status: -1, Err: errors.Join(err, errors.New("allocation not ready"))}
+	if err = json.Unmarshal(data, &a); err != nil {
+		return commandResult{Status: -1, Err: fmt.Errorf("startup [subject-prepare]: decode allocation record: %w", err)}
+	}
+	if a.State != "ready" {
+		return commandResult{Status: -1, Err: errors.New("startup [subject-prepare]: validate allocation state: allocation not ready")}
 	}
 	env := append(append([]string{}, d.env...), "LOPPER_NATIVE_SMB_LOCAL="+a.Path, `LOPPER_NATIVE_SMB_UNC=\\localhost\`+a.Share)
 	return d.execute(ctx, "subject", d.cfg.Subject, env, d.goTool, "test", "-tags=lopper_native_windows", "-json", "-count=1", "-timeout=10m", "./scripts", "-run", "^TestHooksCleanupNativeWindows$")
@@ -350,6 +360,9 @@ func (d *driver) launchBudget() (time.Duration, error) {
 }
 func (d *driver) ownedCommand(ctx context.Context, label, tool string, args ...string) commandResult {
 	r := d.execute(ctx, label, d.cfg.Root, d.env, tool, args...)
+	if r.Err != nil {
+		r.Err = fmt.Errorf("%s: %w", label, r.Err)
+	}
 	// The fixed setup/finally helper has no semantic failure class. A collected
 	// nonzero exit proves joining, not that its custody or inspection was safe.
 	if (label == "setup" || label == "finally") && (r.Err != nil || !r.Joined || r.Status != 0) {
@@ -386,6 +399,9 @@ func (d *driver) execute(ctx context.Context, label, dir string, env []string, t
 	cleanup, err := commandruntime.StartCommand(cmd)
 	if err != nil {
 		d.beginCleanup()
+		if label == "subject" {
+			err = fmt.Errorf("startup [subject-prepare]: start subject Go: %w", err)
+		}
 		r.Err = errors.Join(err, closeUnstarted(streams))
 		return r
 	}
@@ -434,9 +450,8 @@ func (d *driver) execute(ctx context.Context, label, dir string, env []string, t
 	r.Joined = launchErr == nil && err == nil && cleanupErr == nil && drainErr == nil && writerCloseErr == nil && d.remaining() > 0
 	r.CollectedExit = r.Joined && r.Err == nil && waitErr != nil
 	r.Err = errors.Join(r.Err, waitErr, err, cleanupErr, drainErr, writerCloseErr)
-	// Report setup-only evidence from the completed drain. It stays on
-	// owner stderr and cannot supply original control or subject evidence.
-	if label == "setup" && r.CollectedExit && len(streams[1].capture.prefix) != 0 {
+	// Quote helper diagnostics only after observing the exit and joining the drains.
+	if r.CollectedExit && len(streams[1].capture.prefix) != 0 {
 		r.Err = fmt.Errorf("%w (helper stderr prefix %q)", r.Err, streams[1].capture.prefix)
 	}
 	if !r.Joined {
@@ -504,6 +519,7 @@ func (s *stream) drain() {
 func (d *driver) openStreams(label string, cmd *exec.Cmd) ([]*stream, error) {
 	var streams []*stream
 	d.sequence++
+	captureHelperDiagnostic := label == "setup" || label == "verify" || label == "audit" || label == "finally"
 	if label != "subject" && label != "setup" {
 		label = fmt.Sprintf("%s-%d", label, d.sequence)
 	}
@@ -520,8 +536,8 @@ func (d *driver) openStreams(label string, cmd *exec.Cmd) ([]*stream, error) {
 			return nil, errors.Join(err, f.Close(), closeUnstarted(streams))
 		}
 		output := &capture{file: f}
-		if label == "setup" && suffix == "stderr" {
-			output.prefix = make([]byte, 0, setupDiagnosticLimit)
+		if captureHelperDiagnostic && suffix == "stderr" {
+			output.prefix = make([]byte, 0, helperDiagnosticLimit)
 		}
 		streams = append(streams, &stream{reader: rd, writer: wr, capture: output, done: make(chan error, 1)})
 	}
@@ -964,19 +980,20 @@ func (d *driver) verifySubject(ctx context.Context) error {
 
 func (d *driver) cacheIdentity(initial bool) error {
 	for i, path := range []string{d.cfg.GoCache, d.cfg.GoModCache} {
+		role := [2]string{"Go build cache", "Go module cache"}[i]
 		id, err := openedDirectoryIdentity(path)
 		if err != nil {
-			return err
+			return fmt.Errorf("identify %s directory: %w", role, err)
 		}
 		if !initial && id != d.cacheIDs[i] {
-			return errors.New("invocation cache directory replaced")
+			return fmt.Errorf("identify %s directory: invocation cache directory replaced", role)
 		}
 		sd, err := win.GetNamedSecurityInfo(path, win.SE_FILE_OBJECT, win.OWNER_SECURITY_INFORMATION|win.GROUP_SECURITY_INFORMATION|win.DACL_SECURITY_INFORMATION)
 		if err != nil {
-			return err
+			return fmt.Errorf("read %s permissions: %w", role, err)
 		}
 		if err := d.privateControl(sd); err != nil {
-			return err
+			return fmt.Errorf("verify %s permissions: %w", role, err)
 		}
 		if initial {
 			d.cacheIDs[i] = id

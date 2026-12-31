@@ -87,9 +87,28 @@ function Get-FixtureRootRejection([string]$Root) {
   if ($drive.DriveFormat -cne 'NTFS') { return 'drive is not NTFS' }
   return ''
 }
+function Get-ExplicitFixtureIdentityRejection([string]$Root) {
+  try {
+    $evidenceID = Get-NativeDirectoryIdentity $EvidenceRoot
+    $parent = [IO.Directory]::GetParent($Root)
+    $parentID = Get-NativeDirectoryIdentity $parent.FullName
+    if ([IO.Path]::GetPathRoot($EvidenceRoot) -ine [IO.Path]::GetPathRoot($Root) -and
+        $evidenceID.Split(':')[0] -eq $parentID.Split(':')[0]) { return 'drive names have ambiguous volume identity' }
+    while ($null -ne $parent) {
+      if ($parentID -ceq $evidenceID) { return 'parent overlaps the evidence directory' }
+      $parent = $parent.Parent
+      if ($null -ne $parent) { $parentID = Get-NativeDirectoryIdentity $parent.FullName }
+    }
+    try {
+      [void][IO.File]::GetAttributes($Root)
+      return 'fixture root already exists'
+    } catch [IO.FileNotFoundException] { return '' }
+  } catch { return 'unable to establish directory identity' }
+}
 function Select-NativeFixtureRoot {
   if ($TrustedRootWasSpecified) {
     $reason = Get-FixtureRootRejection $RequestedTrustedRoot
+    if ($reason -eq '') { $reason = Get-ExplicitFixtureIdentityRejection $RequestedTrustedRoot }
     if ($reason -ne '') { throw "Explicit fixture root rejected ($reason)" }
     return $RequestedTrustedRoot
   }
@@ -173,6 +192,16 @@ function Test-ReceiptProtocol {
   $diagnostic = $Utf8.GetBytes("RETENTION: startup [allocation-helper]: unavailable`n" + ('x'*2048))
   $startup.owner_control=@{stderr=@{raw_prefix_base64=[Convert]::ToBase64String($diagnostic)}}
   if ((Get-OwnerStartupStage $startup) -cne 'allocation-helper') { throw 'Self-test did not preserve the fixed setup stage' }
+  foreach ($case in @(
+    @('policy','check custody manifest path','policy operation=check custody manifest path'),
+    @('subject-prepare','read allocation record','subject-prepare operation=read allocation record'),
+    @('subject-prepare','unrecognized','subject-prepare'),
+    @('subject-checkout','read allocation record','subject-checkout')
+  )) {
+    $message=$Utf8.GetBytes("RETENTION: startup [$($case[0])]: $($case[1]): private detail")
+    $startup.owner_control.stderr.raw_prefix_base64=[Convert]::ToBase64String($message)
+    if ((Get-OwnerStartupStage $startup) -cne $case[2]) { throw 'Self-test did not isolate the fixed owner operation' }
+  }
   $unrecognized = $Utf8.GetBytes('RETENTION: startup [unrecognized]: details')
   $startup.owner_control.stderr.raw_prefix_base64=[Convert]::ToBase64String($unrecognized)
   if ((Get-OwnerStartupStage $startup) -cne '') { throw 'Self-test accepted an unrecognized owner startup stage' }
@@ -209,7 +238,16 @@ function Get-OwnerStartupStage($Receipt) {
   $prefix = [Convert]::FromBase64String($encoded.Substring(0,[Math]::Min(128,$encoded.Length)))
   # Only the fixed owner prefix is reportable here. Detailed helper output
   # stays in the bounded owner stderr receipt and has no effect on proof.
-  return [regex]::Match($Utf8.GetString($prefix),'\ARETENTION: startup \[(policy|subject-checkout|allocation-helper|allocation-record|allocation-custody)\]:').Groups[1].Value
+  $match = [regex]::Match($Utf8.GetString($prefix),'\ARETENTION: startup \[(policy|subject-prepare|subject-checkout|allocation-helper|allocation-record|allocation-custody)\]: (?<operation>[^:\r\n]+):?')
+  if (-not $match.Success) { return '' }
+  $stage = $match.Groups[1].Value
+  $operation = $match.Groups['operation'].Value
+  $allowed = switch ($stage) {
+    'policy' { @('check custody manifest path','check custody verifier path','verify custody manifest digest','verify custody verifier digest','verify control directory identity','read policy manifest','decode policy manifest','check control directory path','identify Go build cache directory','identify Go module cache directory','read Go build cache permissions','read Go module cache permissions','verify Go build cache permissions','verify Go module cache permissions') }
+    'subject-prepare' { @('verify allocation custody','read allocation record','decode allocation record','validate allocation state','start subject Go') }
+  }
+  if ($allowed -ccontains $operation) { return "$stage operation=$operation" }
+  return $stage
 }
 function Get-ControlDiagnosticSnippet {
   $parts = [Collections.Generic.List[string]]::new()
@@ -334,8 +372,8 @@ function Set-ProtectedCurrentUserDirectory([string]$Path,[string]$SID) {
   $rule=[Security.AccessControl.FileSystemAccessRule]::new($identity,[Security.AccessControl.FileSystemRights]::FullControl,$inherit,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
   $security.AddAccessRule($rule);Set-Acl -LiteralPath $Path -AclObject $security
 }
-function Initialize-ControlDirectory([string]$Path,[string]$SID) {
-  Set-ProtectedCurrentUserDirectory $Path $SID
+function Get-NativeDirectoryIdentity([string]$Path) {
+  if (-not ('NativeCleanupControlIdentity' -as [type])) {
   Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -345,11 +383,16 @@ public static class NativeCleanupControlIdentity {
  [StructLayout(LayoutKind.Sequential)] private struct Info { public uint A,C0,C1,A0,A1,W0,W1,V,S0,S1,L,I0,I1; }
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern SafeFileHandle CreateFileW(string n,uint a,uint s,IntPtr p,uint c,uint f,IntPtr t);
  [DllImport("kernel32.dll",SetLastError=true)] private static extern bool GetFileInformationByHandle(SafeFileHandle h,out Info i);
- public static string Read(string p) { using(var h=CreateFileW(p,0x80,7,IntPtr.Zero,3,0x02200000,IntPtr.Zero)) { if(h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error()); Info i; if(!GetFileInformationByHandle(h,out i)) throw new Win32Exception(Marshal.GetLastWin32Error()); if((i.A&0x400)!=0) throw new InvalidOperationException("Control reparse"); return i.V.ToString("x8")+":"+i.I0.ToString("x8")+i.I1.ToString("x8"); } }
+ public static string Read(string p) { using(var h=CreateFileW(p,0x80,7,IntPtr.Zero,3,0x02200000,IntPtr.Zero)) { if(h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error()); Info i; if(!GetFileInformationByHandle(h,out i)) throw new Win32Exception(Marshal.GetLastWin32Error()); if((i.A&0x410)!=0x10 || i.V==0 || (i.I0==0 && i.I1==0)) throw new InvalidOperationException("Unknown directory identity"); return i.V.ToString("x8")+":"+i.I0.ToString("x8")+i.I1.ToString("x8"); } }
 }
 '@
+  }
+  return [NativeCleanupControlIdentity]::Read($Path)
+}
+function Initialize-ControlDirectory([string]$Path,[string]$SID) {
+  Set-ProtectedCurrentUserDirectory $Path $SID
   $sddl=(Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group -bor [Security.AccessControl.AccessControlSections]::Access)
-  [ordered]@{id=[NativeCleanupControlIdentity]::Read($Path);acl=(Get-SHA256 $Utf8.GetBytes($sddl))}
+  [ordered]@{id=(Get-NativeDirectoryIdentity $Path);acl=(Get-SHA256 $Utf8.GetBytes($sddl))}
 }
 function Test-DistributionFile([string]$Name,[string]$Root,$Item) {
   $base=$Item.Name.ToLowerInvariant()

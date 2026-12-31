@@ -23,6 +23,39 @@ func TestRunAcceptsEnvBody(t *testing.T) {
 	}
 }
 
+func TestRunRequiresLocalChecksWhenHeadSHAIsSupplied(t *testing.T) {
+	const head = "00000000000000000000000000000000000000ab"
+	values := map[string]string{
+		"PR_TITLE":    "feat(ci): validate local-check declarations",
+		"PR_HEAD_SHA": head,
+		"PR_BODY":     strings.Replace(validBody(), "Regression-Test: ./tools/prcheck::TestValidateAcceptsCompletedTemplate\n", "", 1),
+	}
+	var stderr bytes.Buffer
+	if code := run(nil, mapEnv(values), &stderr); code != 1 || !strings.Contains(stderr.String(), "Local-Checks") {
+		t.Fatalf("missing declaration exited with %d, stderr: %s", code, stderr.String())
+	}
+	stderr.Reset()
+	values["PR_BODY"] += "\nLocal-Checks: make ci @ " + head
+	if code := run(nil, mapEnv(values), &stderr); code != 0 {
+		t.Fatalf("current declaration exited with %d, stderr: %s", code, stderr.String())
+	}
+}
+
+func TestRunLocalChecksPreservesTrustedReleaseExemption(t *testing.T) {
+	var stderr bytes.Buffer
+	values := map[string]string{
+		"PR_TITLE":               "chore(main): release 1.9.0",
+		"PR_HEAD_REF":            "release-please--branches--main",
+		"PR_HEAD_REPO_FULL_NAME": "ben-ranford/lopper",
+		"REPOSITORY_FULL_NAME":   "ben-ranford/lopper",
+		"PR_HEAD_SHA":            "00000000000000000000000000000000000000ab",
+		"PR_BODY":                "Generated changelog",
+	}
+	if code := run(nil, mapEnv(values), &stderr); code != 0 {
+		t.Fatalf("trusted release exited with %d, stderr: %s", code, stderr.String())
+	}
+}
+
 func TestRunAcceptsBodyFile(t *testing.T) {
 	bodyFile := filepath.Join(t.TempDir(), "body.md")
 	if err := os.WriteFile(bodyFile, []byte(validBody()), 0o600); err != nil {

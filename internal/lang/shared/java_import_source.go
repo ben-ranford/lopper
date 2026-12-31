@@ -3,6 +3,8 @@ package shared
 import (
 	"bytes"
 	"strconv"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 type javaImportOffset struct {
@@ -10,8 +12,12 @@ type javaImportOffset struct {
 	displacement int
 }
 
-// Java translates eligible Unicode escapes before recognizing comments or literals.
 func javaImportLexicalSource(raw []byte) ([]byte, []javaImportOffset) {
+	return translateJavaImportSource(raw, false)
+}
+
+// Java translates eligible Unicode escapes before recognizing comments or literals.
+func translateJavaImportSource(raw []byte, decodeNonASCII bool) ([]byte, []javaImportOffset) {
 	if !bytes.Contains(raw, []byte(`\u`)) {
 		return raw, nil
 	}
@@ -28,7 +34,7 @@ func javaImportLexicalSource(raw []byte) ([]byte, []javaImportOffset) {
 				code = make([]byte, 0, len(raw))
 			}
 			code = append(code, raw[start:index]...)
-			code = append(code, value)
+			code, end = appendJavaImportEscape(code, raw, value, end, decodeNonASCII)
 			start = end
 			offsets = append(offsets, javaImportOffset{codeIndex: len(code), displacement: end - len(code)})
 		}
@@ -41,9 +47,23 @@ func javaImportLexicalSource(raw []byte) ([]byte, []javaImportOffset) {
 	return append(code, raw[start:]...), offsets
 }
 
-func javaImportCodeUnit(content []byte, index int, eligible bool) (byte, int) {
+func appendJavaImportEscape(code, raw []byte, value rune, end int, decodeNonASCII bool) ([]byte, int) {
+	// The position-preserving mask needs only ASCII delimiters.
+	if !decodeNonASCII && value >= utf8.RuneSelf {
+		return append(code, 0), end
+	}
+	if utf16.IsSurrogate(value) && end < len(raw) {
+		low, next := javaImportCodeUnit(raw, end, true)
+		if combined := utf16.DecodeRune(value, low); combined != utf8.RuneError {
+			value, end = combined, next
+		}
+	}
+	return utf8.AppendRune(code, value), end
+}
+
+func javaImportCodeUnit(content []byte, index int, eligible bool) (rune, int) {
 	if !eligible || !hasBytePrefix(content, index, '\\', 'u') {
-		return content[index], index + 1
+		return rune(content[index]), index + 1
 	}
 
 	digits := index + 2
@@ -51,16 +71,12 @@ func javaImportCodeUnit(content []byte, index int, eligible bool) (byte, int) {
 		digits++
 	}
 	if len(content)-digits < 4 {
-		return content[index], index + 1
+		return rune(content[index]), index + 1
 	}
 	end := digits + 4
 	value, err := strconv.ParseUint(string(content[digits:end]), 16, 16)
 	if err != nil {
-		return content[index], index + 1
+		return rune(content[index]), index + 1
 	}
-	if value > 127 {
-		// Non-ASCII units cannot be delimiters in this lexical view.
-		return 0, end
-	}
-	return byte(value), end
+	return rune(value), end
 }

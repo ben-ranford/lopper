@@ -12,7 +12,7 @@ import (
 )
 
 func TestReleaseSonarEvidence(t *testing.T) {
-	successes := []string{"success", "analysis-delayed", "analysis-empty-delayed", "ce-main-success", "ce-pr-failed", "ce-pr-canceled", "ce-other-branch-failed", "ce-other-branch-canceled", "activity-old-failure", "activity-pr-failure", "activity-pr-canceled", "activity-other-branch-failed", "activity-other-branch-canceled", "historical", "next-page"}
+	successes := []string{"success", "analysis-delayed", "analysis-empty-delayed", "ce-main-success", "ce-pr-failed", "ce-pr-canceled", "ce-other-branch-failed", "ce-other-branch-canceled", "activity-old-failure", "activity-pr-failure", "activity-pr-canceled", "activity-other-branch-failed", "activity-other-branch-canceled", "historical", "history-rollover", "next-page"}
 	for _, scenario := range []string{
 		"success", "ce-main-success", "ce-pr-failed", "ce-pr-canceled", "ce-other-branch-failed", "ce-other-branch-canceled",
 		"analysis-delayed", "analysis-empty-delayed", "analysis-never-ready",
@@ -24,7 +24,7 @@ func TestReleaseSonarEvidence(t *testing.T) {
 		"missing", "stale", "moving", "failed", "pending", "cancelled", "timeout", "api-error", "issues", "accepted", "false-positive", "dispositions-api-error", "dispositions-malformed", "hotspots", "gate-failed", "malformed", "invalid-sha",
 		"hotspots-reviewed-safe", "hotspots-reviewed-fixed", "hotspots-missing-total", "hotspots-missing-items", "hotspots-api-error",
 		"gate-ignored", "gate-ignored-missing", "gate-ignored-null", "gate-ignored-string",
-		"historical", "next-page", "history-missing", "history-issues", "history-accepted", "history-false-positive", "history-missing-disposition", "history-hotspots", "history-wrong-date", "history-api-error", "history-current-issues", "history-current-accepted", "history-current-false-positive", "history-current-hotspots", "history-gate-failed", "history-moving",
+		"historical", "history-rollover", "next-page", "history-missing", "history-issues", "history-accepted", "history-false-positive", "history-missing-disposition", "history-hotspots", "history-wrong-date", "history-api-error", "history-current-issues", "history-current-accepted", "history-current-false-positive", "history-current-hotspots", "history-gate-failed", "history-moving",
 		"history-current-hotspots-reviewed-safe", "history-gate-ignored",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -33,6 +33,8 @@ func TestReleaseSonarEvidence(t *testing.T) {
 			mock := `#!/usr/bin/env bash
 set -eu
 if [[ "$*" != *'ce/activity?'* && "$*" == *'--user'* ]]; then exit 24; fi
+analysis_date=2026-09-23T00:00:00+0000
+if [[ "$SCENARIO" == history-rollover ]]; then analysis_date=2026-09-23T23:59:59+0000; fi
 case "$*" in
  *ce/activity*)
   [[ "$*" == *'--user test-sonar-token:'* ]] || exit 24
@@ -82,7 +84,7 @@ case "$*" in
     latest=newer
     if [[ "$SCENARIO" == history-moving && -f "$STATE" ]]; then latest=changed; fi
     touch "$STATE"
-    printf '{"analyses":[{"key":"%s","revision":"newer"},{"key":"analysis","revision":"%s","date":"2026-09-23T00:00:00+0000"}]}' "$latest" "$SOURCE_SHA" ;;
+    printf '{"analyses":[{"key":"%s","revision":"newer"},{"key":"analysis","revision":"%s","date":"%s"}]}' "$latest" "$SOURCE_SHA" "$analysis_date" ;;
    next-page)
     if [[ "$*" == *'&p=1'* ]]; then
       echo '{"paging":{"total":501},"analyses":[{"key":"newer","revision":"newer"}]}'
@@ -103,13 +105,15 @@ case "$*" in
   esac ;;
  *measures/search_history*)
   case "$SCENARIO" in
-   historical|history-*)
-    [[ "$*" == *'&to=2026-09-23T00%3A00%3A01Z&'* ]] || { echo "exclusive upper bound does not include the exact analysis timestamp: $*" >&2; exit 23; } ;;
+   history-rollover) bounds='&from=2026-09-23T23%3A59%3A59%2B0000&to=2026-09-24T00%3A00%3A00%2B0000&' ;;
+   historical|history-*|next-page) bounds='&from=2026-09-23T00%3A00%3A00%2B0000&to=2026-09-23T00%3A00%3A01%2B0000&' ;;
+   *) exit 23 ;;
   esac
+  [[ "$*" == *"$bounds"* ]] || { echo "expected encoded historical bounds $bounds in: $*" >&2; exit 23; }
   [[ "$SCENARIO" != history-api-error ]] || exit 22
   [[ "$SCENARIO" != history-missing ]] || { echo '{"measures":[]}'; exit; }
   [[ "$*" == *'metrics=violations,accepted_issues,false_positive_issues,security_hotspots&'* ]] || exit 23
-  issues=0; accepted=0; false_positive=0; hotspots=0; date=2026-09-23T00:00:00+0000
+  issues=0; accepted=0; false_positive=0; hotspots=0; date=$analysis_date
   [[ "$SCENARIO" != history-issues ]] || issues=1
   [[ "$SCENARIO" != history-accepted ]] || accepted=1
   [[ "$SCENARIO" != history-false-positive ]] || false_positive=1

@@ -577,15 +577,17 @@ func TestParsePHPImportsBoundsMalformedUseScan(t *testing.T) {
 	for i := 0; i < 2500; i++ {
 		content.WriteString("use Vendor\\Package\\Missing")
 	}
-	content.WriteString("\nuse Vendor\\Package\\Client;\n")
+	content.WriteByte('\n')
+	nextUse := content.Len()
+	content.WriteString("use Vendor\\Package\\Client;\n")
 
-	start := time.Now()
-	parsed := parsePHPImports([]byte(content.String()), "malformed-use.php", resolver)
-	elapsed := time.Since(start)
-
-	if elapsed > time.Second {
-		t.Fatalf("expected malformed use scan to stay bounded, took %s", elapsed)
+	text := content.String()
+	_, resume, valid := scanPHPUseStatementAt(text, len(helpersPHPHeader))
+	if valid || resume != nextUse {
+		t.Fatalf("expected malformed use scan to resume at the next declaration (%d), got offset %d, valid=%t", nextUse, resume, valid)
 	}
+
+	parsed := parsePHPImports([]byte(text), "malformed-use.php", resolver)
 	if parsed.unresolvedCount != 0 {
 		t.Fatalf(helpersUnexpectedUnresolvedFmt, parsed.unresolvedCount)
 	}

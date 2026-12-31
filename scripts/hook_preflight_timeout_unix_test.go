@@ -184,6 +184,15 @@ run_preflight_git "$1" "$2" "$3"
 }
 
 func TestHookPreflightInterruptDuringOwnershipCmpCleansAnchor(t *testing.T) {
+	assertHookPreflightOwnershipInterruptCleansAnchor(t, false)
+}
+
+func TestHookPreflightRepeatedOwnershipInterruptCleansAnchor(t *testing.T) {
+	assertHookPreflightOwnershipInterruptCleansAnchor(t, true)
+}
+
+func assertHookPreflightOwnershipInterruptCleansAnchor(t *testing.T, repeatInterrupt bool) {
+	t.Helper()
 	tmp := t.TempDir()
 	stateDir := filepath.Join(tmp, "state")
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
@@ -197,7 +206,7 @@ func TestHookPreflightInterruptDuringOwnershipCmpCleansAnchor(t *testing.T) {
 	anchorFile := filepath.Join(tmp, "anchor-pid")
 	runnerFile := filepath.Join(tmp, "runner-pid")
 	cmpPIDFile := filepath.Join(tmp, "cmp-pid")
-	installHookPreflightInterruptShims(t, binDir, entered, anchorFile, runnerFile, cmpPIDFile)
+	installHookPreflightInterruptShims(t, binDir, entered, anchorFile, runnerFile, cmpPIDFile, repeatInterrupt)
 	registerHookPreflightInterruptCleanup(t, stateDir, anchorFile)
 	cmd := exec.Command("sh", "-c", `. ./hook-config-preflight.sh
 trap cleanup_preflight_git EXIT
@@ -215,20 +224,40 @@ run_preflight_git sh -c ':'`, "sh")
 	}
 	done := make(chan error, 1)
 	go func() { done <- errors.Join(cmd.Wait(), outputFile.Close()) }()
-	waitForHookPreflightCmp(t, entered, done, cmd, filepath.Join(tmp, "output"))
+	waitForHookPreflightWitness(t, entered, "ownership comparison", done, cmd, filepath.Join(tmp, "output"))
 	interruptHookPreflightPIDs(t, runnerFile, cmpPIDFile)
 	awaitHookPreflightCancellation(t, done, cmd)
 	assertHookPreflightStateRemoved(t, stateDir)
 	assertHookPreflightAnchorStopped(t, anchorFile)
 }
 
-func installHookPreflightInterruptShims(t *testing.T, binDir, entered, anchorFile, runnerFile, cmpPIDFile string) {
+func installHookPreflightInterruptShims(t *testing.T, binDir, entered, anchorFile, runnerFile, cmpPIDFile string, repeatInterrupt bool) {
 	t.Helper()
 	cmpPath, err := exec.LookPath("cmp")
 	if err != nil {
 		t.Fatal(err)
 	}
-	shim := fmt.Sprintf("#!/bin/sh\ncase \"$2\" in */running-jobs) if [ -f \"${2%%/running-jobs}/result\" ] && [ ! -f %s ]; then cat \"$2\" >%s; printf '%%s\\n' \"$$\" >%s; : >%s; exec sleep 60; fi ;; esac\nexec %s \"$@\"\n", shellQuote(entered), shellQuote(anchorFile), shellQuote(cmpPIDFile), shellQuote(entered), shellQuote(cmpPath))
+	retryAction := ":"
+	if repeatInterrupt {
+		// Model the second termination at the same external comparison. The
+		// first real signal already set the supervisor cancellation trap.
+		retryAction = "exit 143"
+	}
+	shim := fmt.Sprintf(`#!/bin/sh
+case "$2" in
+	*/running-jobs) if [ -f "${2%%/running-jobs}/result" ]; then
+		if [ -f %s ]; then %s; fi
+		if [ ! -f %s ]; then
+			cat "$2" >%s
+			printf '%%s\n' "$$" >%s
+			: >%s
+			exec sleep 60
+		fi
+	fi ;;
+esac
+exec %s "$@"
+`, shellQuote(entered), retryAction, shellQuote(entered), shellQuote(anchorFile), shellQuote(cmpPIDFile),
+		shellQuote(entered), shellQuote(cmpPath))
 	writeFileMode(t, filepath.Join(binDir, "cmp"), shim, 0o755)
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
@@ -277,7 +306,7 @@ func killRecordedGroups(t *testing.T, data []byte, seen map[int]bool) {
 	}
 }
 
-func waitForHookPreflightCmp(t *testing.T, entered string, done <-chan error, cmd *exec.Cmd, outputPath string) {
+func waitForHookPreflightWitness(t *testing.T, entered, phase string, done <-chan error, cmd *exec.Cmd, outputPath string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -286,7 +315,7 @@ func waitForHookPreflightCmp(t *testing.T, entered string, done <-chan error, cm
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("preflight exited before cmp blocked: %v", err)
+			t.Fatalf("preflight exited before %s: %v", phase, err)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -301,7 +330,7 @@ func waitForHookPreflightCmp(t *testing.T, entered string, done <-chan error, cm
 	if err != nil {
 		t.Errorf("read harness output: %v", err)
 	}
-	t.Fatalf("ownership cmp did not block: %s", data)
+	t.Fatalf("preflight did not reach %s: %s", phase, data)
 }
 
 func interruptHookPreflightPIDs(t *testing.T, paths ...string) {

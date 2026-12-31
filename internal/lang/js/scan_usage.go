@@ -6,58 +6,84 @@ import (
 	"github.com/ben-ranford/lopper/internal/report"
 )
 
-func collectIdentifierUsage(tree *sitter.Tree, content []byte) map[string]int {
-	counts, _ := collectFileIdentifierUsage(tree, content, nil)
-	return counts
+type importBindingUsage struct {
+	direct      int
+	namedObject int
+	namespace   map[string]int
 }
 
-func collectFileIdentifierUsage(tree *sitter.Tree, content []byte, imports []ImportBinding) (map[string]int, map[report.Location]int) {
-	counts := make(map[string]int)
-	namedImportUsageByLocation := make(map[report.Location]int)
-	moduleNames := uniqueModuleNamedImports(imports)
-	root := tree.RootNode()
-	walkNode(root, func(node *sitter.Node) {
-		if node.Type() != "identifier" {
-			return
-		}
-		name := nodeText(node, content)
-		if name == "" {
-			return
-		}
-		if isIdentifierUsage(node) {
-			counts[name]++
-			return
-		}
-		location := moduleNames[name]
-		if location.Line > 0 && ((isStaticObjectDestructureValueUsage(node) && isDirectModuleScope(node)) || isNamedObjectUsage(node)) {
-			namedImportUsageByLocation[location]++
+func collectIdentifierUsage(tree *sitter.Tree, content []byte) map[string]int {
+	file := FileScan{IdentifierUsage: make(map[string]int)}
+	walkNode(tree.RootNode(), func(node *sitter.Node) {
+		if node.Type() == "identifier" {
+			file.recordIdentifierUsage(node, content, nil)
 		}
 	})
-
-	return counts, namedImportUsageByLocation
+	return file.IdentifierUsage
 }
 
-func uniqueModuleNamedImports(imports []ImportBinding) map[string]report.Location {
-	names := make(map[string]report.Location)
-	for _, imported := range imports {
-		if !imported.moduleScope {
-			continue
+func collectImportUsage(tree *sitter.Tree, content []byte, file *FileScan) {
+	file.IdentifierUsage = make(map[string]int)
+	file.NamespaceUsage = make(map[string]map[string]int)
+	file.importUsageByLocation = make(map[report.Location]importBindingUsage)
+
+	root := tree.RootNode()
+	scopes := indexImportScopes(root, content, file.Imports)
+	active := make(activeImportBindings)
+	var references []NamespaceReference
+	walkImportScopes(root, scopes, active, func(node *sitter.Node) {
+		if node.Type() == "identifier" {
+			file.recordIdentifierUsage(node, content, active)
 		}
-		location := imported.Location
-		if _, seen := names[imported.LocalName]; seen {
-			location = report.Location{}
+		references = references[:0]
+		addNamespaceReferences(node, content, &references)
+		for _, ref := range references {
+			file.recordNamespaceUsage(ref, active.lookup(ref.Local, node))
 		}
-		names[imported.LocalName] = location
+	})
+}
+
+func (f *FileScan) recordIdentifierUsage(node *sitter.Node, content []byte, active activeImportBindings) {
+	name := nodeText(node, content)
+	if name == "" {
+		return
 	}
-	return names
+	direct := isIdentifierUsage(node)
+	if direct {
+		f.IdentifierUsage[name]++
+	}
+	binding := active.lookup(name, node)
+	if binding == nil {
+		return
+	}
+	usage := f.importUsageByLocation[binding.Location]
+	switch {
+	case direct:
+		usage.direct++
+	case binding.moduleScope && (isStaticObjectDestructureValueUsage(node) || isMemberObjectIdentifier(node)):
+		usage.namedObject++
+	default:
+		return
+	}
+	f.importUsageByLocation[binding.Location] = usage
 }
 
-// Only claim a binding when both its declaration and use are in direct module scope.
+func (f *FileScan) recordNamespaceUsage(ref NamespaceReference, binding *ImportBinding) {
+	addNamespaceUsage(f.NamespaceUsage, ref)
+	if binding == nil || binding.Kind == ImportNamed {
+		return
+	}
+	usage := f.importUsageByLocation[binding.Location]
+	if usage.namespace == nil {
+		usage.namespace = make(map[string]int)
+	}
+	usage.namespace[ref.Property] += ref.Count
+	f.importUsageByLocation[binding.Location] = usage
+}
+
+// Keep static object and member use attribution to named bindings declared in
+// direct module scope, including the supported CommonJS declaration forms.
 func isDirectModuleScope(node *sitter.Node) bool {
-	return hasDirectModuleScope(node, false)
-}
-
-func hasDirectModuleScope(node *sitter.Node, allowExpressionContainers bool) bool {
 	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
 		switch parent.Type() {
 		case "program":
@@ -67,13 +93,6 @@ func hasDirectModuleScope(node *sitter.Node, allowExpressionContainers bool) boo
 			"variable_declaration", "export_statement", "assignment_expression",
 			"parenthesized_expression", "expression_statement", "call_expression", "arguments":
 			continue
-		case "member_expression", "subscript_expression", "binary_expression", "ternary_expression",
-			"if_statement", "else_clause", "unary_expression", "update_expression", "await_expression",
-			"new_expression", "sequence_expression", "array", "object", "pair", "spread_element",
-			"template_string", "template_substitution":
-			if !allowExpressionContainers {
-				return false
-			}
 		default:
 			return false
 		}
@@ -81,26 +100,22 @@ func hasDirectModuleScope(node *sitter.Node, allowExpressionContainers bool) boo
 	return false
 }
 
-func isNamedObjectUsage(node *sitter.Node) bool {
+func isMemberObjectIdentifier(node *sitter.Node) bool {
 	parent := node.Parent()
 	if parent == nil || (parent.Type() != "member_expression" && parent.Type() != "subscript_expression") {
 		return false
 	}
 	object := parent.ChildByFieldName("object")
-	return object != nil && object.ID() == node.ID() && hasDirectModuleScope(parent, true)
+	return object != nil && object.ID() == node.ID()
 }
 
-func collectNamespaceUsage(tree *sitter.Tree, content []byte) map[string]map[string]int {
-	counts := make(map[string]map[string]int)
-	for _, ref := range collectNamespaceReferences(tree, content) {
-		entry, ok := counts[ref.Local]
-		if !ok {
-			entry = make(map[string]int)
-			counts[ref.Local] = entry
-		}
-		entry[ref.Property] += ref.Count
+func addNamespaceUsage(counts map[string]map[string]int, ref NamespaceReference) {
+	entry := counts[ref.Local]
+	if entry == nil {
+		entry = make(map[string]int)
+		counts[ref.Local] = entry
 	}
-	return counts
+	entry[ref.Property] += ref.Count
 }
 
 func isIdentifierUsage(node *sitter.Node) bool {
@@ -118,14 +133,17 @@ func isIdentifierUsage(node *sitter.Node) bool {
 	case "variable_declarator", "function_declaration", "class_declaration":
 		nameNode := parent.ChildByFieldName("name")
 		return nameNode == nil || nameNode.ID() != node.ID()
-	case "formal_parameters", "required_parameter", "optional_parameter", "rest_parameter":
+	case "catch_clause":
+		parameter := parent.ChildByFieldName("parameter")
+		return parameter == nil || parameter.ID() != node.ID()
+	case "required_parameter", "optional_parameter":
+		value := parent.ChildByFieldName("value")
+		return value != nil && value.ID() == node.ID()
+	case "formal_parameters", "rest_parameter":
 		return false
 	case "shorthand_property_identifier_pattern", "property_identifier":
 		return false
-	case "pair_pattern":
-		key := parent.ChildByFieldName("key")
-		return key == nil || key.ID() != node.ID()
-	case "object_pattern", "array_pattern":
+	case "pair_pattern", "object_pattern", "array_pattern":
 		return false
 	case "member_expression", "subscript_expression":
 		// The object side (e.g. `util` in `util.map`) is tracked via namespace

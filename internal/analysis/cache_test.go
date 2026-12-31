@@ -283,8 +283,8 @@ func TestAnalysisCachePreservesReportUsageIncomplete(t *testing.T) {
 }
 
 func TestAnalysisCacheIgnoresLegacySchemaEntries(t *testing.T) {
-	// JavaScript workspace catalog coverage gaps first appeared in schema v9.
-	for _, version := range []string{"v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8"} {
+	// Reports through v9 predate binding-aware JavaScript usage counts.
+	for _, version := range []string{"v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"} {
 		t.Run(version, func(t *testing.T) {
 			checkLegacySchemaCacheMiss(t, version)
 		})

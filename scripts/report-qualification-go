@@ -1,0 +1,3 @@
+#!/bin/sh
+# The protected controller is the only caller of this Go launcher.
+exec /usr/bin/python3 -I -B /controller/scripts/report_qualification_sandbox.py "$@"

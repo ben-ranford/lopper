@@ -3924,8 +3924,8 @@ func TestMakefileBenchGateUsesDefaultEnforcementOnlyWhenUnset(t *testing.T) {
 func TestGoToolchainPinsAvoidKnownVulnerableRelease(t *testing.T) {
 	t.Parallel()
 
-	// GO-2026-6859 is fixed in Go 1.27.4. Go 1.27.3 and the older 1.26 floor are below it.
-	securityFloor := [3]int{1, 27, 4}
+	// Go 1.27.5 fixes GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+	securityFloor := [3]int{1, 27, 5}
 	type toolchainPin struct {
 		name    string
 		content string
@@ -3935,6 +3935,7 @@ func TestGoToolchainPinsAvoidKnownVulnerableRelease(t *testing.T) {
 		{name: "go.mod", content: readConfig(t, "go.mod"), pattern: `(?m)^go (\d+)\.(\d+)\.(\d+)$`},
 		{name: "Makefile", content: readConfig(t, "Makefile"), pattern: `(?m)^GO_TOOLCHAIN \?= go(\d+)\.(\d+)\.(\d+)$`},
 		{name: "bench-gate", content: readConfig(t, "scripts/bench-gate.sh"), pattern: `(?m)^\s*GO_TOOLCHAIN="go(\d+)\.(\d+)\.(\d+)"$`},
+		{name: "Docker builder", content: readConfig(t, "Dockerfile"), pattern: `(?m)^FROM golang:(\d+)\.(\d+)\.(\d+)-alpine AS build$`},
 	}
 
 	var expected [3]int
@@ -5079,17 +5080,17 @@ func TestMakefileLockfiledriftHeadContract(t *testing.T) {
 
 	for name, want := range map[string][]string{
 		"test-lockfiledrift-head": {
-			`$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
+			`$(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
 		},
 		"test-leaks-lockfiledrift-head": {
-			`GOLEAK=1 $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
+			`GOLEAK=1 $(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
 		},
 		"test-race-lockfiledrift-head": {
-			`$(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -race -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
+			`$(GO_TEST) -race -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)`,
 		},
 		"cov-lockfiledrift-head": {
 			`mkdir -p $$(dirname "$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)")`,
-			`GOFLAGS=-buildvcs=false $(GO_CMD) test $(GO_TEST_LDFLAGS_ARGS) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE) -covermode=atomic -coverprofile="$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)"`,
+			`GOFLAGS=-buildvcs=false $(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE) -covermode=atomic -coverprofile="$(COVERAGE_LOCKFILEDRIFT_HEAD_FILE)"`,
 		},
 	} {
 		targetPattern := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + `:\n(?:\t.*\n)+`)

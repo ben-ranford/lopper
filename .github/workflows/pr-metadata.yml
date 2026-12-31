@@ -11,6 +11,10 @@ on:
       - labeled
       - unlabeled
 
+concurrency:
+  group: pr-metadata-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 # Jobs declare their own token permissions. Keep this default empty so a
 # new job cannot inherit a broader repository token.
 permissions: {}
@@ -33,8 +37,12 @@ jobs:
               core.setFailed('Pull requests must have at least one label.');
             }
 
-      - name: Checkout
+      - name: Checkout PR metadata policy from the base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -67,10 +75,18 @@ jobs:
             core.exportVariable('REPO_SQUASH_MERGE_COMMIT_TITLE', String(firstDefined(repo.squash_merge_commit_title, repo.squashMergeCommitTitle, eventRepo.squash_merge_commit_title, eventRepo.squashMergeCommitTitle, 'PR_TITLE')));
 
       - name: Validate PR title and template
+        shell: bash
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REPO_FULL_NAME: ${{ github.event.pull_request.head.repo.full_name }}
           PR_REGRESSION_EXEMPT_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'regression-exempt') }}
           REPOSITORY_FULL_NAME: ${{ github.repository }}
-        run: go run ./tools/prcheck --check-repo-policy --title "$PR_TITLE" --head-ref "$PR_HEAD_REF" --head-repo-full-name "$PR_HEAD_REPO_FULL_NAME" --repo-full-name "$REPOSITORY_FULL_NAME" --body-file "$PR_BODY_FILE" --regression-exempt-label "$PR_REGRESSION_EXEMPT_LABEL"
+        # The protected base gains declaration validation when this policy lands.
+        run: |
+          if [[ ! "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "GitHub must provide a full lowercase pull request head SHA." >&2
+            exit 1
+          fi
+          go run ./tools/prcheck --check-repo-policy --title "$PR_TITLE" --head-ref "$PR_HEAD_REF" --head-repo-full-name "$PR_HEAD_REPO_FULL_NAME" --repo-full-name "$REPOSITORY_FULL_NAME" --body-file "$PR_BODY_FILE" --regression-exempt-label "$PR_REGRESSION_EXEMPT_LABEL"

@@ -1,0 +1,34 @@
+name: Sync a marked pull request comment
+description: Update the first matching bot comment and remove duplicates
+inputs:
+  pull-number:
+    description: Pull request number in the current repository
+    required: true
+  marker:
+    description: Distinct marker used in the rendered comment
+    required: true
+  body-file:
+    description: UTF-8 file containing the rendered comment, including its marker
+    required: false
+  enabled:
+    description: Set to false to remove all matching comments
+    default: 'true'
+  check-open:
+    description: Recheck the pull request state immediately before each write
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      env:
+        COMMENT_ACTION_PATH: ${{ github.action_path }}
+        COMMENT_PULL_NUMBER: ${{ inputs.pull-number }}
+        COMMENT_MARKER: ${{ inputs.marker }}
+        COMMENT_BODY_FILE: ${{ inputs.body-file }}
+        COMMENT_ENABLED: ${{ inputs.enabled }}
+        COMMENT_CHECK_OPEN: ${{ inputs.check-open }}
+      with:
+        script: |
+          const path = require('node:path');
+          const { syncComment } = require(path.join(process.env.COMMENT_ACTION_PATH, 'sync.cjs'));
+          await syncComment(github, context.repo, process.env, core.info);

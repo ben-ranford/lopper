@@ -83,6 +83,11 @@ func TestReposFromDashboardConfigRemoteRevisionValidation(t *testing.T) {
 			want: "full 40- or 64-character hex SHA",
 		},
 		{
+			name: "full length non-hex commit",
+			repo: dashboard.ConfigRepo{RepoURL: testHTTPSRepoURL, Commit: strings.Repeat("a", 39) + "g"},
+			want: "full 40- or 64-character hex SHA",
+		},
+		{
 			name: "local path pin",
 			repo: dashboard.ConfigRepo{Path: "./api", Branch: "main"},
 			want: "revision fields require repoUrl",
@@ -891,7 +896,7 @@ func TestDashboardCheckoutHelpers(t *testing.T) {
 	assertPathWithinDir(t, root, filepath.Join(root, "child"), true, "expected child directory to be within cache root")
 	assertPathWithinDir(t, root, root, true, "expected cache root to be within itself")
 	assertPathWithinDir(t, "relative", filepath.Join(root, "child"), false, "expected mixed relative and absolute paths to be rejected")
-	if _, err := dashboardCheckoutPath("relative", spec, dashboard.RepoRevision{}); err == nil || !strings.Contains(err.Error(), "absolute") {
+	if _, err := dashboardCheckoutPath("relative", spec, dashboard.RepoRevision{}, false); err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("expected relative checkout root error, got %v", err)
 	}
 
@@ -1060,7 +1065,7 @@ func mustDashboardCheckoutPath(t *testing.T, cacheRoot string, spec dashboardRep
 	if len(revision) > 0 {
 		resolvedRevision = revision[0]
 	}
-	checkoutPath, err := dashboardCheckoutPath(cacheRoot, spec, resolvedRevision)
+	checkoutPath, err := dashboardCheckoutPath(cacheRoot, spec, resolvedRevision, false)
 	if err != nil {
 		t.Fatalf("dashboard checkout path: %v", err)
 	}

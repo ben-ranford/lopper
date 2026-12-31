@@ -645,6 +645,40 @@ func TestResolveCacheOptionsUsesResolvedPath(t *testing.T) {
 	}
 }
 
+func TestAnalysisCacheWritesWithinCheckoutRootWithoutTrustingReads(t *testing.T) {
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(checkout, "packages", "api")
+	if err := os.MkdirAll(pkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(checkout, cacheDirName)
+	request := Request{Cache: &CacheOptions{Enabled: true, ResolvedPath: cachePath, RepositoryWriteRoot: checkout}}
+	entry := cacheEntryDescriptor{KeyDigest: "key", InputDigest: "input"}
+	cache := newAnalysisCache(request, pkg)
+	if err := cache.store(entry, report.Report{RepoPath: pkg}); err != nil {
+		t.Fatalf("write shared checkout cache: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cachePath, cacheKeysDirName, entry.KeyDigest+".json")); err != nil {
+		t.Fatalf("shared checkout cache did not publish a key: %v", err)
+	}
+	reopened := newAnalysisCache(request, pkg)
+	if !reopened.cacheable {
+		t.Fatalf("reopen shared checkout cache for writes: %v", reopened.takeWarnings())
+	}
+	if _, hit, err := reopened.lookup(entry); err != nil || hit {
+		t.Fatalf("repository-local read hit = %v, err = %v", hit, err)
+	}
+	outside := filepath.Join(t.TempDir(), cacheDirName)
+	request.Cache.ResolvedPath = outside
+	if cache := newAnalysisCache(request, pkg); cache.cacheable {
+		t.Fatal("cache outside its configured write boundary was accepted")
+	}
+	assertAnalysisCachePathAbsent(t, outside)
+}
+
 func TestAnalysisCacheDigestSerializationErrors(t *testing.T) {
 	dir := t.TempDir()
 	existingPath := filepath.Join(dir, "cache-input.go")

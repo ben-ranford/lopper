@@ -700,19 +700,7 @@ func addSolutionRoots(repoPath, solutionPath string, roots map[string]struct{}) 
 }
 
 func isRepoBoundedPath(repoPath, candidatePath string) bool {
-	repoAbs, err := filepath.Abs(repoPath)
-	if err != nil {
-		return false
-	}
-	candidateAbs, err := filepath.Abs(candidatePath)
-	if err != nil {
-		return false
-	}
-	relativeToRepo, err := filepath.Rel(repoAbs, candidateAbs)
-	if err != nil {
-		return false
-	}
-	return relativeToRepo != ".." && !strings.HasPrefix(relativeToRepo, ".."+string(filepath.Separator))
+	return shared.IsPathWithin(repoPath, candidatePath)
 }
 
 var (

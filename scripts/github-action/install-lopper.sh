@@ -1,46 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-readonly WINDOWS_OS="windows"
 
-error() {
-  echo "::error::$*" >&2
-}
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+readonly WINDOWS_OS="windows"
 
 warn() {
   echo "::warning::$*" >&2
-}
-
-trim() {
-  local value="${1:-}"
-  value="${value#"${value%%[![:space:]]*}"}"
-  value="${value%"${value##*[![:space:]]}"}"
-  printf '%s' "$value"
-}
-
-lower() {
-  local value="$1"
-  printf '%s' "$value" | tr '[:upper:]' '[:lower:]'
-}
-
-write_output() {
-  local name="$1"
-  local value="$2"
-  if [[ -z "${GITHUB_OUTPUT:-}" ]]; then
-    return
-  fi
-  if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
-    local delimiter="lopper_${name}_EOF"
-    while [[ "$value" == *"$delimiter"* ]]; do
-      delimiter="${delimiter}_x"
-    done
-    {
-      printf '%s<<%s\n' "$name" "$delimiter"
-      printf '%s\n' "$value"
-      printf '%s\n' "$delimiter"
-    } >> "$GITHUB_OUTPUT"
-    return
-  fi
-  printf '%s=%s\n' "$name" "$value" >> "$GITHUB_OUTPUT"
 }
 
 validate_windows_path() {
@@ -360,6 +325,42 @@ detect_arch() {
   esac
 }
 
+extract_windows_zip_with_python() {
+  local python=python3
+  if ! command -v "$python" >/dev/null 2>&1; then
+    python=python
+  fi
+  if ! command -v "$python" >/dev/null 2>&1; then
+    error "Windows ZIP installation requires unzip or Python 3."
+    exit 1
+  fi
+  # Git for Windows does not always ship unzip. Only write the four expected
+  # files, using destinations derived from the validated release name.
+  if ! "$python" -I -S -B - "$archive_path" "$work_dir" "${archive_name%.zip}" <<'PYTHON'
+import pathlib
+import shutil
+import sys
+import zipfile
+
+archive, destination, root = sys.argv[1:]
+hooks = ("loader.mjs", "require-hook.cjs", "sitecustomize.py")
+members = [root + "/lopper.exe"] + [root + "/share/lopper/scripts/runtime/" + name for name in hooks]
+with zipfile.ZipFile(archive) as source:
+    names = source.namelist()
+    if any(names.count(name) != 1 for name in members):
+        sys.exit("Missing or duplicate Windows release file")
+    for name in members:
+        target = pathlib.Path(destination, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with source.open(name) as reader, target.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+PYTHON
+  then
+    error "Downloaded ZIP must contain exactly one lopper.exe and each required runtime hook."
+    exit 1
+  fi
+}
+
 tag="$(resolve_requested_tag)"
 validate_tag "$tag"
 
@@ -427,7 +428,9 @@ curl_with_token -fsSL "$download_url" -o "$archive_path"
 if [[ "$checksum_state" == present ]]; then
   verify_release_archive "$checksums_path" "$archive_name" "$archive_path"
 fi
-if [[ "$goos" == "$WINDOWS_OS" ]]; then
+if [[ "$goos" == "$WINDOWS_OS" ]] && ! command -v unzip >/dev/null 2>&1; then
+  extract_windows_zip_with_python
+elif [[ "$goos" == "$WINDOWS_OS" ]]; then
   zip_member="${archive_name%.zip}/${binary_name}"
   share_prefix="${archive_name%.zip}/share/lopper/"
   loader_member="${share_prefix}scripts/runtime/loader.mjs"

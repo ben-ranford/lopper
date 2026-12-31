@@ -177,24 +177,25 @@ func assertTrustedWindowsProviderJob(t *testing.T, workflow workflowConfig, job 
 		"Verify restricted regression proof runtime", "Write PR body for native action proof",
 		"Prove native Windows regression tests for fix PRs")
 	bootstrapGo := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Setup Go")
-	if bootstrapGo.With["go-version"] != "1.27.4" || bootstrapGo.With["go-version-file"] != "" || bootstrapGo.With["check-latest"] != "false" {
+	if bootstrapGo.With["go-version"] != "1.27.5" || bootstrapGo.With["go-version-file"] != "" || bootstrapGo.With["check-latest"] != "false" {
 		t.Fatal("trusted bootstrap Go must be fixed independently of candidate go.mod")
 	}
 	trustedCheckout := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Checkout trusted Python provider O")
-	if trustedCheckout.With["ref"] != "51afd4c7f96a3b07ea865517cb2fd63a94c71eaf" || trustedCheckout.With["persist-credentials"] != "false" {
+	if trustedCheckout.With["ref"] != "b219cf67285ffbd8a9fe14ec0950b4eba49ed40c" || trustedCheckout.With["persist-credentials"] != "false" {
 		t.Fatal("provider checkout must bind the reviewed trusted O commit without persisted credentials")
 	}
 	setupPython := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Setup trusted cached Python")
-	if setupPython.Uses != "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97" || setupPython.With["python-version"] != "3.15.2" || setupPython.With["architecture"] != "x64" || setupPython.With["check-latest"] != "false" || setupPython.With["update-environment"] != "false" {
+	if setupPython.Uses != "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97" || setupPython.With["python-version"] != "3.15.3" || setupPython.With["architecture"] != "x64" || setupPython.With["check-latest"] != "false" || setupPython.With["update-environment"] != "false" {
 		t.Fatal("setup-python must use the pinned CPython x64 cache without latest lookup or environment mutation")
 	}
-	assertTrustedProviderPreflight(t, workflow)
+	assertTrustedProviderPreflight(t, workflow, bootstrapGo.With["go-version"])
 }
 
-func assertTrustedProviderPreflight(t *testing.T, workflow workflowConfig) {
+func assertTrustedProviderPreflight(t *testing.T, workflow workflowConfig, goVersion string) {
 	t.Helper()
 	preflight := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Authenticate trusted provider and preflight Python cache")
-	if !strings.Contains(preflight.Run, "rev-parse 'HEAD^{tree}'") || !strings.Contains(preflight.Run, "tools/proofpython") || !strings.Contains(preflight.Run, "go version go1.27.4 windows/amd64") {
+	goIdentity := "'go version go" + goVersion + " windows/amd64'"
+	if !strings.Contains(preflight.Run, "rev-parse 'HEAD^{tree}'") || !strings.Contains(preflight.Run, "tools/proofpython") || !strings.Contains(preflight.Run, "$goVersion -cne "+goIdentity) {
 		t.Fatal("trusted provider commit/tree authentication must precede setup-python")
 	}
 	provision := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", "Verify completed Python cache and provision provider")
@@ -203,6 +204,7 @@ func assertTrustedProviderPreflight(t *testing.T, workflow workflowConfig) {
 	assertWorkflowStepRunContainsAll(t, provision, "completed Python cache", []string{
 		"Join-Path $env:RUNNER_TOOL_CACHE 'Python/" + version + "/x64'",
 		"$pythonVersion -cne 'Python " + version + "'",
+		"$bootstrapGoVersion -cne " + goIdentity,
 		"Completed official CPython cache entry is unavailable",
 	})
 	checkout := trustedProviderCheckoutCommand
@@ -467,4 +469,26 @@ func TestCIRejectsRemovedTrustedNativeWindowsProviderAuthCalls(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestWindowsProviderRequiresCompletedCacheBeforeSetupPython(t *testing.T) {
+	t.Parallel()
+	var workflow workflowConfig
+	readYAMLConfig(t, ".github/workflows/ci.yml", &workflow)
+	job := workflowJobByName(t, workflow.Jobs, "action-windows-provider-proof")
+	const preflight = "Authenticate trusted provider and preflight Python cache"
+	const setup = "Setup trusted cached Python"
+	const provision = "Verify completed Python cache and provision provider"
+	assertWorkflowStepOrder(t, job, preflight, setup, provision)
+	check := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", preflight)
+	action := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", setup)
+	if check.If != "" || check.ContinueOnError || action.If != "" {
+		t.Fatal("a cache failure must stop the job before setup-python")
+	}
+	const invocation = "& $verifier cache $env:RUNNER_TOOL_CACHE ([string]$agentCache)"
+	const checked = invocation + "\n  if ($LASTEXITCODE -ne 0) { throw 'Completed official CPython cache is unavailable before setup-python' }"
+	assertWorkflowMarkerOrder(t, check.Run, "Trusted preflight verifier changed before setup-python", checked)
+	assertWorkflowMarkerOrder(t, check.Run, checked, "preflight_verifier=$verifier")
+	post := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", provision)
+	assertWorkflowMarkerOrder(t, post.Run, "& $verifier @cacheArguments", "$result = & $env:TRUSTED_BOOTSTRAP")
 }

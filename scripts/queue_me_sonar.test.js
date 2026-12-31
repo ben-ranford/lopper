@@ -264,6 +264,22 @@ test('latest attempt takes precedence over an earlier result', async () => {
   await rejectsAudit({ checks: [check(), olderCheck({ started_at: check().started_at, completed_at: check().completed_at })] }, /ambiguous/);
 });
 
+test('a second successful analysis in the same suite needs current publication evidence', async () => {
+  const checks = [olderCheck(), check()];
+  const stale = { ...suite(), updated_at: suite().created_at };
+  await rejectsAudit({ checks, suites: [stale] }, /suite timestamps are inconsistent/);
+
+  const receipt = await harness({ checks, suites: [suite()] }).run({ baseSHA: associatedPull().base.sha });
+  assert.equal(receipt.checkRunId, check().id);
+  assert.equal(receipt.suiteId, suite().id);
+  assert.equal(receipt.analysisDate, analysis().analysisDate);
+});
+
+test('a pending reanalysis holds a retained same-suite success', async () => {
+  const checks = [olderCheck(), { ...check(), status: 'in_progress', conclusion: null, completed_at: null }];
+  await rejectsAudit({ checks }, /check is pending/);
+});
+
 test('a newer suite without a matching run blocks a retained success', async () => {
   await rejectsAudit({ suites: [suite(), { ...suite(), id: 71, created_at: '2026-09-30T15:21:22Z' }] }, /newer or ambiguous/);
 });

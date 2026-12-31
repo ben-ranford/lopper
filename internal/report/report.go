@@ -1,22 +1,18 @@
 package report
 
-import (
-	"errors"
-	"fmt"
-	"strings"
-)
+import "github.com/ben-ranford/lopper/internal/report/render"
 
 type Format string
 
 const (
-	FormatTable     Format = "table"
-	FormatCSV       Format = "csv"
-	FormatJSON      Format = "json"
-	FormatSARIF     Format = "sarif"
-	FormatPRComment Format = "pr-comment"
-	FormatCycloneDX Format = "cyclonedx-json"
-	FormatSPDX      Format = "spdx-json"
-	FormatVEX       Format = "cyclonedx-vex-json"
+	FormatTable     Format = Format(render.FormatTable)
+	FormatCSV       Format = Format(render.FormatCSV)
+	FormatJSON      Format = Format(render.FormatJSON)
+	FormatSARIF     Format = Format(render.FormatSARIF)
+	FormatPRComment Format = Format(render.FormatPRComment)
+	FormatCycloneDX Format = Format(render.FormatCycloneDX)
+	FormatSPDX      Format = Format(render.FormatSPDX)
+	FormatVEX       Format = Format(render.FormatVEX)
 )
 
 const SBOMAttestationExportsPreviewFeature = "sbom-attestation-exports-preview"
@@ -27,27 +23,9 @@ const VulnerabilityExceptionsVEXPreviewFeature = "vulnerability-exceptions-vex-p
 const SPDXSBOMExportPreviewFeature = "spdx-sbom-export-preview"
 const DependencySurfacePRReviewPreviewFeature = "dependency-surface-pr-review-preview"
 
-var ErrUnknownFormat = errors.New("unknown format")
+var ErrUnknownFormat = render.ErrUnknownFormat
 
 func ParseFormat(value string) (Format, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", string(FormatTable):
-		return FormatTable, nil
-	case string(FormatCSV):
-		return FormatCSV, nil
-	case string(FormatJSON):
-		return FormatJSON, nil
-	case string(FormatSARIF):
-		return FormatSARIF, nil
-	case string(FormatPRComment):
-		return FormatPRComment, nil
-	case string(FormatCycloneDX):
-		return FormatCycloneDX, nil
-	case string(FormatSPDX):
-		return FormatSPDX, nil
-	case string(FormatVEX):
-		return FormatVEX, nil
-	default:
-		return "", fmt.Errorf("%w: %s", ErrUnknownFormat, value)
-	}
+	format, err := render.ParseFormat(value)
+	return Format(format), err
 }

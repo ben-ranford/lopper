@@ -15,12 +15,16 @@ Commands and checks run:
 ```bash
 make ci
 make demos-check
-act pull_request -W .github/workflows/ci.yml --job verify
+act pull_request -W .github/workflows/ci.yml --job verify-checks
+act pull_request -W .github/workflows/ci.yml --job verify-tests
 ```
 
 Additional manual validation:
 
 - 
+
+<!-- After make ci passes locally, replace <head SHA> with git rev-parse HEAD. Rerun and update this declaration after each push. Hosted CI still verifies the proposed merge. -->
+Local-Checks: make ci @ <head SHA>
 
 <!-- For fix(...) PRs, add one or more exact lines like `Regression-Test: ./package::TestName`. If no deterministic regression proof is possible, add exactly one line `Regression-Test-Exemption: <reason>` and ask a maintainer to apply the `regression-exempt` label; both the non-empty reason and maintainer-controlled label are required. -->
 

@@ -2,9 +2,10 @@ package app
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/ben-ranford/lopper/internal/safeio"
 )
 
 // dashboardPathWithinRoot applies the same volume-aware containment rule to
@@ -13,11 +14,11 @@ func dashboardPathWithinRoot(rootAbs, targetAbs string) (bool, error) {
 	if dashboardPathsUseDifferentWindowsVolumes(rootAbs, targetAbs) {
 		return false, nil
 	}
-	rel, err := filepath.Rel(rootAbs, targetAbs)
+	within, err := safeio.LexicallyWithinRoot(rootAbs, targetAbs)
 	if err != nil {
 		return false, fmt.Errorf("compute relative dashboard path: %w", err)
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))), nil
+	return within, nil
 }
 
 func dashboardPathWithinDir(rootAbs, targetAbs string) bool {
