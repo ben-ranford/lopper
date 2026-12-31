@@ -3935,6 +3935,7 @@ func TestGoToolchainPinsAvoidKnownVulnerableRelease(t *testing.T) {
 		{name: "go.mod", content: readConfig(t, "go.mod"), pattern: `(?m)^go (\d+)\.(\d+)\.(\d+)$`},
 		{name: "Makefile", content: readConfig(t, "Makefile"), pattern: `(?m)^GO_TOOLCHAIN \?= go(\d+)\.(\d+)\.(\d+)$`},
 		{name: "bench-gate", content: readConfig(t, "scripts/bench-gate.sh"), pattern: `(?m)^\s*GO_TOOLCHAIN="go(\d+)\.(\d+)\.(\d+)"$`},
+		{name: "Docker builder", content: readConfig(t, "Dockerfile"), pattern: `(?m)^FROM golang:(\d+)\.(\d+)\.(\d+)-alpine AS build$`},
 	}
 
 	var expected [3]int

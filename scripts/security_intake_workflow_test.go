@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const codeQLActionRevision = "915412ff23e8b7659517e607487dbeae018f2934"
+const codeQLActionRevision = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"
 
 func TestExistingWorkflowsKeepExplicitJobPermissions(t *testing.T) {
 	t.Parallel()
