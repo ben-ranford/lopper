@@ -208,8 +208,16 @@ function shellFile(path, content) {
 // it. Restrict data masking to direct cat commands without a visible local declaration.
 function auditShellHereDocuments(content, path) {
   const lines = tracker.splitPhysicalLines(content).map((line) => line.replace(/\r$/, ''));
-  const { payload, comments, executable, incomplete } = tracker.scanShellHereDocuments(lines, undefined, path);
+  const operandHashes = new Map();
+  const observe = (index, _line, { regexHashes }, kind) => {
+    if (!kind && regexHashes?.size) operandHashes.set(index, regexHashes);
+  };
+  const { payload, comments, executable, incomplete } = tracker.scanShellHereDocuments(lines, observe, path);
   if (incomplete) hold('unterminated or unsupported heredoc containing audit input');
+  // Keep the supplemental scan conservative outside proven regex operands.
+  for (const [index, hashes] of operandHashes) {
+    if (!payload.has(index)) lines[index] = lines[index].replaceAll('#', (hash, offset) => hashes.has(offset) ? '_' : hash);
+  }
   const ambiguous = [];
   for (const [index, kind] of payload) {
     if (kind === 'ambiguous' && hasSuspectMarker(lines[index])) ambiguous.push(index + 1);
