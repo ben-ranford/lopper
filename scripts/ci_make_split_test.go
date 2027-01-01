@@ -3,6 +3,7 @@ package scripts
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -69,6 +70,90 @@ func TestCIMakePartitionsCannotBeOverridden(t *testing.T) {
 	}
 	if got := makePrerequisites(t, "ci-checks", overrides); strings.Contains(strings.Join(got, " "), "skipped-") {
 		t.Fatalf("ci-checks prerequisites changed through overrides: %q", got)
+	}
+}
+
+func TestRacePackagePlanPreservesAllPackages(t *testing.T) {
+	t.Parallel()
+
+	const packages = "github.com/ben-ranford/lopper/"
+	const fakeGo = `#!/bin/sh
+set -eu
+case "$1" in
+  env) printf '%s\n' arm64 ;;
+  list)
+    if [ "$2" = ./scripts ]; then
+      printf '%s\n' github.com/ben-ranford/lopper/scripts
+    else
+      printf '%s\n' github.com/ben-ranford/lopper/internal/app github.com/ben-ranford/lopper/internal/analysis github.com/ben-ranford/lopper/scripts github.com/ben-ranford/lopper/tools/scripts
+    fi ;;
+  test)
+    printf 'TEST %s\n' "$*"
+    for argument in "$@"; do
+      if [ "$argument" = "${RACE_PLAN_FAIL:-}" ]; then exit 1; fi
+    done ;;
+  *) exit 1 ;;
+esac
+`
+	for _, tc := range []struct {
+		name, goos, fail string
+		want             [][]string
+	}{
+		{name: "macOS", goos: "darwin", want: [][]string{
+			{packages + "internal/analysis", packages + "tools/scripts"},
+			{packages + "scripts"}, {"-tags", "lockfiledrift_head", "./internal/app"},
+		}},
+		{name: "Linux", goos: "linux", want: [][]string{
+			{packages + "internal/analysis", packages + "scripts", packages + "tools/scripts"},
+			{"-tags", "lockfiledrift_head", "./internal/app"},
+		}},
+		{name: "macOS scripts failure", goos: "darwin", fail: packages + "scripts", want: [][]string{
+			{packages + "internal/analysis", packages + "tools/scripts"}, {packages + "scripts"},
+		}},
+		{name: "macOS other failure", goos: "darwin", fail: packages + "internal/analysis", want: [][]string{
+			{packages + "internal/analysis", packages + "tools/scripts"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fakePath := filepath.Join(t.TempDir(), "fake-go.sh")
+			if err := os.WriteFile(fakePath, []byte(fakeGo), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("make", "test-race", "HOST_GOOS="+tc.goos, "GO=sh '"+fakePath+"'")
+			cmd.Dir = repoPath(t, ".")
+			cmd.Env = makeTestEnvironment(map[string]string{"RACE_PLAN_FAIL": tc.fail})
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != (tc.fail != "") {
+				t.Fatalf("make test-race error=%v, expected failure=%v:\n%s", err, tc.fail != "", output)
+			}
+			var got [][]string
+			for _, line := range strings.Split(string(output), "\n") {
+				if !strings.HasPrefix(line, "TEST ") {
+					continue
+				}
+				_, tail, ok := strings.Cut(line, " -race ")
+				if !ok {
+					t.Fatalf("race flags missing: %s", line)
+				}
+				fields := strings.Fields(tail)
+				if !strings.HasPrefix(tail, "-tags ") {
+					if len(fields) == 0 || fields[0] != "-timeout=15m" {
+						t.Fatalf("race timeout changed: %s", line)
+					}
+					fields = fields[1:]
+				}
+				got = append(got, fields)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("race invocations = %q, want %q:\n%s", got, tc.want, output)
+			}
+			for i := range got {
+				if !sameStrings(got[i], tc.want[i]) {
+					t.Fatalf("race invocation %d = %q, want %q:\n%s", i, got[i], tc.want[i], output)
+				}
+			}
+		})
 	}
 }
 
