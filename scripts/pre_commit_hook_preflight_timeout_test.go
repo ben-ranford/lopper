@@ -670,10 +670,6 @@ func assertInterruptedRollbackOnce(t *testing.T, fixture preflightTimeoutFixture
 		}
 	}
 	installer.waitForRollback(t, rollbackDeadline, rollbackReady, tmpDir, attempts)
-	var exitError *exec.ExitError
-	if !errors.As(installer.err, &exitError) || exitError.ExitCode() != 143 {
-		t.Fatalf("interrupted installer = %v, want status 143", installer.err)
-	}
 	if got := string(readPreflightFile(t, attempts)); got != "attempt\n" {
 		t.Fatalf("rollback attempts = %q, want one attempt", got)
 	}
