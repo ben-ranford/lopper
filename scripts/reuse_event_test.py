@@ -956,8 +956,9 @@ class PublicationTests(unittest.TestCase):
                 api = FakeAPI()
                 api.page_responses[PREFIX + "/pulls/12/reviews"] = []
                 changed = policy.changed_policy_paths(forms + (policy_path,))
+                analysis = result_document(list(changed))
                 with self.assertRaisesRegex(event.EventError, "No submitted agent review"):
-                    self.publish(api, SNAPSHOT, result_document(list(changed)), "success", [OWNER])
+                    self.publish(api, SNAPSHOT, analysis, "success", [OWNER])
                 self.assertEqual(api.posts[-1][1]["state"], "failure")
 
     def test_issue_form_exception_does_not_waive_failed_analysis(self):
