@@ -139,7 +139,7 @@ Use these stable names in v1.8 and later. The deprecated compatibility names rem
 | `LOP-FEAT-0019` | `baseline-store-discovery` | `baseline-store-discovery-preview` |
 | `LOP-FEAT-0020` | `vscode-preview-capability-parity` | - |
 
-`LOP-FEAT-0013`, `LOP-FEAT-0015`, and `LOP-FEAT-0017` remain preview and require explicit enablement.
+`LOP-FEAT-0013`, `LOP-FEAT-0015`, and `LOP-FEAT-0017` remain preview. They are enabled by default in rolling builds; dev and release defaults follow the [build channel rules](#build-channels).
 
 ## Preview flags introduced in v1.8.3
 
