@@ -95,10 +95,7 @@ case "$1" in
   *) exit 1 ;;
 esac
 `
-	for _, tc := range []struct {
-		name, goos, fail string
-		want             [][]string
-	}{
+	for _, tc := range []racePackageCase{
 		{name: "macOS", goos: "darwin", want: [][]string{
 			{packages + "internal/analysis", packages + "tools/scripts"},
 			{packages + "scripts"}, {"-tags", "lockfiledrift_head", "./internal/app"},
@@ -116,44 +113,66 @@ esac
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fakePath := filepath.Join(t.TempDir(), "fake-go.sh")
-			if err := os.WriteFile(fakePath, []byte(fakeGo), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("make", "test-race", "HOST_GOOS="+tc.goos, "GO=sh '"+fakePath+"'")
-			cmd.Dir = repoPath(t, ".")
-			cmd.Env = makeTestEnvironment(map[string]string{"RACE_PLAN_FAIL": tc.fail})
-			output, err := cmd.CombinedOutput()
-			if (err != nil) != (tc.fail != "") {
-				t.Fatalf("make test-race error=%v, expected failure=%v:\n%s", err, tc.fail != "", output)
-			}
-			var got [][]string
-			for _, line := range strings.Split(string(output), "\n") {
-				if !strings.HasPrefix(line, "TEST ") {
-					continue
-				}
-				_, tail, ok := strings.Cut(line, " -race ")
-				if !ok {
-					t.Fatalf("race flags missing: %s", line)
-				}
-				fields := strings.Fields(tail)
-				if !strings.HasPrefix(tail, "-tags ") {
-					if len(fields) == 0 || fields[0] != "-timeout=15m" {
-						t.Fatalf("race timeout changed: %s", line)
-					}
-					fields = fields[1:]
-				}
-				got = append(got, fields)
-			}
-			if len(got) != len(tc.want) {
-				t.Fatalf("race invocations = %q, want %q:\n%s", got, tc.want, output)
-			}
-			for i := range got {
-				if !sameStrings(got[i], tc.want[i]) {
-					t.Fatalf("race invocation %d = %q, want %q:\n%s", i, got[i], tc.want[i], output)
-				}
-			}
+			output := racePackagePlanOutput(t, tc, fakeGo)
+			assertRacePackageInvocations(t, output, tc.want)
 		})
+	}
+}
+
+type racePackageCase struct {
+	name, goos, fail string
+	want             [][]string
+}
+
+func racePackagePlanOutput(t *testing.T, tc racePackageCase, fakeGo string) []byte {
+	t.Helper()
+	fakePath := filepath.Join(t.TempDir(), "fake-go.sh")
+	if err := os.WriteFile(fakePath, []byte(fakeGo), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("make", "test-race", "HOST_GOOS="+tc.goos, "GO=sh '"+fakePath+"'")
+	cmd.Dir = repoPath(t, ".")
+	cmd.Env = makeTestEnvironment(map[string]string{"RACE_PLAN_FAIL": tc.fail})
+	output, err := cmd.CombinedOutput()
+	if (err != nil) != (tc.fail != "") {
+		t.Fatalf("make test-race error=%v, expected failure=%v:\n%s", err, tc.fail != "", output)
+	}
+	return output
+}
+
+func collectRacePackageInvocations(t *testing.T, output []byte) [][]string {
+	t.Helper()
+	var got [][]string
+	for _, line := range strings.Split(string(output), "\n") {
+		if !strings.HasPrefix(line, "TEST ") {
+			continue
+		}
+		_, tail, ok := strings.Cut(line, " -race ")
+		if !ok {
+			t.Fatalf("race flags missing: %s", line)
+		}
+		fields := strings.Fields(tail)
+		if !strings.HasPrefix(tail, "-tags ") {
+			if len(fields) == 0 || fields[0] != "-timeout=15m" {
+				t.Fatalf("race timeout changed: %s", line)
+			}
+			fields = fields[1:]
+		}
+		got = append(got, fields)
+	}
+	return got
+}
+
+func assertRacePackageInvocations(t *testing.T, output []byte, want [][]string) {
+	t.Helper()
+	got := collectRacePackageInvocations(t, output)
+	if len(got) != len(want) {
+		t.Fatalf("race invocations = %q, want %q:\n%s", got, want, output)
+	}
+	for i := range got {
+		if !sameStrings(got[i], want[i]) {
+			t.Fatalf("race invocation %d = %q, want %q:\n%s", i, got[i], want[i], output)
+		}
 	}
 }
 
