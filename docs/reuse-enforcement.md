@@ -124,11 +124,26 @@ Review is required only when the prospective merge changes policy paths:
 the baseline; duplication script, policy and indexer; helper CLI/rules/catalog;
 the PR metadata validator and its metadata package;
 combined runner, event driver and review validator; Makefile and Go build
-configuration; all `.github` files; the benchmark gate and transition
+configuration; all `.github` files except the two documented issue forms;
+the trusted CI change-scope and Act helpers; the benchmark gate and transition
 verifier; local action definitions; checkout
 attributes at any depth; and root, `.github` or `docs` CODEOWNERS. A diff with
 rename detection disabled includes deletions and both sides of renames. The
 historical global CODEOWNERS file is not changed or activated by this design.
+
+The two existing GitHub issue forms, `.github/ISSUE_TEMPLATE/bug_report.yml`
+and `.github/ISSUE_TEMPLATE/feature_request.yml`, are documentation inputs to
+issue creation, not workflow, PR or review authority. They do not require an
+additional agent-reviewed policy decision by themselves. Every other
+`.github` path remains protected, including other issue-template settings,
+PR templates, workflows and local actions. A protected caller-dependency
+match overrides the exception. Mixed changes to a real policy path still
+require exact-revision signoff. Required GitHub checks, native review-thread
+resolution, suppression and reuse analysis are unchanged; issue form changes
+still run full CI under the conservative scope classifier. This does not
+replace the existing review decision for executable policy changes. An
+independent exact-base/head reviewer integration requires separate
+authentication and qualification (#2207).
 
 ## Protected event controller
 
