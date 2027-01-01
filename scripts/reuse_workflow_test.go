@@ -42,6 +42,17 @@ func TestReuseStatusProducerAndDrain(t *testing.T) {
 	}
 }
 
+func TestReusePolicyReviewAndPublication(t *testing.T) {
+	t.Parallel()
+	command := exec.Command("python3", "-E", "-S", "-B", "-m", "unittest",
+		"reuse_policy_review_test", "reuse_event_test")
+	command.Dir = repoPath(t, "scripts")
+	command.Env = gitexec.SanitizedEnv()
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("reuse policy review and publication tests: %v\n%s", err, output)
+	}
+}
+
 func TestProtectedCIWakeupEvidence(t *testing.T) {
 	t.Parallel()
 	// The regression verifier copies testdata to the base worktree before running this suite.
