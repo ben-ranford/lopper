@@ -19,7 +19,7 @@ test('binds all 16 CI jobs, one artifact locator and Windows runtime to exact so
   assert.equal(evidence.headSHA, HEAD);
   assert.equal(evidence.baseSHA, BASE);
   assert.equal(fixture.requests.length, 6);
-  assert.equal(fixture.contents.length, 9);
+  assert.equal(fixture.contents.length, 15);
   assert.ok(fixture.requests.every(({ init }) => init.credentials === 'omit' && init.headers.Authorization === undefined));
   assert.deepEqual(await verifyCI(harness().input), evidence);
 });

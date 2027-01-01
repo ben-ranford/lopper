@@ -13,7 +13,7 @@ const REPO = { id: 1155023607, full_name: 'ben-ranford/lopper', name: 'lopper', 
 const CI_ID = 232814257;
 const WINDOWS_ID = 354077369;
 const ARTIFACT_ID = 9876543210;
-const PATHS = ['.github/workflows/ci.yml', '.github/workflows/ci-tests.yml', '.github/workflows/windows-runtime.yml'];
+const PATHS = ['.github/workflows/ci.yml', '.github/workflows/ci-tests.yml', '.github/workflows/windows-runtime.yml', 'scripts/ci_change_scope.py', 'scripts/check_changed_workflows_act.py'];
 const JOBS = [
   ['verify-checks', 'ubuntu-latest'], ['publish-pr-reports', 'ubuntu-latest'],
   ['verification checks (rolling)', 'ubuntu-latest'], ['verify-tests / tests', 'ubuntu-latest'],

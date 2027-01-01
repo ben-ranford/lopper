@@ -3,7 +3,7 @@
 This repository includes these GitHub Actions workflows:
 
 - `.github/workflows/ci.yml`: runs checks on pull requests
-- `.github/workflows/queue-me.yml`: serializes pull requests carrying the `queue-me` label, verifies the oldest numbered pull request contains current `main` with canonical PR-unique commit identity, and requests an exact-head guarded squash merge only after fresh Sonar, review, suppression, and repository checks pass
+- `.github/workflows/queue-me.yml`: serializes pull requests carrying the `queue-me` label, verifies the next pull request in priority order contains current `main` with canonical PR-unique commit identity, and requests an exact-head guarded squash merge only after fresh Sonar, review, suppression, and repository checks pass
 - `.github/workflows/release.yml`: release-please-backed stable release workflow. On pushes to `main`, it creates or updates a release PR from Conventional Commits; when that release PR is merged, it creates a draft semver GitHub release, publishes assets, publishes images, optionally publishes the VS Code extension, publishes the draft release, updates the GitHub Action floating tags, and then updates the Homebrew tap with:
   - Linux/Windows artifacts from Ubuntu (cross-compiled with `zig`)
   - Darwin artifact from macOS (native arch)
@@ -51,7 +51,7 @@ on the current PR title, body, and labels. See GitHub's
 
 ### Parallel verification
 
-All checks and invocations remain enabled, including coverage inside the Makefile
+The complete verification path retains all checks and invocations, including coverage inside the Makefile
 and the later workflow coverage pass. Each build channel has two independent jobs:
 
 | Job | Work |
@@ -61,12 +61,12 @@ and the later workflow coverage pass. Each build channel has two independent job
 
 Linux PR regression proof, memory approval, demo checks, lopper reports, and the
 second coverage pass remain in `verify-checks`. Both coverage thresholds and report
-publication permissions are unchanged. `verify` and `verify (rolling)` retain their
+publication permissions are unchanged. For positively classified non-code-only changes, applicable steps run within the same job identities; see the [change matrix](../CONTRIBUTING.md#which-checks-run). `verify` and `verify (rolling)` retain their
 check names and aggregate the corresponding checks and tests jobs.
 The primary `verify` check also requires `regression-proof-windows` on
 `windows-latest`, `regression-proof-darwin` on `macos-26`, and
 `native-windows-hook-cleanup` on `windows-latest`, each with the same event SHA
-and no persisted checkout credentials. The native job runs the fixed 16-case
+and no persisted checkout credentials. When runtime verification is applicable, the native job runs the fixed 16-case
 drive/UNC cleanup integration suite and uploads a run/attempt-bound receipt with
 its raw test streams, even when setup or cleanup fails. Both aggregates block
 when the native job fails, is cancelled, or is skipped.
@@ -146,7 +146,9 @@ increasing parallelism further.
 
 ## Pull request verification queue
 
-`.github/workflows/queue-me.yml` provides a repository-hosted queue for the default branch without requiring GitHub's organization-only merge queue feature. Apply the `queue-me` label to any open, non-draft pull request targeting `main`. The controller evaluates labeled pull requests in ascending PR-number order, audits PR-unique commits for matching canonical user author and committer identity, and treats the label as merge intent. It first disables retained GitHub auto-merge requests for every labeled PR, then independently audits every intended CI/platform job, exact-head Sonar evidence, every review-thread page, and active suppressions across the complete source tree. A squash merge requires a fresh `MERGEABLE`/`CLEAN` result and the exact audited head. Ordinary PRs use the GraphQL `expectedHeadOid` guard. Existing ruleset requirements remain authoritative; no bypass is requested. While checks or evidence are pending, auto-merge stays disabled. For a stale same-repository branch, it requests GitHub's guarded branch update with the observed head SHA; GitHub merges the current base into that branch rather than rewriting its existing commits. The queue does not merge until a later run observes the updated head and reruns the identity audit and every evidence check. A generated update merge commit is accepted only when it is signed, GitHub identifies the queue App as its author and `web-flow` as its committer, and a branch activity records that exact commit SHA as pushed by the queue App. Fork branches remain user-maintained. A merge or any other push to `main` causes the next eligible entry to be audited against the new exact base. Removing `queue-me` disables that pull request's auto-merge and advances the remaining queue.
+`.github/workflows/queue-me.yml` provides a repository-hosted queue for the default branch without requiring GitHub's organization-only merge queue feature. Apply the `queue-me` label to any open, non-draft pull request targeting `main`. Add either `high-priority` or `security` to move a queued PR ahead of all regular entries. Within each group, lower PR numbers go first. For example, if #12 and #15 have priority, they precede regular entries #3 and #8. Having both labels gives no extra priority. Removing the last priority label restores normal ordering. Priority alone never queues a PR or waives any checks.
+
+The controller treats `queue-me` as merge intent and audits PR-unique commits for matching canonical user author and committer identity. It first disables retained GitHub auto-merge requests for every labeled PR, then independently audits every intended CI/platform job, exact-head Sonar evidence, every review-thread page, and active suppressions across the complete source tree. A squash merge requires a fresh `MERGEABLE`/`CLEAN` result and the exact audited head. Ordinary PRs use the GraphQL `expectedHeadOid` guard. Existing ruleset requirements remain authoritative; no bypass is requested. While checks or evidence are pending, auto-merge stays disabled. For a stale same-repository branch, it requests GitHub's guarded branch update with the observed head SHA; GitHub merges the current base into that branch rather than rewriting its existing commits. The queue does not merge until a later run observes the updated head and reruns the identity audit and every evidence check. A generated update merge commit is accepted only when it is signed, GitHub identifies the queue App as its author and `web-flow` as its committer, and a branch activity records that exact commit SHA as pushed by the queue App. Fork branches remain user-maintained. A merge or any other push to `main` causes the next eligible entry to be audited against the new exact base. Removing `queue-me` disables that pull request's auto-merge and advances the remaining queue.
 
 For a GitHub stack, the controller can merge only the bottom PR targeting the current default branch. GitHub’s [asynchronous merge API](https://docs.github.com/rest/pulls/pulls#merge-a-pull-request-asynchronously) includes open PRs below the selected PR, so the controller rechecks stack identity, position, base and head before submitting a squash request with rule bypass disabled. It polls the returned request ID up to three times. A pending or enqueued request keeps followers waiting. A later run can resume a matching pending request after repeating the checks. Only a confirmed merge with a commit SHA counts as success. Removing the label prevents future submissions, but cannot cancel an asynchronous request already accepted by GitHub.
 
@@ -161,7 +163,7 @@ Configure the controller once:
 3. Create and install a GitHub App on this repository with repository permissions `Contents: Read and write`, `Issues: Read and write`, `Pull requests: Read and write`, and `Workflows: Read and write`. The Workflows permission lets queued maintenance pull requests update files under `.github/workflows`.
 4. Add the App's client ID as repository variable `QUEUE_APP_CLIENT_ID`.
 5. Add its private key as repository secret `QUEUE_APP_PRIVATE_KEY`.
-6. Run the `queue me` workflow manually once. This creates the `queue-me` label when it is missing and reports an empty queue successfully.
+6. Run the `queue me` workflow manually once. This creates any missing `queue-me` and `high-priority` labels and reports an empty queue successfully.
 
 If the App configuration is absent, the workflow exits successfully with a notice and performs no writes. Draft queue leaders, stale fork leaders, branch-update failures, and identity-audit failures pause the queue and update one sticky status comment on the blocking pull request. A stale same-repository leader is skipped while GitHub performs its branch update; the next synchronize run must pass the canonical author/committer audit before fresh merge evidence is collected. The controller never requests reviews; ordinary review and stale-approval policy remains owned by the repository ruleset.
 
@@ -180,7 +182,7 @@ The audit fully enumerates exact-head PR workflow runs and chooses the newest ma
 
 Applying `queue-me` itself starts new CI. The controller reads the complete relevant PR event timeline and requires CI creation strictly after the latest label/title/body/reopen/base/force-push intent timestamp. Same-second ordering is ambiguous and holds. This prevents a still-visible earlier green run from satisfying a newly queued request while its replacement is being scheduled. Windows does not rerun on labels and remains bound to the exact recorded head/base pair. Generic PR update timestamps and controller comments are not used as evidence of a new CI generation. Removing and reapplying the label creates a fresh queue intent when scheduling evidence is missing.
 
-Workflow IDs, paths, repository identities, exact PR pair, job attempts and platform labels are checked against trusted policy. Candidate CI and reusable-workflow blobs must match the protected definitions. The CI reusable-workflow revision must identify the expected synthetic merge parents; Windows does not expose an equivalent top-level workflow source SHA, so its proof combines the recorded PR pair with matching immutable workflow content. Missing fork associations hold rather than guessing. CI workflow changes require reviewed protected-policy integration; retaining job names while changing their steps cannot bless a candidate. Intent is read before and after each CI audit. All CI/intent evidence is collected again after the other audits and after the final PR-state read before merging. Public Actions API errors or rate limits hold admission.
+Workflow IDs, paths, repository identities, exact PR pair, job attempts and platform labels are checked against trusted policy. Candidate CI, reusable-workflow scope-classifier and Act helper blobs must match the protected definitions. The CI reusable-workflow revision must identify the expected synthetic merge parents; Windows does not expose an equivalent top-level workflow source SHA, so its proof combines the recorded PR pair with matching immutable workflow content. Missing fork associations hold rather than guessing. CI workflow changes require reviewed protected-policy integration; retaining job names while changing their steps cannot bless a candidate. Intent is read before and after each CI audit. All CI/intent evidence is collected again after the other audits and after the final PR-state read before merging. Public Actions API errors or rate limits hold admission.
 
 The queue first disarms retained requests and emits a selected head/base/intent ticket. Separate read-only jobs run the protected shared reuse analyzer and suppression provenance verifier from the immutable protected base. Analysis must report detector exit zero. The suppression receipt must identify the same current CI run, attempt and strictly parsed artifact locator; a zero count alone is insufficient. The final writer consumes only those same-run job outputs, requires both jobs to succeed, and repeats the shared live policy review, artifact producer and exact-pair validation. Failed, skipped or canceled upstream jobs, changed queue intent, nonzero detectors, forged receipts, stale pairs and withdrawn policy signoffs all hold the queue. Queue admission dependencies themselves are policy paths requiring an exact-revision agent signoff when changed.
 
@@ -235,14 +237,19 @@ jobs:
 
 On pull requests, `ci.yml` also runs lopper delta analysis against the PR base and posts/updates a bot comment.
 SonarCloud's repository integration reports its quality gate independently; `ci.yml` does not publish a custom SonarQube PR comment.
-Run both Linux verification jobs locally:
+For edited workflows, use the [change-aware Act helper](../CONTRIBUTING.md#which-checks-run):
 
 ```bash
-act pull_request -W .github/workflows/ci.yml --job verify-checks
-act pull_request -W .github/workflows/ci.yml --job verify-tests
+python3 scripts/check_changed_workflows_act.py \
+  --base "$(git merge-base origin/main HEAD)" --head "$(git rev-parse HEAD)"
 ```
 
-Docker selects the native runner image for the host, including Linux arm64 on Apple Silicon and Linux amd64 on x86-64. A personal act configuration can override the architecture. If checkout reports `Input required and not supplied: token`, append `-s GITHUB_TOKEN` and supply a token with read access to repository contents through act's secret prompt. GitHub runs the macOS and Windows jobs and combines their results with both Linux results in the required `verify` check.
+The helper plans changed workflows and simulates applicable Linux jobs using a
+pinned multi-platform image, native host architecture, synthetic events and no
+live token. Docker-unavailable local execution is reported explicitly; the
+hosted simulation remains required for workflow changes. GitHub's hosted
+macOS, Windows and protected proof paths still establish actual native behavior.
+Run the complete `make ci` suite for full local PR metadata evidence.
 
 
 ## First-party GitHub Action

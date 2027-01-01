@@ -23,8 +23,45 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Determine exact change scope
+        id: ci_scope
+        shell: bash
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_REPOSITORY: ${{ github.repository }}
+          CI_SCOPE_BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+          CI_SCOPE_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CI_SCOPE_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_SCOPE_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_SCOPE_MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          scope=full
+          if [[ "${CI_SCOPE_EVENT}" = pull_request && -z "${ACT:-}" &&
+                "${CI_SCOPE_REPOSITORY}" = ben-ranford/lopper &&
+                "${CI_SCOPE_BASE_REPOSITORY}" = "${CI_SCOPE_REPOSITORY}" &&
+                "${CI_SCOPE_BASE_REF}" = main &&
+                "${CI_SCOPE_BASE}" =~ ^[a-f0-9]{40}$ &&
+                "${CI_SCOPE_HEAD}" =~ ^[a-f0-9]{40}$ &&
+                "${CI_SCOPE_MERGE}" =~ ^[a-f0-9]{40}$ ]] &&
+             git --no-replace-objects cat-file -e "${CI_SCOPE_BASE}:scripts/ci_change_scope.py" 2>/dev/null; then
+            # A changed candidate script cannot decide which checks to omit.
+            policy="$(mktemp)"
+            trap 'rm -f "$policy"' EXIT
+            git --no-replace-objects cat-file blob "${CI_SCOPE_BASE}:scripts/ci_change_scope.py" > "$policy"
+            if [[ "${RUNNER_OS:-}" = Windows ]]; then
+              python=python
+            else
+              python=python3
+            fi
+            scope="$("$python" -I -S -B "$policy" --base "${CI_SCOPE_BASE}" --head "${CI_SCOPE_HEAD}" --merge "${CI_SCOPE_MERGE}")"
+          fi
+          case "$scope" in full|code|workflow|action|docs) ;; *) exit 1 ;; esac
+          printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
+          printf 'Change scope: %s (base=%s head=%s merge=%s)\n' "$scope" "${CI_SCOPE_BASE}" "${CI_SCOPE_HEAD}" "${CI_SCOPE_MERGE}"
+
       - name: Setup Go
-        if: ${{ !env.ACT }}
+        if: ${{ (!env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version-file: go.mod
@@ -34,7 +71,7 @@ jobs:
             .github/workflows/ci-tests.yml
 
       - name: Setup test runtimes (act)
-        if: ${{ env.ACT }}
+        if: ${{ (env.ACT) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         run: |
           if ! command -v go >/dev/null 2>&1 || ! command -v ruby >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
             apt-get update
@@ -51,10 +88,12 @@ jobs:
           fi
 
       - name: Record native Git object backend evidence
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         run: go test -v -count=1 ./scripts -run '^TestTrustedGitObjectBackendEvidence$'
 
       - name: Run normal and leak tests
         id: ordinary_tests
+        if: ${{ !contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope) }}
         env:
           BUILD_CHANNEL: ${{ inputs.build_channel }}
         run: make ci-tests BUILD_CHANNEL="${BUILD_CHANNEL}"
@@ -66,7 +105,7 @@ jobs:
 
       - name: Capture bounded native hook interruption evidence
         id: native_trace
-        if: ${{ always() && !cancelled() && inputs.build_channel == 'dev' && github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.run_attempt == 1 }}
+        if: ${{ (always() && !cancelled() && inputs.build_channel == 'dev' && github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.run_attempt == 1) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         env:
           TRACE_SOURCE_SHA: ${{ inputs.source_sha }}
           TRACE_BUILD_CHANNEL: ${{ inputs.build_channel }}
@@ -75,7 +114,7 @@ jobs:
         run: /usr/bin/python3 -I -S "${GITHUB_WORKSPACE}/scripts/trace-hook-interruption.py" run
 
       - name: Upload bounded native hook interruption evidence
-        if: ${{ always() && inputs.build_channel == 'dev' && github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.run_attempt == 1 && contains(fromJSON('["success","failure","cancelled"]'), steps.native_trace.outcome) }}
+        if: ${{ (always() && inputs.build_channel == 'dev' && github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.run_attempt == 1 && contains(fromJSON('["success","failure","cancelled"]'), steps.native_trace.outcome)) && (!contains(fromJSON('["docs","workflow","action"]'), steps.ci_scope.outputs.scope)) }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: hook-native-${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}

@@ -2,6 +2,7 @@
 
 const COMMENT_MARKER = '<!-- queue-me-controller -->';
 const DEFAULT_QUEUE_LABEL = 'queue-me';
+const PRIORITY_LABEL = 'high-priority';
 const MAX_GITHUB_COMMENT_BODY_LENGTH = 60000;
 const MAX_QUEUE_IDENTITY_FAILURES = 10;
 const MAX_QUEUE_IDENTITY_FAILURE_LENGTH = 240;
@@ -16,8 +17,13 @@ function hasLabel(pull, queueLabel) {
   return (pull.labels || []).some((label) => labelName(label) === queueLabel);
 }
 
+function queuePriority(pull) {
+  return Number(hasLabel(pull, PRIORITY_LABEL) || hasLabel(pull, 'security'));
+}
+
 function sortQueuedPulls(pulls) {
-  return [...pulls].sort((left, right) => left.number - right.number);
+  return [...pulls].sort((left, right) =>
+    queuePriority(right) - queuePriority(left) || left.number - right.number);
 }
 
 function isBranchCurrent(comparisonStatus) {
@@ -205,9 +211,9 @@ function assertCanonicalCommitIdentity(comparison, pull, queueAppSlug) {
   }
 }
 
-async function ensureQueueLabel(github, owner, repo, queueLabel) {
+async function ensureQueueLabel(github, owner, repo, name, color, description) {
   try {
-    await github.rest.issues.getLabel({ owner, repo, name: queueLabel });
+    await github.rest.issues.getLabel({ owner, repo, name });
   } catch (error) {
     if (error?.status !== 404) {
       throw error;
@@ -215,9 +221,9 @@ async function ensureQueueLabel(github, owner, repo, queueLabel) {
     await github.rest.issues.createLabel({
       owner,
       repo,
-      name: queueLabel,
-      color: '1D76DB',
-      description: 'Verify exact-head evidence and squash-merge in deterministic PR order',
+      name,
+      color,
+      description,
     });
   }
 }
@@ -347,7 +353,7 @@ async function syncStatusComment(
 function followerStatusBody(leaderNumber, { conflictSkipped = false } = {}) {
   const orderingSummary = conflictSkipped
     ? 'Earlier queued pull requests that are not yet eligible are retried after their branches or the base branch change.'
-    : 'Pull requests advance in ascending number order.';
+    : 'PRs labeled `high-priority` or `security` go first. Each group advances in ascending PR number order.';
   return `## Queue status\n\nQueued behind #${leaderNumber}. ${orderingSummary}`;
 }
 
@@ -744,7 +750,7 @@ async function advanceQueuedPull({
       owner,
       repo,
       candidate.number,
-      '## Queue status\n\nQueue paused: the oldest eligible queued pull request is still a draft.',
+      '## Queue status\n\nQueue paused: the next queued pull request is still a draft.',
     );
     return false;
   }
@@ -899,7 +905,10 @@ async function runController({
   // Revoke every retained request before any expensive audit, including
   // followers and retargeted PRs that no longer belong in this queue.
   await disarmQueuedPulls(github, owner, repo, labeled, reconciliationFailures);
-  await ensureQueueLabel(github, owner, repo, queueLabel);
+  await ensureQueueLabel(github, owner, repo, queueLabel, '1D76DB',
+    'Verify exact-head evidence and squash-merge in deterministic PR order');
+  await ensureQueueLabel(github, owner, repo, PRIORITY_LABEL, 'D93F0B',
+    'Move queued PRs ahead of regular entries without bypassing checks');
   const queued = sortQueuedPulls(labeled.filter((pull) => pull.base?.ref === defaultBranch));
   if (queued.length === 0) {
     core.notice(`No open ${defaultBranch} pull requests carry the ${queueLabel} label.`);

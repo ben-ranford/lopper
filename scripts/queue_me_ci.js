@@ -17,7 +17,7 @@ const SUPPRESSION_LOCATOR = {
   jobID: 'suppression-evidence', namePrefix: 'suppression-artifact-', runnerLabel: 'ubuntu-latest',
   unresolvedName: 'suppression-artifact-${{ needs.verify-checks.outputs.pr_report_artifact_id }}',
 };
-const SOURCE_PATHS = ['.github/workflows/ci.yml', '.github/workflows/ci-tests.yml', '.github/workflows/windows-runtime.yml'];
+const SOURCE_PATHS = ['.github/workflows/ci.yml', '.github/workflows/ci-tests.yml', '.github/workflows/windows-runtime.yml', 'scripts/ci_change_scope.py', 'scripts/check_changed_workflows_act.py'];
 const CI_JOBS = {
   'verify-checks': 'ubuntu-latest',
   'publish-pr-reports': 'ubuntu-latest',
