@@ -940,6 +940,36 @@ class PublicationTests(unittest.TestCase):
         self.publish(api, SNAPSHOT, result_document(["scripts/reuse_event.py"]), "success", [OWNER])
         self.assertEqual(api.posts[-1][1]["state"], "success")
 
+    def test_issue_forms_do_not_require_policy_review_but_keep_other_gates(self):
+        forms = (".github/ISSUE_TEMPLATE/bug_report.yml",
+                 ".github/ISSUE_TEMPLATE/feature_request.yml")
+        changed = policy.changed_policy_paths(forms + ("README.md",))
+        api = FakeAPI()
+        api.page_responses[PREFIX + "/pulls/12/reviews"] = []
+        self.publish(api, SNAPSHOT, result_document(list(changed)), "success", [OWNER])
+        self.assertEqual(api.posts[-1][1]["state"], "success")
+
+        # The same docs paths cannot waive any executable policy change.
+        for policy_path in (".github/workflows/ci.yml", "scripts/ci_change_scope.py",
+                            "scripts/check_changed_workflows_act.py", ".github/ISSUE_TEMPLATE/config.yml"):
+            with self.subTest(policy_path=policy_path):
+                api = FakeAPI()
+                api.page_responses[PREFIX + "/pulls/12/reviews"] = []
+                changed = policy.changed_policy_paths(forms + (policy_path,))
+                analysis = result_document(list(changed))
+                with self.assertRaisesRegex(event.EventError, "No submitted agent review"):
+                    self.publish(api, SNAPSHOT, analysis, "success", [OWNER])
+                self.assertEqual(api.posts[-1][1]["state"], "failure")
+
+    def test_issue_form_exception_does_not_waive_failed_analysis(self):
+        paths = list(policy.changed_policy_paths((".github/ISSUE_TEMPLATE/bug_report.yml",)))
+        analysis = dict(result_document(paths), detector_exit=1)
+        api = FakeAPI()
+        api.page_responses[PREFIX + "/pulls/12/reviews"] = []
+        with self.assertRaisesRegex(event.EventError, "Protected reuse detectors did not pass"):
+            self.publish(api, SNAPSHOT, analysis, "success", [OWNER])
+        self.assertEqual(api.posts[-1][1]["state"], "failure")
+
     def test_missing_failed_or_mismatched_analysis_cannot_succeed(self):
         bad = result_document()
         bad["snapshot"]["base"] = "d" * 40

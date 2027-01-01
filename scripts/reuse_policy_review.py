@@ -16,6 +16,14 @@ class PolicyReviewError(ValueError):
 POLICY_FILES = frozenset((
     "Makefile", "go.mod", "go.sum", "go.work", "go.work.sum", "CODEOWNERS",
     "docs/CODEOWNERS", ".github/CODEOWNERS",
+    "scripts/ci_change_scope.py", "scripts/check_changed_workflows_act.py",
+))
+# These exact issue forms are user-facing documentation, not PR or CI
+# execution/configuration. Unknown .github paths remain policy paths, and
+# protected caller dependencies take precedence over this narrow exception.
+DOCUMENTATION_ISSUE_FORMS = frozenset((
+    ".github/ISSUE_TEMPLATE/bug_report.yml",
+    ".github/ISSUE_TEMPLATE/feature_request.yml",
 ))
 POLICY_DIRECTORIES = (
     ".github/", "internal/prmetadata/", "internal/reusecheck/", "tools/prcheck/", "tools/reusecheck/",
@@ -217,11 +225,14 @@ def is_policy_path(path, dependency_paths=()):
     """Include extra checker dependencies only from protected caller policy."""
     path = validate_path(path)
     dependencies = tuple(validate_path(dependency) for dependency in dependency_paths)
+    if any(path == dependency or path.startswith(dependency + "/")
+           for dependency in dependencies):
+        return True
+    if path in DOCUMENTATION_ISSUE_FORMS:
+        return False
     return (path in POLICY_FILES or path.startswith(POLICY_DIRECTORIES)
             or path.startswith(POLICY_SCRIPT_PREFIXES)
-            or path.rsplit("/", 1)[-1] in (".gitattributes", "action.yml", "action.yaml")
-            or any(path == dependency or path.startswith(dependency + "/")
-                   for dependency in dependencies))
+            or path.rsplit("/", 1)[-1] in (".gitattributes", "action.yml", "action.yaml"))
 
 
 def changed_policy_paths(paths, dependency_paths=()):

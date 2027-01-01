@@ -213,6 +213,20 @@ class PolicyPathTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(policy.is_policy_path(path))
 
+    def test_only_known_nonexecuting_issue_forms_are_documentation(self):
+        forms = (".github/ISSUE_TEMPLATE/bug_report.yml",
+                 ".github/ISSUE_TEMPLATE/feature_request.yml")
+        self.assertEqual(policy.changed_policy_paths(forms + ("README.md",)), ())
+        for path in (".github/ISSUE_TEMPLATE/config.yml", ".github/ISSUE_TEMPLATE/other.yml",
+                     ".github/ISSUE_TEMPLATE/bug_report.yaml", ".github/ISSUE_TEMPLATE/nested/bug_report.yml",
+                     ".github/ISSUE_TEMPLATE/bug_report.yml/child", ".github/PULL_REQUEST_TEMPLATE.md",
+                     ".github/workflows/ci.yml", ".github/actions/check/action.yml",
+                     "scripts/ci_change_scope.py", "scripts/check_changed_workflows_act.py"):
+            with self.subTest(path=path):
+                self.assertEqual(policy.changed_policy_paths(forms + (path,)), (path,))
+        self.assertEqual(policy.changed_policy_paths(forms, (forms[0],)), (forms[0],))
+        self.assertEqual(policy.changed_policy_paths(forms, (".github/ISSUE_TEMPLATE",)), forms)
+
     def test_additional_dependencies_come_from_trusted_caller(self):
         paths = ("scripts/runtime/support.py", "internal/shared/parse.go", "unrelated.go")
         self.assertEqual(policy.changed_policy_paths(paths), ())
