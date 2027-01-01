@@ -78,6 +78,7 @@ endif
 # cannot omit a required gate. runtime-pycache-check runs after each partition.
 override CI_TEST_TARGETS := stave-ui-check test test-leaks test-tui
 override CI_CHECK_TARGETS := fuzz-corpus-check benchdelta-cov automation-integrity format-check mod-check feature-flag-check lint actionlint shellcheck dup-check suppression-check safeio-read-check security vuln-check test-race bench-gate build cov runtime-pycache-check
+override CI_CODE_CHECK_TARGETS := $(filter-out automation-integrity actionlint,$(CI_CHECK_TARGETS)) managed-output-check
 
 format:
 	gofmt -w .
@@ -164,7 +165,7 @@ test:
 	@pkgs=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./... | grep -Ev '/internal/app$$'); \
 		$(GO_TEST) $$pkgs
 	@$(MAKE) test-lockfiledrift-head
-	@python3 -m unittest scripts/vscode_release_notes_test.py scripts/release_build_notes_test.py scripts/benchmark_transition_test.py
+	@python3 -m unittest scripts/vscode_release_notes_test.py scripts/release_build_notes_test.py scripts/benchmark_transition_test.py scripts/ci_change_scope_test.py scripts/check_changed_workflows_act_test.py
 	@$(MAKE) vscode-release-notes-check
 
 vscode-release-notes-check:
@@ -307,6 +308,22 @@ ci: automation-integrity format-check mod-check feature-flag-check lint actionli
 ci-tests: $(CI_TEST_TARGETS) runtime-pycache-check
 
 ci-checks: $(CI_CHECK_TARGETS)
+
+.PHONY: ci-code-checks ci-workflow-checks ci-action-checks ci-docs-checks
+ci-code-checks: $(CI_CODE_CHECK_TARGETS)
+
+# Targeted lanes still produce suppression evidence for every PR. The full
+# targets above remain the local/release baseline and the fail-closed fallback.
+ci-workflow-checks: ci-docs-checks automation-integrity actionlint shellcheck
+	$(GO_TEST) ./scripts -run '(Workflow|Automation|Action|Scope)' -count=1
+
+ci-action-checks: ci-workflow-checks
+	$(GO_TEST) ./internal/githubaction -count=1
+
+ci-docs-checks: suppression-check demos-check vscode-release-notes-check
+	$(GO_TEST) ./scripts -run '^TestQueueMeControllerAdvancesPastConflictingLeaderContract$$' -count=1
+	$(GO_TEST) ./internal/cli -run '^TestPowerShellAdapterUserFacingListsIncludePowerShell$$' -count=1
+	$(GO_TEST) ./internal/githubaction -run '^TestPRReviewDocsFetchCompleteHistoryBeforeAction$$' -count=1
 
 smoke: mod-check stave-ui-check test-race build
 

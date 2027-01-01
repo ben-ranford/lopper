@@ -100,7 +100,7 @@ func TestNativeWindowsCleanupProofIsRequiredAndRetained(t *testing.T) {
 		{"Validate native proof files", "./scripts/native-windows-ci-fixture.ps1 -Mode validate", "${{ always() }}"},
 	} {
 		step := workflowStepByName(t, workflow.Jobs, "native-windows-hook-cleanup", expectation.name)
-		if step.Run != expectation.command || step.If != expectation.condition {
+		if step.Run != expectation.command || step.If != scopeCondition(expectation.condition, runtimeScopePredicate) {
 			t.Fatalf("native step %q has run=%q if=%q", expectation.name, step.Run, step.If)
 		}
 	}
@@ -111,7 +111,7 @@ func TestNativeWindowsCleanupProofIsRequiredAndRetained(t *testing.T) {
 		"if-no-files-found": "error",
 		"retention-days":    "14",
 	})
-	if upload.If != "${{ always() && !env.ACT }}" {
+	if upload.If != scopeCondition("${{ always() && !env.ACT }}", runtimeScopePredicate) {
 		t.Fatalf("native evidence upload condition = %q", upload.If)
 	}
 	for _, aggregate := range []string{"verify", "verify-rolling"} {
@@ -322,6 +322,7 @@ func TestCIWorkflowEmitsInlineSuppressionRecordsFromVerifyJob(t *testing.T) {
 	runCI := workflowStepByName(t, workflow.Jobs, "verify-checks", "Run CI target")
 	assertWorkflowStepEnv(t, runCI, "ci verify run target", map[string]string{
 		"GH_EVENT_NAME":               "${{ github.event_name }}",
+		"CI_SCOPE":                    "${{ steps.ci_scope.outputs.scope }}",
 		"SUPPRESSION_TRACKING_OUTPUT": ".artifacts/inline-suppressions.json",
 		"LOPPER_CI_MAKE":              "${{ steps.duplication_executables.outputs.make }}",
 		"LOPPER_DUPLICATION_GO":       "${{ steps.duplication_executables.outputs.go }}",

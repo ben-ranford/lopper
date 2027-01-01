@@ -129,8 +129,8 @@ func TestRegressionNodeCustodyWorkflowOrder(t *testing.T) {
 			capture := workflowStepByName(t, config.Jobs, item.job, "Provision restricted regression proof runtime")
 			assertRegressionRuntimeCapture(t, item.job, capture)
 			verify := workflowStepByName(t, config.Jobs, item.job, "Verify restricted regression proof runtime")
-			if verify.Env["LOPPER_RUNTIME_MODE"] != "verify" || capture.Env["LOPPER_RUNTIME_MODE"] != "capture" || verify.Uses != capture.Uses || verify.If != "" || verify.ContinueOnError {
-				t.Fatal("runtime verification must always fail closed through the pinned trusted action")
+			if verify.Env["LOPPER_RUNTIME_MODE"] != "verify" || capture.Env["LOPPER_RUNTIME_MODE"] != "capture" || verify.Uses != capture.Uses || verify.If != actionProofScopeCondition || verify.ContinueOnError {
+				t.Fatal("runtime verification must remain unconditional for non-Action proof jobs and fail closed through the pinned action")
 			}
 			for key, output := range map[string]string{"LOPPER_RUNTIME_RECEIPT": "receipt", "LOPPER_RUNTIME_SHA256": "sha256", "LOPPER_RUNTIME_VERIFIER": "verifier", "LOPPER_RUNTIME_VERIFIER_SHA256": "verifier_sha256", "LOPPER_PROOF_GO": "go", "GOROOT": "go_root", "LOPPER_PROOF_GO_SHA256": "go_sha256"} {
 				if verify.Env[key] != "${{ steps.proof_runtime.outputs."+output+" }}" {

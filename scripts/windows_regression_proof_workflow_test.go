@@ -482,7 +482,7 @@ func TestWindowsProviderRequiresCompletedCacheBeforeSetupPython(t *testing.T) {
 	assertWorkflowStepOrder(t, job, preflight, setup, provision)
 	check := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", preflight)
 	action := workflowStepByName(t, workflow.Jobs, "action-windows-provider-proof", setup)
-	if check.If != "" || check.ContinueOnError || action.If != "" {
+	if check.If != scopeCondition("", actionScopePredicate) || check.ContinueOnError || action.If != scopeCondition("", actionScopePredicate) {
 		t.Fatal("a cache failure must stop the job before setup-python")
 	}
 	const invocation = "& $verifier cache $env:RUNNER_TOOL_CACHE ([string]$agentCache)"

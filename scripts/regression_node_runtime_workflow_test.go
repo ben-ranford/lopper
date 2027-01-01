@@ -23,11 +23,11 @@ func TestRegressionNodeRuntimeWorkflow(t *testing.T) {
 		if version := setup.With["node-version"]; version != "26" {
 			t.Fatalf("%s regression proof Node version = %q, want 26", jobName, version)
 		}
-		if setup.Uses != "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020" || setup.With["package-manager-cache"] != "false" || setup.If != "" {
+		if setup.Uses != "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020" || setup.With["package-manager-cache"] != "false" || setup.If != actionProofScopeCondition {
 			t.Fatal("every native/ACT runner must provision the pinned Node action without repository cache inputs")
 		}
 		provision := workflowStepByName(t, workflow.Jobs, jobName, "Provision restricted regression proof runtime")
-		if provision.Uses != "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3" || provision.If != "" || provision.ContinueOnError {
+		if provision.Uses != "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3" || provision.If != actionProofScopeCondition || provision.ContinueOnError {
 			t.Fatal("runtime provisioning must use the pinned action and fail closed")
 		}
 	}
