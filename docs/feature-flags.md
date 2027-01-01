@@ -156,6 +156,8 @@ These features remain preview-only. Consult the resolved feature catalog for bui
 | `LOP-FEAT-0027` | `action-dashboard-mode-preview` |
 | `LOP-FEAT-0028` | `dependency-surface-pr-review-preview` |
 
+<a id="v2-stable-alias-migration"></a>
+
 ## Stable aliases and compatibility
 
 Use the stable names below for current builds. The deprecated preview names remain accepted and emit deprecation guidance when used as explicit CLI feature overrides.
