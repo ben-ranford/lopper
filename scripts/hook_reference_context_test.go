@@ -232,6 +232,9 @@ func TestHooksCleanupIgnoresSystemConfigFileSelector(t *testing.T) {
 		t.Fatalf("cleanup with system Git config selector: %v\n%s", err, output)
 	}
 	assertHookSnapshotRetention(t, managed, hookReferenceCase{})
+	if _, err := os.Lstat(managed); !os.IsNotExist(err) {
+		t.Fatalf("expected empty managed directory to be removed: %v", err)
+	}
 }
 
 func TestHooksCleanupRetainsOnInspectionFailure(t *testing.T) {
