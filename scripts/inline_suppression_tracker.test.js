@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { Readable } = require('node:stream');
 const { execFileSync, spawnSync } = require('node:child_process');
 const test = require('node:test');
 const shellDialectBoundaryCases = require('./testdata/shell_dialect_boundaries.json');
@@ -2189,6 +2190,53 @@ test('TypeScript function names and ordinary arithmetic preserve the following c
     { line: 3, column: lines[2].indexOf('//'), text: '// units per item' },
     { line: 4, column: lines[3].indexOf('//'), text: '// keep the label as written' },
   ]);
+});
+
+test('Ruby command percent argument retains only its native trailing comment', async () => {
+  const filename = 'ruby-command-percent-with-text.rb';
+  const marker = '# ' + 'no' + 'qa rationale=verify fixture classification; owner=@fixture; remove-when=fixture ends';
+  const rows = ['def accept(text); text; end', 'payload = accept %q!ordinary opening words',
+    marker, 'ordinary closing words', '!; ' + marker];
+  const source = rows.join('\n') + '\n';
+  const patch = [`@@ -0,0 +1,${rows.length} @@`, ...rows.map(row => `+${row}`)].join('\n') + '\n';
+  const records = new Map();
+  const data = { type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') };
+  const github = { rest: { repos: { getContent: async () => ({ data }) } } };
+  await testables.scanPatch(records, { github, file: filename, patch, context: { repo: { owner: 'octo', repo: 'lopper' } }, headSHA: 'a'.repeat(40) });
+  assert.deepEqual([...records.values()].map(({ line, owner }) => [line, owner]), [[5, '@fixture']]);
+  assert.deepEqual(testables.scanFullFileMarkers(source, filename), [5]);
+  const output = [];
+  await trackInlineSuppressions.scanLocalDiffBundle(Readable.from([`\u0001${filename}\n${source}`]), `+++ b/${filename}\n${patch}`, {
+    write: record => output.push(record.split('\0')),
+  });
+  assert.deepEqual(output, [[filename, '5', rows[4], marker, '']]);
+  const queue = require('./queue_me_suppressions.js').testables;
+  assert.deepEqual(queue.scanFile({ path: filename, mode: '100644', body: Buffer.from(source) }).map(({ line }) => line), [5]);
+});
+
+test('Ruby supplemental command percent proof requires classified lexical context', () => {
+  const literal = ['%q!plain text', 'second row', '!'].join('\n');
+  const command = `text = identity ${literal};`;
+  const cases = [
+    [command, [literal]],
+    [`command = %x(plain words)\n${command}`, []],
+    [`identity %(plain words)\n${command}`, []],
+    [`quotient = 8 % 3\nother = 8%3\n${command}`, [literal]],
+    [`command = %x(plain words)\ntext = ${literal};`, [literal]],
+    [`quotient = 8 / 2\n${command}`, []],
+    [`note = "ordinary text / ordinary text"\n${command}`, [literal]],
+    [`consume \`printf text\`\n${command}`, []],
+    [`note = \`printf text\`\n${command}`, [literal]],
+    [`consume \`printf text\`\ntext = ${literal};`, []],
+    [`quotient = 8 / 2\ntext = ${literal};`, [literal]],
+  ];
+  for (const [source, expected] of cases) {
+    const data = [];
+    testables.scanLexicalSourceComments(source, 'fixture.rb', () => {}, (start, end) => {
+      data.push(source.slice(start, end));
+    });
+    assert.deepEqual(data, expected, source);
+  }
 });
 
 test('C and C++ treat their respective quoted text as data', () => {
