@@ -48,7 +48,7 @@ body:
     id: logs
     attributes:
       label: Logs and output
-      description: Paste CLI output, stack traces, or JSON snippets.
+      description: Paste relevant CLI output, stack traces, or JSON snippets. Remove credentials and other private information.
       render: shell
 
   - type: input
@@ -65,7 +65,7 @@ body:
     attributes:
       label: Environment
       description: OS, Go version, and relevant tooling versions.
-      placeholder: macOS 14, Go 1.25.7, Node 22
+      placeholder: OS version, Go version, Node version
     validations:
       required: true
 

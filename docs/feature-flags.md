@@ -139,11 +139,11 @@ Use these stable names in v1.8 and later. The deprecated compatibility names rem
 | `LOP-FEAT-0019` | `baseline-store-discovery` | `baseline-store-discovery-preview` |
 | `LOP-FEAT-0020` | `vscode-preview-capability-parity` | - |
 
-`LOP-FEAT-0013`, `LOP-FEAT-0015`, and `LOP-FEAT-0017` remain preview and require explicit enablement.
+`LOP-FEAT-0013`, `LOP-FEAT-0015`, and `LOP-FEAT-0017` remain preview. They are enabled by default in rolling builds; dev and release defaults follow the [build channel rules](#build-channels).
 
-## v1.9 Preview Flags
+## Preview flags introduced in v1.8.3
 
-These v1.9 features remain preview-only and require explicit enablement:
+These features remain preview-only. Consult the resolved feature catalog for build-channel defaults and release locks:
 
 | Code | Name |
 | --- | --- |
@@ -156,9 +156,11 @@ These v1.9 features remain preview-only and require explicit enablement:
 | `LOP-FEAT-0027` | `action-dashboard-mode-preview` |
 | `LOP-FEAT-0028` | `dependency-surface-pr-review-preview` |
 
-## v2 Stable Alias Migration
+<a id="v2-stable-alias-migration"></a>
 
-Use these stable names for v2.0.0 and later. The legacy preview names remain accepted in v2.0.0 and emit deprecation guidance when used as explicit CLI feature overrides.
+## Stable aliases and compatibility
+
+Use the stable names below for current builds. The deprecated preview names remain accepted and emit deprecation guidance when used as explicit CLI feature overrides.
 
 | Legacy preview name | Stable name |
 | --- | --- |
@@ -180,8 +182,8 @@ Use these stable names for v2.0.0 and later. The legacy preview names remain acc
 Build channel controls default behavior before explicit user overrides:
 
 - `dev`: stable flags are on, preview flags are off.
-- `rolling`: all registered flags are on.
-- `release`: stable flags are on, preview flags are off unless the release has a lock.
+- `rolling`: stable and preview flags are on except explicit-only previews.
+- `release`: stable flags are on; previews are off unless the release has a lock, and explicit-only previews never default on.
 
 Release and rolling workflows set the build channel through build metadata.
 Local builds default to `dev`.
@@ -189,7 +191,7 @@ Local builds default to `dev`.
 ## Release Locks
 
 Release locks live in `internal/featureflags/release_locks.json`.
-They make selected preview features default-on for one release artifact without graduating the feature to `stable`.
+They make selected non-explicit-only preview features default-on for one release artifact without graduating the feature to `stable`.
 
 Example:
 
@@ -211,7 +213,7 @@ Example:
 Release locks are for release defaults only:
 
 - They do not mark a feature stable.
-- They do not affect rolling builds, because rolling builds already enable all flags.
+- They do not affect rolling defaults or override an explicit-only preview.
 - They do not replace user overrides. A user can still disable a locked preview feature explicitly.
 
 Release-please prepares stable release PRs, but it does not infer feature stability.
@@ -263,7 +265,7 @@ Do it in a PR that names the evidence, not as an automatic side effect of mergin
 
 Minimum evidence for graduation:
 
-- the feature has shipped in rolling with all flags enabled
+- the feature has shipped in rolling and its enabled behavior has been validated (explicit opt-in for explicit-only previews)
 - tests cover the stable path and the disabled/compatibility path when one remains
 - docs and examples describe the stable behavior
 - no open Sonar, Copilot, or review issues remain for the feature

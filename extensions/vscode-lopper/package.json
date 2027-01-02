@@ -192,7 +192,7 @@
             "Use the JVM adapter.",
             "Use the Kotlin Android adapter.",
             "Use the PHP adapter.",
-            "Use the PowerShell adapter (preview-gated by powershell-adapter-preview).",
+            "Use the PowerShell adapter.",
             "Use the Python adapter.",
             "Use the Ruby adapter.",
             "Use the Rust adapter.",

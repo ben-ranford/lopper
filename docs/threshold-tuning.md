@@ -63,7 +63,7 @@ lopper profile apply noise-reduction \
   --force
 ```
 
-`threshold-profiles` is a stable feature flag and is enabled by default in every build channel. The legacy `threshold-profiles-preview` name remains accepted in v2.0.0 for compatibility and rollback testing.
+`threshold-profiles` is a stable feature flag and is enabled by default in every build channel. The legacy `threshold-profiles-preview` name remains accepted for compatibility and rollback testing.
 
 Use CLI flags for per-run overrides:
 

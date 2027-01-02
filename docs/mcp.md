@@ -207,7 +207,7 @@ The MCP server is local-first and read-only by default:
 
 Explicit mutation tools add these guardrails:
 
-- The MCP process must be started with `mcp-mutation-tools` enabled; per-call `enableFeatures` cannot turn on hidden mutation tools after startup. The legacy `mcp-mutation-tools-preview` name remains accepted for v2.0.0 compatibility.
+- The MCP process must be started with `mcp-mutation-tools` enabled; per-call `enableFeatures` cannot turn on hidden mutation tools after startup. The legacy `mcp-mutation-tools-preview` name remains accepted as a compatibility alias.
 - Mutations require a dedicated tool name plus `confirmApply: true` or `confirmSave: true`.
 - Mutation store paths and dashboard repo paths must be local filesystem paths. Relative `baselineStorePath` values resolve under `repoPath`.
 - `baselineKey` and `baselineLabel` are mutually exclusive.

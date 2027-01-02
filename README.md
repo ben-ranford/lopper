@@ -15,7 +15,7 @@ A low-usage score is evidence to inspect, not proof that removing a dependency i
 - A workflow that should write a report, compare a saved baseline, or upload SARIF.
 - The VS Code extension (`BenRanford.vscode-lopper`) and MCP clients, which call the same analysis.
 
-Lopper runs locally. The same binary is the CLI, the [GitHub Action](action.yml), and the process inside the GHCR image.
+Analysis runs locally. Optional integrations may access the network. The CLI, [GitHub Action](action.yml), and GHCR image use the same binary.
 
 ## Quickstart
 
@@ -111,19 +111,13 @@ These adapter IDs are the `--language` values in `internal/cli/usage.go`. `--lan
 | `dart` | `pubspec.yaml`, `pubspec.yml`, `pubspec.lock`, and `.dart` sources |
 | `powershell` | `.psd1` module manifests (`RequiredModules`), `.psm1` modules, and `.ps1` scripts |
 
-Swift automatic detection uses Carthage metadata after it confirms a regular Swift source file. The Carthage source probes read up to 2,048 directory entries for the repository root and up to 2,048 more shared across nested Carthage roots. They inspect directory candidates in sorted order after reaching the end of each listing. If the entry budget runs out first, the unfinished directory contributes no evidence. The probe resumes open directories when other candidates finish and reuses completed source evidence across nested roots. It skips symbolic links and limits descent to 32 directory levels.
-
-If automatic selection finds no adapter and the Swift Carthage probe is incomplete, Lopper reports `incomplete source discovery: swift`. You can select Swift explicitly with `--language swift`.
-
-Lockfile drift is a separate check from usage ranking. `internal/app/lockfile_drift_ruleset.go` compares manifests with lockfiles for npm (`package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`), Bundler, Composer, Cargo, Go modules (`go.sum`), Pipenv, Poetry, and uv. The stable `lockfile-drift-ecosystem-expansion` flag, on by default, adds .NET `packages.lock.json`, Dart, Elixir, and SwiftPM.
-
-JavaScript workspace discovery for ranked reports uses one budget across all workspace search roots. It limits traversal to 32,768 entries and 2,048 candidate package manifests. It also limits pattern matching work and accepts up to 256 workspace patterns of at most 1,024 bytes each. If discovery reaches a limit, the report includes the results collected so far and records the repository-level coverage gap `js-workspace-catalog-truncated`.
+For bounded Swift and JavaScript discovery and supported lockfile drift checks, see [discovery and lockfile coverage](docs/discovery-limits.md).
 
 ## Reports and interfaces
 
 - Output formats: `table`, `csv`, `json`, `sarif`, and `pr-comment`. `cyclonedx-json` requires `sbom-attestation-exports-preview`.
 - Compare a run with a baseline file or a saved snapshot, and fail when the waste increase crosses a threshold.
-- `lopper tui` opens the terminal UI. The Stave UI is `stave-tui-preview` and stays off unless that flag is enabled.
+- `lopper tui` opens the terminal UI. The [Stave UI preview](docs/stave-tui-preview.md) requires explicit opt-in.
 - `lopper mcp` serves the local stdio MCP server. `mcp-server` is stable and on by default.
 - The GitHub Action accepts `dashboard` and `pr-review` modes. Both stay off unless `action-dashboard-mode-preview` or `dependency-surface-pr-review-preview` is enabled.
 
@@ -131,7 +125,7 @@ Other flags, including ones that stay off in stable builds, are listed in [featu
 
 ## Documentation
 
-- [Roadmap](ROADMAP.md)
+- [Release milestones](https://github.com/ben-ranford/lopper/milestones)
 - [CI and GitHub Action](docs/ci-usage.md)
 - [Repository configuration and threshold tuning](docs/threshold-tuning.md)
 - [Feature flags and release channels](docs/feature-flags.md)
