@@ -373,7 +373,7 @@
     "package:vsix": "vsce package"
   },
   "dependencies": {
-    "adm-zip": "^0.6.0",
+    "adm-zip": "^0.7.0",
     "tar": "^8.0.0"
   },
   "devDependencies": {
