@@ -392,7 +392,7 @@ test('fails closed when head/base drift during recomputation or final refresh', 
 test('defers an authenticated newer attempt observed during recomputation', async () => {
   const fixture = harness({ onRun: (run, count) => { if (count === 2) run.run_attempt++; } });
   await assert.rejects(verifySuppressionProvenance(fixture.args), (error) => {
-    assert.equal(verifySuppressionProvenance.isDeferred(error), true);
+    assert.equal(verifySuppressionProvenance.isDeferred(error), true, error.message);
     assert.equal(error.reason, 'superseded');
     assert.deepEqual(error.producer, { id: 33, run_attempt: 3, workflow_id: 44, status: 'completed', conclusion: 'success' });
     assert.equal(Object.isFrozen(error.producer), true);

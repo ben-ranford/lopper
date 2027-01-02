@@ -199,9 +199,20 @@ test-leaks:
 test-leaks-lockfiledrift-head:
 	GOLEAK=1 $(GO_TEST) -tags "$(LOCKFILEDRIFT_HEAD_TAG)" $(LOCKFILEDRIFT_HEAD_PACKAGE)
 
+# Isolate external-process-heavy script fixtures on macOS from other race
+# test packages; keep every package and the same race/timeout flags.
 test-race:
-	@pkgs=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./... | grep -Ev '/internal/app$$'); \
-		$(GO_TEST) -race -timeout=15m $$pkgs
+	@set -eu; \
+		pkgs=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./...); \
+		pkgs=$$(printf '%s\n' "$$pkgs" | grep -Ev '/internal/app$$'); \
+		if [ "$(HOST_GOOS)" = darwin ]; then \
+			scripts_pkg=$$(GOFLAGS=-buildvcs=false $(GO_CMD) list ./scripts); \
+			other_pkgs=$$(printf '%s\n' "$$pkgs" | grep -Fvx "$$scripts_pkg"); \
+			$(GO_TEST) -race -timeout=15m $$other_pkgs; \
+			$(GO_TEST) -race -timeout=15m "$$scripts_pkg"; \
+		else \
+			$(GO_TEST) -race -timeout=15m $$pkgs; \
+		fi
 	@$(MAKE) test-race-lockfiledrift-head
 
 test-race-lockfiledrift-head:
